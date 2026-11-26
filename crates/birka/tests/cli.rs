@@ -329,27 +329,32 @@ fn store_commands_enforce_the_packaged_sqlite_version() -> TestResult {
 }
 
 #[test]
-fn a_newer_store_schema_is_refused_without_changing_the_database() -> TestResult {
+fn a_store_schema_of_another_version_is_refused_without_changing_the_database() -> TestResult {
     let sandbox = Sandbox::new()?;
     success(&sandbox.run(sandbox.command(&*BIRKA).args(["init", "--json"]))?)?;
     let path = sandbox.root().join("data/birka.db");
-    for mode in ["delete", "wal"] {
-        let future = rusqlite::Connection::open(&path)?;
-        future.pragma_update(None, "journal_mode", mode)?;
-        future.pragma_update(None, "user_version", 999)?;
-        drop(future);
-        let original = fs::read(&path)?;
+    // ADR 0014: before v0.1.0 an earlier development Store is recreated, not migrated.
+    for (version, hint) in [(999, "birka version"), (1, "birka init")] {
+        for mode in ["delete", "wal"] {
+            let other = rusqlite::Connection::open(&path)?;
+            other.pragma_update(None, "journal_mode", mode)?;
+            other.pragma_update(None, "user_version", version)?;
+            drop(other);
+            let original = fs::read(&path)?;
 
-        let output = sandbox.run(
-            sandbox
-                .command(&*BIRKA)
-                .args(["create", "--title", "Too new", "--json"]),
-        )?;
-        let error = failure(&output, 7, "invalid")?;
-        assert!(text(&error, "message")?.contains("schema version 999"));
-        assert!(text(&error, "hint")?.contains("birka version"));
-        assert!(fs::read(&path)? == original, "the database changed");
-        assert_eq!(sandbox.root().join("data").read_dir()?.count(), 1, "{mode}");
+            let output = sandbox.run(sandbox.command(&*BIRKA).args([
+                "create",
+                "--title",
+                "Other schema",
+                "--json",
+            ]))?;
+            let error = failure(&output, 7, "invalid")?;
+            assert!(text(&error, "message")?.contains(&format!("schema version {version}")));
+            assert!(text(&error, "hint")?.contains(hint));
+            assert!(fs::read(&path)? == original, "the database changed");
+            let entries = sandbox.root().join("data").read_dir()?.count();
+            assert_eq!(entries, 1, "{version} {mode}");
+        }
     }
     Ok(())
 }
