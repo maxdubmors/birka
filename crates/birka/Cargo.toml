@@ -6,16 +6,22 @@ edition.workspace = true
 [dependencies]
 birka-core.workspace = true
 clap.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
 birka-core = { workspace = true, features = ["testing"] }
 birka-testkit.workspace = true
+libtest-mimic = "0.8"
 rusqlite.workspace = true
 trycmd.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+
+[[test]]
+name = "transcript"
+harness = false
 
 [lints]
 workspace = true

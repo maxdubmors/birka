@@ -20,20 +20,30 @@ use crate::{
     project::resolve_project,
 };
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Project {
     pub id: Uuid,
     pub name: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct StoreInfo {
     /// JSON uses a string for UTF-8 paths and an array of bytes for other Unix paths.
     #[serde(serialize_with = "serialize_path")]
+    #[schemars(with = "PathJson")]
     pub path: PathBuf,
     pub user_version: u32,
     /// Logical database size in bytes, including committed pages still in the WAL.
     pub size_bytes: i64,
+}
+
+/// The schema of [`serialize_path`].
+#[derive(schemars::JsonSchema)]
+#[serde(untagged)]
+#[expect(dead_code, reason = "describes the JSON shape only")]
+enum PathJson {
+    Text(String),
+    Bytes(Vec<u8>),
 }
 
 fn serialize_path<S: Serializer>(

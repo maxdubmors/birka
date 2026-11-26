@@ -17,6 +17,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -24,6 +26,8 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
       - run: cargo xtask ci
+        env:
+          BIRKA_CI_BASE: ${{ github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || github.sha }}
 
   # ADR 0014: a surviving mutant in the diff marks a line no test checks.
   # Running past the limit is a signal to split the PR.

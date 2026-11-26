@@ -21,7 +21,7 @@ impl Project {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ProjectSource {
     Flag,
@@ -52,7 +52,7 @@ impl<'a> ProjectOverride<'a> {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct CurrentProject {
     #[serde(flatten)]
     pub project: Project,
@@ -60,7 +60,7 @@ pub struct CurrentProject {
     pub binding: Option<Binding>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ProjectWithBindings {
     #[serde(flatten)]
     pub project: Project,

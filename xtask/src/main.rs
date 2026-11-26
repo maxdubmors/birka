@@ -1,3 +1,5 @@
+mod contract;
+
 use std::{
     collections::BTreeSet,
     env,
@@ -252,14 +254,18 @@ fn main() -> ExitCode {
     let args: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
     let result = match args.as_deref().unwrap_or_default() {
         ["check"] => check(&root),
-        ["ci"] => {
-            require(&root, "nextest").and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST]))
-        }
+        ["ci"] => require(&root, "nextest")
+            .and_then(|()| contract::check_ci(&root))
+            .and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST])),
+        ["schema"] => contract::write_snapshots(&root),
+        ["check-contract", base] => contract::check(&root, base),
         ["linux-check"] => linux_check(&root),
         ["mutants"] => mutants(&root, "origin/main"),
         ["mutants", base] => mutants(&root, base),
         _ => {
-            eprintln!("Usage: cargo xtask <check|ci|linux-check|mutants [base]>");
+            eprintln!(
+                "Usage: cargo xtask <check|ci|schema|check-contract BASE|linux-check|mutants [base]>"
+            );
             return ExitCode::from(2);
         }
     };

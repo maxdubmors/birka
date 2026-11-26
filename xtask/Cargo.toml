@@ -5,7 +5,12 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+birka = { path = "../crates/birka" }
+schemars.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+birka-testkit.workspace = true
 
 [lints]
 workspace = true

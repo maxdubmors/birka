@@ -4,7 +4,25 @@ status: accepted
 
 # Контракт CLI: явный `--json`, строковые коды ошибок, атомарный `claim --next`, Claim без TTL
 
-CLI — единственный интерфейс для агентов, поэтому его вывод и ошибки считаются стабильным контрактом. JSON выводится только по явному `--json`. Ошибка в JSON идёт в stderr в форме `{"error":{"code","message","hint","data"}}`. Главный контракт — строковый `code`. Exit-коды фиксированы и группируют ошибки для shell: 1 `internal`, 2 `usage`, 3 `project_not_found`, 4 `not_found`, 5 `claim_conflict`, 6 `revision_conflict`, 7 `invalid`, 8 `busy`, 9 `frontier_empty`. Взять следующий Issue из Frontier можно атомарно, одной командой `claim --next <map>`. У Claim нет срока жизни. Подробности в [решении](https://github.com/maxdubmors/birka/issues/11).
+CLI — единственный интерфейс для агентов, поэтому его вывод и ошибки считаются стабильным контрактом. JSON выводится только по явному `--json`. Ошибка в JSON идёт в stderr в форме `{"error":{"code","message","hint","data"}}`. Главный контракт — строковый `code`. Exit-коды фиксированы и группируют ошибки для shell. Взять следующий Issue из Frontier можно атомарно, одной командой `claim --next <map>`. У Claim нет срока жизни. Подробности в [решении](https://github.com/maxdubmors/birka/issues/11).
+
+## Коды ошибок
+
+| Exit | `error.code` |
+| --- | --- |
+| 1 | `internal` |
+| 2 | `usage` |
+| 3 | `project_not_found` |
+| 4 | `not_found` |
+| 5 | `claim_conflict` |
+| 6 | `revision_conflict` |
+| 7 | `invalid` |
+| 8 | `busy` |
+| 9 | `frontier_empty` |
+| 10 | `config_invalid` |
+| 11 | `sqlite_unsupported` |
+| 12 | `source_unavailable` |
+| 13 | `import_conflict` |
 
 ## Considered Options
 
@@ -24,6 +42,6 @@ CLI — единственный интерфейс для агентов, по�
 - CLI никогда ничего не спрашивает интерактивно. `$EDITOR` открывается только по явному `--editor`, единственное подтверждение — флаг `--yes` у `label delete`.
 - TTL Claim можно добавить позже необязательным флагом, ничего не ломая.
 - Порядок выбора Actor дополнен ([ADR 0009](0009-adapter-in-binary.md), [ADR 0010](0010-strict-user-config.md)): `--actor` > `BIRKA_ACTOR` > `[[actor.session]]` из конфига > встроенные переменные сессии харнессов > `actor.fallback` из конфига > `$USER`.
-- Добавлен код 10 `config_invalid` для ошибок пользовательского конфига ([ADR 0010](0010-strict-user-config.md)).
-- Добавлен код 11 `sqlite_unsupported`: SQLite в процессе старше 3.51.3 ([ADR 0011](0011-distribution.md)).
-- Добавлены коды 12 `source_unavailable` (`gh` не найден, не залогинен или репозиторий недоступен) и 13 `import_conflict` (номер из снимка уже занят в Project) для `birka import` ([ADR 0012](0012-import-snapshot.md)).
+- Ошибки пользовательского конфига возвращают `config_invalid` ([ADR 0010](0010-strict-user-config.md)).
+- Если версия SQLite в процессе старше 3.51.3, CLI возвращает `sqlite_unsupported` ([ADR 0011](0011-distribution.md)).
+- Команда `birka import` возвращает `source_unavailable`, если `gh` не найден, не залогинен или репозиторий недоступен. Если номер из снимка уже занят в Project, команда возвращает `import_conflict` ([ADR 0012](0012-import-snapshot.md)).

@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs, io,
@@ -7,7 +8,7 @@ use std::{
 };
 
 use rusqlite::{Row, Transaction, params};
-use serde::{Serialize, Serializer, ser::SerializeStruct};
+use serde::{Serialize, Serializer};
 use uuid::Uuid;
 
 use crate::{Error, ErrorCode, Result};
@@ -221,15 +222,31 @@ pub(crate) fn migrate_v1(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The JSON shape of a [`Binding`], shared by its `Serialize` and its schema.
+#[derive(Serialize, schemars::JsonSchema)]
+#[schemars(rename = "Binding")]
+struct BindingJson<'a> {
+    repo_key: Option<Cow<'a, str>>,
+    path: Cow<'a, str>,
+}
+
 impl Serialize for Binding {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let mut fields = serializer.serialize_struct("Binding", 2)?;
-        fields.serialize_field(
-            "repo_key",
-            &self.repo_key.as_ref().map(|p| p.to_string_lossy()),
-        )?;
-        fields.serialize_field("path", &self.display_path().to_string_lossy())?;
-        fields.end()
+        BindingJson {
+            repo_key: self.repo_key.as_ref().map(|p| p.to_string_lossy()),
+            path: self.display_path().to_string_lossy(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl schemars::JsonSchema for Binding {
+    fn schema_name() -> Cow<'static, str> {
+        BindingJson::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        BindingJson::json_schema(generator)
     }
 }
 
