@@ -1,3 +1,6 @@
 disallowed-methods = [
     { path = "std::thread::sleep", reason = "Wait for an event through birka-testkit with the shared deadline." },
+    { path = "str::escape_debug", reason = "Print stored text for a human through terminal_text in crates/birka/src/main.rs." },
+    { path = "str::escape_default", reason = "Print stored text for a human through terminal_text in crates/birka/src/main.rs." },
+    { path = "slice::escape_ascii", reason = "Print stored text for a human through terminal_text in crates/birka/src/main.rs." },
 ]

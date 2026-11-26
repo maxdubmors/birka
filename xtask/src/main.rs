@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     env,
     ffi::OsStr,
-    io,
+    fs, io,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
@@ -144,18 +144,18 @@ fn check(root: &Path) -> io::Result<()> {
 }
 
 /// Fails before the slow steps start, with the command that fixes the problem.
-fn require_nextest(root: &Path) -> io::Result<()> {
+fn require(root: &Path, tool: &str) -> io::Result<()> {
     let found = cargo(root)
-        .args(["nextest", "--version"])
+        .args([tool, "--version"])
         .output()
         .is_ok_and(|output| output.status.success());
     if found {
         Ok(())
     } else {
-        Err(io::Error::other(
-            "cargo-nextest is not installed. Run: cargo install --locked cargo-nextest \
-             (CI pins its version in .github/workflows/ci.yml)",
-        ))
+        Err(io::Error::other(format!(
+            "cargo-{tool} is not installed. Run: cargo install --locked cargo-{tool} \
+             (CI pins its version in .github/workflows/ci.yml)"
+        )))
     }
 }
 
@@ -196,6 +196,50 @@ fn linux_check(root: &Path) -> io::Result<()> {
     }
 }
 
+fn git(root: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
+    let output = Command::new("git").args(args).current_dir(root).output()?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(io::Error::other(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )))
+    }
+}
+
+/// Mutates the lines of `birka-core` changed since the merge base with `base`,
+/// uncommitted edits included, and runs the core's own unit and state machine
+/// tests (ADR 0014). Untracked files are not in the diff until `git add`.
+fn mutants(root: &Path, base: &str) -> io::Result<()> {
+    require(root, "mutants")?;
+    let merge_base = git(root, &["merge-base", base, "HEAD"])?;
+    let merge_base = String::from_utf8_lossy(&merge_base);
+    let diff = git(
+        root,
+        &["diff", merge_base.trim(), "--", "crates/birka-core"],
+    )?;
+    if diff.is_empty() {
+        eprintln!("birka-core has no changes since {base}: nothing to mutate.");
+        return Ok(());
+    }
+    fs::create_dir_all(root.join("target"))?;
+    fs::write(root.join("target/mutants.diff"), diff)?;
+    run(
+        root,
+        &[&[
+            "mutants",
+            "--package",
+            "birka-core",
+            "--in-diff",
+            "target/mutants.diff",
+            "--output",
+            "target",
+        ]],
+    )
+}
+
 fn main() -> ExitCode {
     let Ok(root) = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -204,15 +248,18 @@ fn main() -> ExitCode {
         eprintln!("Cannot locate the workspace root.");
         return ExitCode::FAILURE;
     };
-    let mut args = env::args_os().skip(1);
-    let result = match (args.next().as_deref().and_then(|s| s.to_str()), args.next()) {
-        (Some("check"), None) => check(&root),
-        (Some("ci"), None) => {
-            require_nextest(&root).and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST]))
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let args: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
+    let result = match args.as_deref().unwrap_or_default() {
+        ["check"] => check(&root),
+        ["ci"] => {
+            require(&root, "nextest").and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST]))
         }
-        (Some("linux-check"), None) => linux_check(&root),
+        ["linux-check"] => linux_check(&root),
+        ["mutants"] => mutants(&root, "origin/main"),
+        ["mutants", base] => mutants(&root, base),
         _ => {
-            eprintln!("Usage: cargo xtask <check|ci|linux-check>");
+            eprintln!("Usage: cargo xtask <check|ci|linux-check|mutants [base]>");
             return ExitCode::from(2);
         }
     };

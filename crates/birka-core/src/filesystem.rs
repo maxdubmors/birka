@@ -21,10 +21,12 @@ pub(super) fn prepare_store_path(
     classify: impl Fn(&Path) -> io::Result<Filesystem>,
 ) -> Result<PathBuf> {
     let filesystem_error = |cause: io::Error| {
-        let mut error = Error::new(ErrorCode::Internal, "Cannot access the Store filesystem.")
-            .with_hint(LOCAL_STORE_HINT);
-        error.data.insert("reason".into(), cause.to_string().into());
-        error
+        Error::library(
+            ErrorCode::Internal,
+            "Cannot access the Store filesystem.",
+            cause,
+        )
+        .with_hint(LOCAL_STORE_HINT)
     };
     let check = |path: &Path| {
         let message = match classify(path).map_err(filesystem_error)? {

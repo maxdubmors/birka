@@ -1,0 +1,11 @@
+# `cargo xtask mutants` runs only the core's unit and state machine tests
+# (ADR 0014), so some lines can never be observed here.
+exclude_re = [
+    # Waiting for another process's lock is time-based. Only the
+    # multi-process CLI tests observe it.
+    "replace busy_timeout -> Duration with",
+    "with - in enable_wal",
+    # SQLite answers `wal` for every local file, so the refusal branch is
+    # unreachable through Store::open.
+    "replace match guard mode == \"wal\" with true in enable_wal",
+]

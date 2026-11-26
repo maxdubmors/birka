@@ -17,7 +17,15 @@ libc.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 linux-raw-sys.workspace = true
 
+[features]
+# Test-only knobs read from the environment. The birka CLI tests enable it
+# through their dev-dependency, so release builds never see it.
+testing = []
+
 [dev-dependencies]
+birka-testkit.workspace = true
+proptest.workspace = true
+proptest-state-machine.workspace = true
 tempfile.workspace = true
 
 [lints]
