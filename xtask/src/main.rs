@@ -329,10 +329,18 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // The last line is the verdict, so a truncated log such as `| tail` still shows it.
+    let task = args.unwrap_or_default().join(" ");
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            eprintln!("cargo xtask {task}: ok");
+            ExitCode::SUCCESS
+        }
         Err(error) => {
-            eprintln!("{error}");
+            eprintln!(
+                "cargo xtask {task} failed: {}",
+                error.to_string().trim_end()
+            );
             ExitCode::FAILURE
         }
     }
