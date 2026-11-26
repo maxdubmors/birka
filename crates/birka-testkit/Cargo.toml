@@ -1,0 +1,13 @@
+[package]
+name = "birka-testkit"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+rustix.workspace = true
+tempfile.workspace = true
+wait-timeout.workspace = true
+
+[lints]
+workspace = true

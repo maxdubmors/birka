@@ -1,0 +1,173 @@
+#![allow(clippy::print_stdout, reason = "This binary owns the CLI output.")]
+
+use std::{
+    env, fs,
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use birka_core::{Error, ErrorCode, Issue, Project, Result, Store};
+use clap::{Parser, Subcommand, builder::NonEmptyStringValueParser};
+use serde::Serialize;
+
+#[derive(Parser)]
+#[command(version, about = "Local Issue tracker", color = clap::ColorChoice::Never)]
+struct Cli {
+    /// Write machine-readable JSON.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Select a Project by name.
+    #[arg(long, global = true)]
+    project: Option<String>,
+    /// Record changes as this Actor.
+    #[arg(long, global = true, value_parser = NonEmptyStringValueParser::new())]
+    actor: Option<String>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create a Project and bind it to this directory.
+    Init { name: Option<String> },
+    /// Create an Issue in the selected Project.
+    Create {
+        #[arg(long)]
+        title: String,
+        #[arg(long, conflicts_with = "body_file")]
+        body: Option<String>,
+        /// Read Markdown from a file or from standard input (-).
+        #[arg(long)]
+        body_file: Option<PathBuf>,
+    },
+    /// Read an Issue by number, Project-qualified number or full UUID.
+    View { reference: String },
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Response {
+    Project(Project),
+    Issue(Box<Issue>),
+}
+
+fn read_body(body: Option<String>, file: Option<&Path>) -> Result<String> {
+    match file {
+        None => Ok(body.unwrap_or_default()),
+        Some(path) if path == Path::new("-") => {
+            io::read_to_string(io::stdin().lock()).map_err(|e| {
+                Error::new(
+                    ErrorCode::Invalid,
+                    format!("Cannot read standard input: {e}"),
+                )
+            })
+        }
+        Some(path) => fs::read_to_string(path).map_err(|e| {
+            Error::new(
+                ErrorCode::Invalid,
+                format!("Cannot read {}: {e}", path.display()),
+            )
+        }),
+    }
+}
+
+fn execute(cli: Cli) -> Result<Response> {
+    let cwd = Path::new(".");
+    let mut store = Store::open(&birka_core::data_dir()?)?;
+    let project = cli
+        .project
+        .or_else(|| env::var("BIRKA_PROJECT").ok().filter(|s| !s.is_empty()));
+    match cli.command {
+        Command::Init { name } => {
+            let actor = birka_core::actor(cli.actor.as_deref())?;
+            Ok(Response::Project(store.init(
+                cwd,
+                name.as_deref(),
+                &actor,
+            )?))
+        }
+        Command::Create {
+            title,
+            body,
+            body_file,
+        } => {
+            let project = store.project(cwd, project.as_deref())?;
+            let actor = birka_core::actor(cli.actor.as_deref())?;
+            let body = read_body(body, body_file.as_deref())?;
+            Ok(Response::Issue(Box::new(
+                store.create(project, &actor, title, body)?,
+            )))
+        }
+        Command::View { reference } => Ok(Response::Issue(Box::new(store.view(
+            cwd,
+            project.as_deref(),
+            &reference,
+        )?))),
+    }
+}
+
+fn write_response(response: &Response, json: bool) -> Result<()> {
+    let mut out = io::stdout().lock();
+    if json {
+        serde_json::to_writer(&mut out, response)?;
+        writeln!(out)?;
+    } else {
+        let color =
+            out.is_terminal() && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+        let (cyan, reset) = if color {
+            ("\x1b[36m", "\x1b[0m")
+        } else {
+            ("", "")
+        };
+        match response {
+            Response::Project(p) => writeln!(out, "Project {cyan}{}{reset}", p.name)?,
+            Response::Issue(i) => {
+                writeln!(out, "{cyan}#{}{reset} {} [{}]", i.number, i.title, i.state)?;
+                if !i.body.is_empty() {
+                    writeln!(out, "{}", i.body)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn report(error: &Error, json: bool) -> ExitCode {
+    let mut err = io::stderr().lock();
+    if json {
+        let _ = writeln!(err, "{}", serde_json::json!({ "error": error }));
+    } else {
+        let _ = writeln!(err, "{error}");
+        if let Some(hint) = &error.hint {
+            let _ = writeln!(err, "{hint}");
+        }
+    }
+    ExitCode::from(error.code as u8)
+}
+
+fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) if !error.use_stderr() => {
+            let _ = error.print();
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            // A parse error has no Cli, but the caller still gets the requested error format.
+            let json = env::args_os()
+                .skip(1)
+                .take_while(|arg| arg != "--")
+                .any(|arg| arg == "--json");
+            return report(
+                &Error::new(ErrorCode::Usage, error.to_string().trim_end()),
+                json,
+            );
+        }
+    };
+    let json = cli.json;
+    match execute(cli).and_then(|response| write_response(&response, json)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => report(&error, json),
+    }
+}
