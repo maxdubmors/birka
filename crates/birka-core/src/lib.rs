@@ -1,4 +1,5 @@
 mod binding;
+pub mod config;
 mod context;
 mod error;
 mod event;

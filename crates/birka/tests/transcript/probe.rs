@@ -92,7 +92,6 @@ pub(super) fn reporter_fixture_allowed(code: ErrorCode) -> bool {
             &["birka", "edit", "1", "--if-revision", "1", "--body", "edit"]
         }
         ErrorCode::FrontierEmpty => &["birka", "claim", "--next", "1"],
-        ErrorCode::ConfigInvalid => &["birka", "config"],
         // The bundled SQLite is never older than 3.51.3, so no birka invocation can
         // return this code. ADR 0014 covers the refusal with a unit test that
         // substitutes the version; this fixture keeps the reporter covered.

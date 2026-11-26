@@ -1,4 +1,5 @@
 mod body;
+mod config_output;
 
 use std::{
     env,
@@ -9,10 +10,12 @@ use std::{
 };
 
 use birka::{
-    ChangeCommand, Cli, Command, ProjectCommand, Response, StoreCommand, report, terminal_text,
+    ChangeCommand, Cli, Command, Invocation, ProjectCommand, Response, StoreCommand, report,
+    terminal_text,
 };
 use birka_core::{
     Binding, Error, ErrorCode, Issue, IssueChange, ProjectOverride, ProjectSource, Result, Store,
+    config::Config,
 };
 use clap::Parser;
 
@@ -61,13 +64,24 @@ fn change_issue(
 }
 
 fn execute(cli: Cli) -> Result<Response> {
+    let command = match cli.command {
+        Invocation::Adapter => {
+            return Ok(Response::Adapter {
+                adapter: include_str!("adapter.md"),
+            });
+        }
+        Invocation::Config => return config_output::inspect(cli.json),
+        Invocation::Command(command) => command,
+    };
+    let config = Config::load()?;
+    config.validate()?;
     let cwd = Path::new(".");
     // `birka version` must work without a Store, so each command opens its own.
-    let open_store = || Store::open(&birka_core::data_dir()?);
+    let open_store = || Store::open_with_roots(&birka_core::data_dir()?, config.root);
     let env_project = env::var("BIRKA_PROJECT").ok();
     let selected = ProjectOverride::select(cli.project.as_deref(), env_project.as_deref());
     let project = selected.map(|p| p.name);
-    match cli.command {
+    match command {
         Command::Version => Ok(Response::Version {
             birka_version: env!("CARGO_PKG_VERSION"),
             sqlite_version: birka_core::sqlite_version(),
@@ -156,6 +170,8 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
             ("", "")
         };
         match response {
+            Response::Config(config) => config_output::write_config(&mut out, config)?,
+            Response::Adapter { adapter } => write!(out, "{adapter}")?,
             Response::Version {
                 birka_version,
                 sqlite_version,
@@ -245,20 +261,25 @@ fn usage_error(error: &clap::Error) -> Error {
 }
 
 fn main() -> ExitCode {
+    // clap's early exits have no Cli, but errors still use the requested format.
+    let requested_json = || {
+        env::args_os()
+            .skip(1)
+            .take_while(|arg| arg != "--")
+            .any(|arg| arg == "--json")
+    };
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) if !error.use_stderr() => {
+            if error.kind() == clap::error::ErrorKind::DisplayVersion
+                && let Err(invalid) = Config::load().and_then(|config| config.validate())
+            {
+                return report(&invalid, requested_json());
+            }
             let _ = error.print();
             return ExitCode::SUCCESS;
         }
-        Err(error) => {
-            // A parse error has no Cli, but the caller still gets the requested error format.
-            let json = env::args_os()
-                .skip(1)
-                .take_while(|arg| arg != "--")
-                .any(|arg| arg == "--json");
-            return report(&usage_error(&error), json);
-        }
+        Err(error) => return report(&usage_error(&error), requested_json()),
     };
     let json = cli.json;
     let result = execute(cli).and_then(|response| {

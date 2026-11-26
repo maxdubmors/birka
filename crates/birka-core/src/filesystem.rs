@@ -39,6 +39,10 @@ pub(super) fn prepare_store_path(
 
     // Check the nearest existing ancestor before creating directories on it.
     let dir = std::path::absolute(dir).map_err(filesystem_error)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "an unreadable ancestor counts as existing and is checked; create_dir_all fails on a dangling one"
+    )]
     let existing = dir
         .ancestors()
         .find(|path| path.try_exists().unwrap_or(true))

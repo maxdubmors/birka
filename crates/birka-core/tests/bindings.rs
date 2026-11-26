@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use birka_core::config::{Config, DirectorySource};
 use birka_core::{ErrorCode, ProjectOverride, Store};
 use birka_testkit::Sandbox;
 
@@ -110,6 +111,69 @@ fn a_git_directory_marks_a_repository_only_with_head_objects_and_refs() -> TestR
     }
     fs::create_dir(git.join("refs"))?;
     assert_eq!(fx.error(&fake), Some(ErrorCode::ProjectNotFound));
+    Ok(())
+}
+
+#[test]
+fn a_rule_wins_at_the_same_git_root_and_an_inner_git_root_keeps_its_own_bindings() -> TestResult {
+    let mut fx = Fixture::new()?;
+    let config_dir = fx.sandbox.root().join("config");
+    fs::write(
+        config_dir.join("config.toml"),
+        "[[root]]\nmarker='.root'\nrepo='mono'\n",
+    )?;
+    let config = Config::read(&config_dir, DirectorySource::Env);
+    config.validate()?;
+    fx.store = Store::open_with_roots(&fx.sandbox.root().join("data"), config.root)?;
+    let main = fx.git_repo("main")?;
+    fs::write(main.join(".root"), "")?;
+    let sibling = fx.dir("sibling/service")?;
+    fx.dir("sibling/.root")?;
+    let nested = fx.git_repo("sibling/service/nested")?;
+    let service = fx.dir("main/service")?;
+    fx.store.init(&service, Some("Tools"), "actor")?;
+    assert_eq!(
+        fx.current(&sibling)?,
+        ("Tools".into(), Some("mono".into()), "service".into())
+    );
+    assert_eq!(fx.error(&nested), Some(ErrorCode::ProjectNotFound));
+    fx.store.bind("Tools", &nested)?;
+    assert_eq!(fx.current(&nested)?.1, Some(nested.join(".git")));
+    fx.store.unbind(&nested)?;
+    assert_eq!(fx.error(&nested), Some(ErrorCode::ProjectNotFound));
+    // A configured repository key can be relative. Its listed address also
+    // works from a directory outside the checkout, just like a Git binding.
+    fx.store.unbind(Path::new("mono:service"))?;
+    assert_eq!(fx.error(&sibling), Some(ErrorCode::ProjectNotFound));
+    Ok(())
+}
+
+#[test]
+fn a_file_in_the_way_of_a_nested_marker_does_not_hide_the_outer_root() -> TestResult {
+    let mut fx = Fixture::new()?;
+    let config_dir = fx.sandbox.root().join("config");
+    fs::write(
+        config_dir.join("config.toml"),
+        "[[root]]\nmarker='metadata/root'\nrepo='example'\n",
+    )?;
+    let config = Config::read(&config_dir, DirectorySource::Env);
+    fx.store = Store::open_with_roots(&fx.sandbox.root().join("data"), config.root)?;
+    let main = fx.dir("main")?;
+    fs::write(fx.dir("main/metadata")?.join("root"), "")?;
+    let service = fx.dir("main/service")?;
+    fs::write(service.join("metadata"), "")?;
+    fx.store.init(&main, Some("Example"), "actor")?;
+    assert_eq!(
+        fx.current(&service)?,
+        ("Example".into(), Some("example".into()), ".".into())
+    );
+    let broken = fx.dir("main/broken")?;
+    symlink("metadata", broken.join("metadata"))?;
+    assert_eq!(fx.error(&broken), Some(ErrorCode::Invalid));
+    // Like a dangling .git, a dangling marker must not fall back to the outer root.
+    let dangling = fx.dir("main/dangling/metadata")?;
+    symlink("absent", dangling.join("root"))?;
+    assert_eq!(fx.error(&dangling), Some(ErrorCode::Invalid));
     Ok(())
 }
 

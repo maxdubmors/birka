@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize, de::IntoDeserializer};
 use uuid::Uuid;
 
 use crate::{
-    Error, ErrorCode, ProjectOverride, Result, Store, event::Event, project::resolve_project,
+    Error, ErrorCode, ProjectOverride, Result, Store, config::RootRule, event::Event,
+    project::resolve_project,
 };
 
 pub(crate) const PROJECT_ISSUES: &str = "SELECT id, number, title, body, author, created_at,
@@ -154,11 +155,12 @@ impl IssueTarget {
         cwd: &Path,
         project: Option<&str>,
         reference: &str,
+        rules: &[RootRule],
     ) -> Result<Self> {
         let (qualified, key) = IssueKey::parse(reference)?;
         let explicit = ProjectOverride::select(qualified.or(project), None);
         Ok(Self {
-            project: resolve_project(conn, cwd, explicit)?.project.id,
+            project: resolve_project(conn, cwd, explicit, rules)?.project.id,
             key,
         })
     }
@@ -353,7 +355,7 @@ impl Store {
         reference: &str,
     ) -> Result<IssueTarget> {
         let tx = self.transaction(TransactionBehavior::Deferred)?;
-        IssueTarget::resolve(&tx, cwd, project, reference)
+        IssueTarget::resolve(&tx, cwd, project, reference, &self.root_rules)
     }
 
     /// Applies a change and returns the resulting Issue under the same write lock.

@@ -8,7 +8,10 @@ use std::{
 use rusqlite::Row;
 use serde::Serialize;
 
-use crate::{Error, ErrorCode, Result};
+use crate::{
+    Error, ErrorCode, Result,
+    config::{RootRule, marker_path},
+};
 
 /// A directory, or a subtree shared by all checkouts of one repository.
 // JSON and its published schema both take the shape of `BindingJson`.
@@ -60,7 +63,7 @@ fn invalid_unbind_path() -> Error {
 }
 
 impl Binding {
-    /// The Git common directory, or `None` for a plain directory.
+    /// The configured repository key or Git common directory, or `None` for a plain directory.
     #[must_use]
     pub fn repo_key(&self) -> Option<&Path> {
         self.repo_key.as_deref()
@@ -84,17 +87,19 @@ impl Binding {
         })
     }
 
-    /// A stale binding can be addressed by its former directory or, for a
-    /// separate Git directory, exactly as listed. A conventional checkout
-    /// (`<root>/.git`) also has a known former path.
-    pub(crate) fn matches_missing(&self, path: &Path) -> bool {
+    /// A stale binding can be addressed by its former directory or exactly as
+    /// listed. The listed `repo:path` is compared both as the user typed it
+    /// (a configured repository key is usually relative) and as resolved.
+    /// A conventional checkout (`<root>/.git`) also has a known former path.
+    pub(crate) fn matches_missing(&self, path: &Path, argument: &Path) -> bool {
         let Some(repo) = &self.repo_key else {
             return self.path == path;
         };
         let mut address = repo.as_os_str().to_owned();
         address.push(":");
         address.push(self.display_path());
-        Path::new(&address) == path
+        Path::new(&address) == argument
+            || Path::new(&address) == path
             || (repo.file_name() == Some(OsStr::new(".git"))
                 && repo
                     .parent()
@@ -102,42 +107,17 @@ impl Binding {
     }
 
     /// Discover the innermost repository of a canonical directory.
-    pub(crate) fn from_directory(dir: &Path) -> Result<Self> {
+    pub(crate) fn from_directory(dir: &Path, rules: &[RootRule]) -> Result<Self> {
         for root in dir.ancestors() {
-            let marker = root.join(".git");
-            let Some(metadata) = metadata_if_present(&marker)? else {
-                continue;
-            };
-            let git_dir = if metadata.is_dir() {
-                marker
-            } else if metadata.is_file() {
-                root.join(read_git_path(&marker, b"gitdir: ")?)
-            } else {
-                return Err(invalid_git());
-            };
-            let has_head = metadata_if_present(&git_dir.join("HEAD"))?.is_some();
-            let common_file = git_dir.join("commondir");
-            let common = match metadata_if_present(&common_file)? {
-                None => git_dir,
-                Some(_) => git_dir.join(read_git_path(&common_file, b"")?),
-            };
-            // A directory merely named .git (e.g. an empty test fixture)
-            // does not mark a repository. HEAD belongs to the checkout, while
-            // objects and refs belong to the common directory.
-            if !(has_head && common.join("objects").is_dir() && common.join("refs").is_dir()) {
-                if metadata.is_dir() {
-                    continue;
-                }
-                return Err(invalid_git());
+            if let Some(repo_key) = repository_at(root, rules)? {
+                return Ok(Self {
+                    repo_key: Some(repo_key),
+                    path: dir
+                        .strip_prefix(root)
+                        .map_err(|_| invalid_git())?
+                        .to_owned(),
+                });
             }
-            let common = common.canonicalize().map_err(|_| invalid_git())?;
-            return Ok(Self {
-                repo_key: Some(common),
-                path: dir
-                    .strip_prefix(root)
-                    .map_err(|_| invalid_git())?
-                    .to_owned(),
-            });
         }
         Ok(Self::directory(dir))
     }
@@ -193,13 +173,66 @@ fn invalid_git() -> Error {
     .with_hint("Check the .git and commondir paths or select a Project with --project.")
 }
 
+fn repository_at(root: &Path, rules: &[RootRule]) -> Result<Option<PathBuf>> {
+    for rule in rules {
+        let marker = root.join(marker_path(&rule.marker.value));
+        let found = metadata_if_present(&marker).map_err(|e| {
+            Error::library(
+                ErrorCode::Invalid,
+                "Cannot inspect a configured root marker.",
+                e,
+            )
+            .with_hint("Check the marker configured in birka config.")
+        })?;
+        if found.is_some() {
+            return Ok(Some(PathBuf::from(&rule.repo.value)));
+        }
+    }
+    let git_metadata = |path: &Path| metadata_if_present(path).map_err(|_| invalid_git());
+    let marker = root.join(".git");
+    let Some(metadata) = git_metadata(&marker)? else {
+        return Ok(None);
+    };
+    let git_dir = if metadata.is_dir() {
+        marker
+    } else if metadata.is_file() {
+        root.join(read_git_path(&marker, b"gitdir: ")?)
+    } else {
+        return Err(invalid_git());
+    };
+    let has_head = git_metadata(&git_dir.join("HEAD"))?.is_some();
+    let common_file = git_dir.join("commondir");
+    let common = match git_metadata(&common_file)? {
+        None => git_dir,
+        Some(_) => git_dir.join(read_git_path(&common_file, b"")?),
+    };
+    // HEAD belongs to the checkout, objects and refs belong to the common
+    // directory. An empty directory named .git is not a repository.
+    if !(has_head && common.join("objects").is_dir() && common.join("refs").is_dir()) {
+        return if metadata.is_dir() {
+            Ok(None)
+        } else {
+            Err(invalid_git())
+        };
+    }
+    common.canonicalize().map(Some).map_err(|_| invalid_git())
+}
+
 /// Follows a symlink. A dangling one is unusable rather than absent, so that a
-/// broken `.git` never hands the directory over to a parent binding.
-fn metadata_if_present(path: &Path) -> Result<Option<fs::Metadata>> {
+/// broken `.git` or root marker never hands the directory over to a parent
+/// binding. A file in place of a parent directory means the path is absent.
+fn metadata_if_present(path: &Path) -> io::Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(invalid_git()),
-        Ok(_) => fs::metadata(path).map(Some).map_err(|_| invalid_git()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+        Ok(_) => fs::metadata(path).map(Some),
     }
 }
 

@@ -294,6 +294,8 @@ fn mutants(root: &Path, base: &str) -> io::Result<()> {
             "target/mutants.diff",
             "--output",
             "target",
+            // Skip mutants that the previous local run caught. CI starts clean.
+            "--iterate",
         ]],
     )
 }
