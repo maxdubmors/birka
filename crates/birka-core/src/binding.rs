@@ -1,19 +1,19 @@
 use std::{
     collections::BTreeMap,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fmt, fs, io,
-    os::unix::ffi::OsStrExt,
+    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf},
 };
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Row, Transaction, params};
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 use uuid::Uuid;
 
 use crate::{Error, ErrorCode, Result};
 
 /// A directory, or a subtree shared by all checkouts of one repository.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Binding {
     repo_key: Option<PathBuf>,
     pub(crate) path: PathBuf,
@@ -140,94 +140,75 @@ impl Binding {
         }
     }
 
-    // POSIX paths cannot contain NUL. The leading tag distinguishes structured
-    // keys from the absolute paths written by the walking skeleton.
-    pub(crate) fn key(&self) -> Vec<u8> {
-        let path = self.path.as_os_str().as_bytes();
-        match &self.repo_key {
-            Some(repo) => [b"\0".as_slice(), repo.as_os_str().as_bytes(), b"\0", path].concat(),
-            None => [b"\0".as_slice(), path].concat(),
-        }
+    /// The primary key in `bindings`. An empty `repo` marks a plain directory.
+    pub(crate) fn key(&self) -> [&[u8]; 2] {
+        let repo = self.repo_key.as_deref().unwrap_or(Path::new(""));
+        [
+            repo.as_os_str().as_bytes(),
+            self.path.as_os_str().as_bytes(),
+        ]
     }
 
-    pub(crate) fn from_key(key: &[u8]) -> Self {
-        let mut paths = key
-            .strip_prefix(b"\0")
-            .unwrap_or(key)
-            .splitn(2, |b| *b == 0)
-            .map(|part| PathBuf::from(OsStr::from_bytes(part)));
-        let first = paths.next().unwrap_or_default();
-        match paths.next() {
-            Some(path) => Self {
-                repo_key: Some(first),
-                path,
-            },
-            None => Self {
-                repo_key: None,
-                path: first,
-            },
-        }
+    /// Reads the `repo` and `path` columns starting at `first`.
+    pub(crate) fn from_row(row: &Row<'_>, first: usize) -> rusqlite::Result<Self> {
+        let path = |i| row.get(i).map(|b| PathBuf::from(OsString::from_vec(b)));
+        let repo = path(first)?;
+        Ok(Self {
+            repo_key: (!repo.as_os_str().is_empty()).then_some(repo),
+            path: path(first + 1)?,
+        })
     }
 }
 
-pub(crate) fn has_directory_keys(conn: &Connection) -> Result<bool> {
-    // All old keys start with '/'. This is an indexed range, including on an empty Store.
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM bindings WHERE path >= X'2F')",
-        [],
-        |r| r.get::<_, bool>(0),
-    )?)
-}
-
-/// Adopt the walking skeleton's absolute paths without changing the schema or
-/// recording machine-local paths in the event log.
-pub(crate) fn adopt_directory_keys(tx: &Transaction<'_>) -> Result<()> {
-    let mut groups = BTreeMap::new();
+/// Schema 1 stored only `realpath(cwd)`. Re-key each binding by its repository,
+/// so that the other worktrees share it. Worktrees bound to different Projects
+/// and checkouts that cannot be read now keep their directory: the user binds
+/// the shared subtree explicitly.
+pub(crate) fn migrate_v1(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE bindings RENAME TO bindings_v1;
+         CREATE TABLE bindings (
+             repo       BLOB NOT NULL,
+             path       BLOB NOT NULL,
+             project_id BLOB NOT NULL REFERENCES projects(id),
+             PRIMARY KEY (repo, path)
+         );",
+    )?;
+    let mut groups: BTreeMap<Binding, Vec<(PathBuf, Uuid)>> = BTreeMap::new();
     {
-        let mut stmt = tx.prepare("SELECT path, project_id FROM bindings WHERE path >= X'2F'")?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let old: Vec<u8> = row.get(0)?;
-            let owner: Uuid = row.get(1)?;
-            let path = Path::new(OsStr::from_bytes(&old));
-            let Ok(binding) =
-                canonical_directory(path).and_then(|dir| Binding::from_directory(&dir))
-            else {
-                // It may be a temporarily unmounted checkout. Keep its original key.
-                continue;
-            };
-            groups
-                .entry(binding.key())
-                .or_insert_with(Vec::new)
-                .push((old, owner));
+        let mut stmt = tx.prepare("SELECT path, project_id FROM bindings_v1")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((PathBuf::from(OsString::from_vec(row.get(0)?)), row.get(1)?))
+        })?;
+        for row in rows {
+            let (dir, owner) = row?;
+            let binding = canonical_directory(&dir)
+                .and_then(|dir| Binding::from_directory(&dir))
+                .unwrap_or_else(|_| Binding::directory(&dir));
+            groups.entry(binding).or_default().push((dir, owner));
         }
     }
-    for (key, entries) in groups {
-        let existing: Option<Uuid> = tx
-            .query_row(
-                "SELECT project_id FROM bindings WHERE path = ?1",
-                [&key],
-                |r| r.get(0),
-            )
-            .optional()?;
-        // Two old worktrees could have different owners. Preserve their local
-        // paths so the user can explicitly bind the shared subtree to either.
-        let owner = existing.or_else(|| entries.first().map(|(_, id)| *id));
-        let ambiguous = entries.iter().any(|(_, id)| Some(*id) != owner);
-        for (old, id) in entries {
-            let destination = if ambiguous {
-                Binding::directory(Path::new(OsStr::from_bytes(&old))).key()
-            } else {
-                key.clone()
-            };
-            tx.execute("INSERT INTO bindings (path, project_id) VALUES (?1, ?2) ON CONFLICT(path) DO NOTHING", params![destination, id])?;
-            tx.execute(
-                "DELETE FROM bindings WHERE path = ?1
-                 AND EXISTS(SELECT 1 FROM bindings WHERE path = ?2 AND project_id = ?3)",
-                params![old, destination, id],
-            )?;
+    let mut insert = tx.prepare(
+        "INSERT INTO bindings (repo, path, project_id) VALUES (?1, ?2, ?3)
+         ON CONFLICT DO NOTHING",
+    )?;
+    let mut bind = |binding: &Binding, owner: &Uuid| {
+        let [repo, path] = binding.key();
+        insert.execute(params![repo, path, owner]).map(drop)
+    };
+    for (binding, entries) in &groups {
+        let owner = entries.first().map(|(_, id)| id);
+        match owner {
+            Some(owner) if entries.iter().all(|(_, id)| id == owner) => bind(binding, owner)?,
+            _ => {
+                for (dir, owner) in entries {
+                    bind(&Binding::directory(dir), owner)?;
+                }
+            }
         }
     }
+    drop(insert);
+    tx.execute_batch("DROP TABLE bindings_v1;")?;
     Ok(())
 }
 

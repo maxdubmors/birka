@@ -4,10 +4,13 @@ CREATE TABLE projects (
 );
 
 -- Bindings are local to this machine and are never replayed from events.
--- New keys start with NUL, followed by a directory or Git common directory + NUL + subtree.
+-- `repo` is the Git common directory and `path` the subtree inside it ('' for
+-- the root). Outside a repository, `repo` is empty and `path` is absolute.
 CREATE TABLE bindings (
-    path       BLOB PRIMARY KEY NOT NULL,
-    project_id BLOB NOT NULL REFERENCES projects(id)
+    repo       BLOB NOT NULL,
+    path       BLOB NOT NULL,
+    project_id BLOB NOT NULL REFERENCES projects(id),
+    PRIMARY KEY (repo, path)
 );
 
 CREATE TABLE issues (
@@ -34,4 +37,4 @@ BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events
 BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;

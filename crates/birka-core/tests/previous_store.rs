@@ -12,6 +12,7 @@ fn an_existing_absolute_checkout_binding_is_shared_with_other_worktrees()
     let data = sandbox.root().join("data");
     let main = sandbox.root().join("project").canonicalize()?;
     let linked = sandbox.root().join("home");
+    let gone = sandbox.root().join("gone");
     sandbox.git(&main, &["init", "-q"])?;
     fs::create_dir_all(main.join(".git/worktrees/home"))?;
     fs::copy(
@@ -28,7 +29,7 @@ fn an_existing_absolute_checkout_binding_is_shared_with_other_worktrees()
     let project = Uuid::now_v7();
     {
         let old = Connection::open(data.join("birka.db"))?;
-        old.execute_batch(include_str!("../src/schema.sql"))?;
+        old.execute_batch(include_str!("fixtures/schema_v1.sql"))?;
         old.execute(
             "INSERT INTO projects (id, name) VALUES (?1, 'Existing')",
             [project],
@@ -37,12 +38,27 @@ fn an_existing_absolute_checkout_binding_is_shared_with_other_worktrees()
             "INSERT INTO bindings (path, project_id) VALUES (?1, ?2)",
             params![main.as_os_str().as_bytes(), project],
         )?;
+        // An unreadable checkout cannot be re-keyed and keeps its directory.
+        old.execute(
+            "INSERT INTO projects (id, name) VALUES (?1, 'Gone')",
+            [Uuid::now_v7()],
+        )?;
+        old.execute(
+            "INSERT INTO bindings (path, project_id) SELECT ?1, id FROM projects WHERE name = 'Gone'",
+            [gone.as_os_str().as_bytes()],
+        )?;
     }
-    let offline = sandbox.root().join("disconnected");
-    fs::rename(&main, &offline)?;
-    assert_eq!(Store::open(&data)?.projects_with_bindings()?.len(), 1);
-    fs::rename(&offline, &main)?;
     let mut store = Store::open(&data)?;
+    let listed = serde_json::to_value(store.projects_with_bindings()?)?;
+    assert_eq!(
+        listed.pointer("/1/bindings"),
+        Some(&serde_json::json!([{"repo_key": null, "path": gone}]))
+    );
+    let backups = fs::read_dir(data.join("backups"))?.collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(backups.len(), 1);
+    // A second open finds schema 2 and neither migrates nor backs up again.
+    Store::open(&data)?;
+    assert_eq!(fs::read_dir(data.join("backups"))?.count(), 1);
     assert_eq!(store.project(&linked, None)?, project);
     assert!(store.init(&linked, Some("Duplicate"), "actor").is_err());
     store.unbind(&linked)?;
@@ -61,7 +77,7 @@ fn conflicting_legacy_worktrees_keep_both_projects_for_an_explicit_bind()
     sandbox.git(&main, &["init", "-q"])?;
     fs::write(linked.join(".git"), "gitdir: ../project/.git\n")?;
     let old = Connection::open(data.join("birka.db"))?;
-    old.execute_batch(include_str!("../src/schema.sql"))?;
+    old.execute_batch(include_str!("fixtures/schema_v1.sql"))?;
     for (path, name) in [(&main, "A"), (&linked, "B")] {
         let id = Uuid::now_v7();
         old.execute(

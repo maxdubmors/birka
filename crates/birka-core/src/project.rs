@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, types::ValueRef,
+};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -104,11 +106,11 @@ fn unknown_project(name: &str) -> Error {
 }
 
 fn bind_to(tx: &Transaction<'_>, binding: &Binding, project: Uuid) -> Result<()> {
-    let key = binding.key();
+    let [repo, path] = binding.key();
     let owner: Option<Uuid> = tx
         .query_row(
-            "SELECT project_id FROM bindings WHERE path = ?1",
-            [&key],
+            "SELECT project_id FROM bindings WHERE repo = ?1 AND path = ?2",
+            [repo, path],
             |row| row.get(0),
         )
         .optional()?;
@@ -121,8 +123,8 @@ fn bind_to(tx: &Transaction<'_>, binding: &Binding, project: Uuid) -> Result<()>
         .with_hint("Run birka project unbind at this path to remove the existing binding.")),
         None => {
             tx.execute(
-                "INSERT INTO bindings (path, project_id) VALUES (?1, ?2)",
-                params![key, project],
+                "INSERT INTO bindings (repo, path, project_id) VALUES (?1, ?2, ?3)",
+                params![repo, path, project],
             )?;
             Ok(())
         }
@@ -136,8 +138,9 @@ impl Store {
     /// Returns an error if the Store cannot be read.
     pub fn projects_with_bindings(&self) -> Result<Vec<ProjectWithBindings>> {
         let mut stmt = self.conn.prepare(
-            "SELECT p.id, p.name, b.path FROM projects p LEFT JOIN bindings b ON b.project_id = p.id
-             ORDER BY p.name, b.path"
+            "SELECT p.id, p.name, b.repo, b.path FROM projects p
+             LEFT JOIN bindings b ON b.project_id = p.id
+             ORDER BY p.name, b.repo, b.path",
         )?;
         let mut rows = stmt.query([])?;
         let mut projects: Vec<ProjectWithBindings> = Vec::new();
@@ -149,10 +152,10 @@ impl Store {
                     bindings: Vec::new(),
                 });
             }
-            if let Some(key) = row.get::<_, Option<Vec<u8>>>(2)?
+            if row.get_ref(3)? != ValueRef::Null
                 && let Some(entry) = projects.last_mut()
             {
-                entry.bindings.push(Binding::from_key(&key));
+                entry.bindings.push(Binding::from_row(row, 2)?);
             }
         }
         Ok(projects)
@@ -212,14 +215,12 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut key = binding.key();
         if missing {
-            let mut stmt = tx.prepare("SELECT path FROM bindings")?;
-            let keys = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+            let mut stmt = tx.prepare("SELECT repo, path FROM bindings")?;
+            let stored = stmt.query_map([], |row| Binding::from_row(row, 0))?;
             let mut matched = None;
-            for stored in keys {
-                let stored = stored?;
-                let candidate = Binding::from_key(&stored);
+            for candidate in stored {
+                let candidate = candidate?;
                 if candidate.matches_missing(&directory, &binding) {
                     if matched.is_some() {
                         return Err(Error::new(
@@ -230,14 +231,15 @@ impl Store {
                             "Pass the repository key and subtree as shown by birka project list.",
                         ));
                     }
-                    matched = Some((stored, candidate));
+                    matched = Some(candidate);
                 }
             }
-            if let Some(found) = matched {
-                (key, binding) = found;
-            }
+            binding = matched.unwrap_or(binding);
         }
-        tx.execute("DELETE FROM bindings WHERE path = ?1", [key])?;
+        tx.execute(
+            "DELETE FROM bindings WHERE repo = ?1 AND path = ?2",
+            binding.key(),
+        )?;
         tx.commit()?;
         Ok(binding)
     }
@@ -312,11 +314,12 @@ impl Store {
         let mut binding = Binding::from_directory(&canonical_directory(cwd)?)?;
         let tx = self.conn.unchecked_transaction()?;
         let mut lookup = tx.prepare(
-            "SELECT p.id, p.name FROM bindings b JOIN projects p ON p.id = b.project_id WHERE b.path = ?1"
+            "SELECT p.id, p.name FROM bindings b JOIN projects p ON p.id = b.project_id
+             WHERE b.repo = ?1 AND b.path = ?2",
         )?;
         loop {
             if let Some(project) = lookup
-                .query_row([binding.key()], Project::from_row)
+                .query_row(binding.key(), Project::from_row)
                 .optional()?
             {
                 return Ok(CurrentProject {

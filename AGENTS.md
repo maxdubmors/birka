@@ -13,3 +13,7 @@ Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `
 Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
 For test levels, required coverage by change, and local checks, see [Testing](docs/agents/testing.md).
+
+### Commits
+
+The commit body lists each non-obvious decision as "decision — why": deviations from the issue or ADRs, behaviour a review demanded, trade-offs you rejected. The next agent sees the commit, not your thread.
