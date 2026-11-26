@@ -1,11 +1,28 @@
-use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
-use serde::Serialize;
+use std::{path::Path, str::FromStr};
+
+use rusqlite::{
+    Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior, params,
+};
+use serde::{Deserialize, Serialize, de::IntoDeserializer};
 use uuid::Uuid;
 
-use crate::{Error, ErrorCode, Result};
+use crate::{
+    Error, ErrorCode, ProjectOverride, Result, Store, event::Event, project::resolve_project,
+};
 
-pub(crate) const PROJECT_ISSUES: &str =
-    "SELECT id, number, title, body, author, created_at FROM issues WHERE project_id = ?1";
+pub(crate) const PROJECT_ISSUES: &str = "SELECT id, number, title, body, author, created_at,
+    updated_at, revision, close_reason, closed_at, assignee, claimed_at FROM issues WHERE project_id = ?1";
+
+pub(crate) fn validate_title(title: &str) -> Result<()> {
+    if title.trim().is_empty() || title.contains(char::is_control) {
+        return Err(Error::new(
+            ErrorCode::Invalid,
+            "An Issue title must be a nonempty, single line without control characters.",
+        )
+        .with_hint("Pass a nonempty, single-line title with --title."));
+    }
+    Ok(())
+}
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct IssueRef {
@@ -32,6 +49,7 @@ pub struct ChildIssue {
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Comment {
+    pub id: Uuid,
     pub author: String,
     pub at: String,
     pub body: String,
@@ -70,22 +88,43 @@ pub struct Issue {
 }
 
 impl Issue {
+    pub(crate) fn with_comments(mut self, conn: &Connection) -> rusqlite::Result<Self> {
+        let mut select = conn.prepare_cached(
+            "SELECT id, author, at, body FROM comments WHERE issue_id = ?1 ORDER BY position",
+        )?;
+        self.comments = select
+            .query_map([self.id], |row| {
+                Ok(Comment {
+                    id: row.get(0)?,
+                    author: row.get(1)?,
+                    at: row.get(2)?,
+                    body: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(self)
+    }
+
     pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
-        let created_at: String = row.get("created_at")?;
+        let close_reason: Option<String> = row.get("close_reason")?;
         Ok(Self {
             id: row.get("id")?,
             number: row.get("number")?,
             title: row.get("title")?,
             body: row.get("body")?,
             author: row.get("author")?,
-            updated_at: created_at.clone(),
-            created_at,
-            state: "open",
-            revision: 1,
-            close_reason: None,
-            closed_at: None,
-            assignee: None,
-            claimed_at: None,
+            updated_at: row.get("updated_at")?,
+            created_at: row.get("created_at")?,
+            state: if close_reason.is_some() {
+                "closed"
+            } else {
+                "open"
+            },
+            revision: row.get("revision")?,
+            close_reason,
+            closed_at: row.get("closed_at")?,
+            assignee: row.get("assignee")?,
+            claimed_at: row.get("claimed_at")?,
             labels: vec![],
             parent: None,
             position: None,
@@ -101,6 +140,39 @@ impl Issue {
 pub(crate) enum IssueKey {
     Id(Uuid),
     Number(i64),
+}
+
+/// An Issue reference scoped to a particular Project, even if its binding changes.
+pub struct IssueTarget {
+    project: Uuid,
+    key: IssueKey,
+}
+
+impl IssueTarget {
+    pub(crate) fn resolve(
+        conn: &Connection,
+        cwd: &Path,
+        project: Option<&str>,
+        reference: &str,
+    ) -> Result<Self> {
+        let (qualified, key) = IssueKey::parse(reference)?;
+        let explicit = ProjectOverride::select(qualified.or(project), None);
+        Ok(Self {
+            project: resolve_project(conn, cwd, explicit)?.project.id,
+            key,
+        })
+    }
+
+    pub(crate) fn lookup(&self, conn: &Connection) -> Result<Issue> {
+        Ok(self.key.lookup(conn, self.project)?.with_comments(conn)?)
+    }
+
+    /// # Errors
+    /// Returns an error if the Issue or its Store cannot be read.
+    pub fn read(&self, store: &Store) -> Result<Issue> {
+        let tx = store.transaction(TransactionBehavior::Deferred)?;
+        self.lookup(&tx)
+    }
 }
 
 impl IssueKey {
@@ -123,7 +195,8 @@ impl IssueKey {
         Err(Error::new(
             ErrorCode::Usage,
             "Use an Issue number, #number, Project#number or full UUID.",
-        ))
+        )
+        .with_hint("For example, run birka view 1 or birka view 'Demo#1'."))
     }
 
     pub(crate) fn lookup(&self, conn: &Connection, project: Uuid) -> Result<Issue> {
@@ -135,5 +208,170 @@ impl IssueKey {
         conn.query_row(&sql, params![project, value], Issue::from_row)
             .optional()?
             .ok_or_else(|| Error::new(ErrorCode::NotFound, "Issue not found."))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseReason {
+    Completed,
+    NotPlanned,
+}
+
+impl CloseReason {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::NotPlanned => "not_planned",
+        }
+    }
+}
+
+impl FromStr for CloseReason {
+    type Err = serde::de::value::Error;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        Self::deserialize(value.into_deserializer())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum IssueChange {
+    Edit {
+        title: Option<String>,
+        body: Option<String>,
+        if_revision: Option<u64>,
+    },
+    Close {
+        reason: CloseReason,
+        comment: Option<String>,
+    },
+    Reopen {
+        comment: Option<String>,
+    },
+    Comment {
+        body: String,
+    },
+}
+
+impl IssueChange {
+    fn record(self, tx: &Transaction<'_>, project: Uuid, issue: &Issue, actor: &str) -> Result<()> {
+        if let Self::Comment { body }
+        | Self::Close {
+            comment: Some(body),
+            ..
+        }
+        | Self::Reopen {
+            comment: Some(body),
+        } = &self
+            && body.trim().is_empty()
+        {
+            // An editor closed without text must abort the comment, not post it.
+            return Err(
+                Error::new(ErrorCode::Invalid, "A comment must contain text.")
+                    .with_hint("Pass nonblank Markdown text."),
+            );
+        }
+        let id = issue.id;
+        let standalone = matches!(self, Self::Comment { .. });
+        let comment = match self {
+            Self::Edit {
+                title,
+                body,
+                if_revision,
+            } => {
+                if if_revision.is_some_and(|expected| expected != issue.revision) {
+                    let mut error = Error::new(
+                        ErrorCode::RevisionConflict,
+                        "The Issue revision has changed.",
+                    )
+                    .with_hint(
+                        "Read the Issue with birka view and retry with its current --if-revision.",
+                    );
+                    error.data.insert("revision".into(), issue.revision.into());
+                    return Err(error);
+                }
+                if let Some(title) = &title {
+                    validate_title(title)?;
+                }
+                let title = title.filter(|t| t != &issue.title);
+                let body = body.filter(|b| b != &issue.body);
+                if title.is_some() || body.is_some() {
+                    Event::IssueEdited { id, title, body }.record(tx, project, actor)?;
+                }
+                None
+            }
+            Self::Close { reason, comment } => {
+                if issue.close_reason.is_some() {
+                    return Ok(());
+                }
+                Event::IssueClosed { id, reason }.record(tx, project, actor)?;
+                comment
+            }
+            Self::Reopen { comment } => {
+                if issue.close_reason.is_none() {
+                    return Ok(());
+                }
+                Event::IssueReopened { id }.record(tx, project, actor)?;
+                comment
+            }
+            Self::Comment { body } => {
+                let already_posted: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM comments
+                     WHERE issue_id = ?1 AND author = ?2 AND body = ?3 AND standalone)",
+                    params![id, actor, body],
+                    |row| row.get(0),
+                )?;
+                if already_posted {
+                    return Ok(());
+                }
+                Some(body)
+            }
+        };
+        if let Some(body) = comment {
+            Event::CommentAdded {
+                issue_id: id,
+                id: Uuid::now_v7(),
+                body,
+                standalone,
+            }
+            .record(tx, project, actor)?;
+        }
+        Ok(())
+    }
+}
+
+impl Store {
+    /// Resolves the Project before reading external input such as an editor buffer.
+    ///
+    /// # Errors
+    /// Returns an error for a malformed reference or unknown Project.
+    pub fn issue_target(
+        &self,
+        cwd: &Path,
+        project: Option<&str>,
+        reference: &str,
+    ) -> Result<IssueTarget> {
+        let tx = self.transaction(TransactionBehavior::Deferred)?;
+        IssueTarget::resolve(&tx, cwd, project, reference)
+    }
+
+    /// Applies a change and returns the resulting Issue under the same write lock.
+    ///
+    /// # Errors
+    /// Returns an error for invalid input, an unknown Issue, a revision conflict
+    /// or a Store failure. An error rolls back the whole operation.
+    pub fn change_issue(
+        &mut self,
+        target: &IssueTarget,
+        actor: &str,
+        change: IssueChange,
+    ) -> Result<Issue> {
+        let tx = self.transaction(TransactionBehavior::Immediate)?;
+        let issue = target.key.lookup(&tx, target.project)?;
+        change.record(&tx, target.project, &issue, actor)?;
+        let result = target.lookup(&tx)?;
+        tx.commit()?;
+        Ok(result)
     }
 }

@@ -106,3 +106,11 @@ fn read_output(file: &mut File) -> io::Result<Vec<u8>> {
     file.read_to_end(&mut bytes)?;
     Ok(bytes)
 }
+
+/// The `birka` executable a test runs: `default` from Cargo, or the build named
+/// by `BIRKA_TEST_BIN`, such as the merge base from `cargo xtask base-bin`.
+/// A missing file fails at spawn, so the override never falls back silently.
+#[must_use]
+pub fn binary(default: &str) -> std::ffi::OsString {
+    std::env::var_os("BIRKA_TEST_BIN").unwrap_or_else(|| default.into())
+}

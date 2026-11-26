@@ -257,9 +257,14 @@
               },
               "body": {
                 "type": "string"
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid"
               }
             },
             "required": [
+              "id",
               "author",
               "at",
               "body"

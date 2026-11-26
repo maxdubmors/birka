@@ -6,6 +6,47 @@ use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 #[test]
+fn existing_issues_keep_their_content_and_start_at_revision_one() -> Result<(), Box<dyn Error>> {
+    let sandbox = Sandbox::new()?;
+    let dir = sandbox.root().join("data");
+    let project = Uuid::now_v7();
+    let id = Uuid::now_v7();
+    let at = "2025-04-01T12:00:00.123Z";
+    let db = Connection::open(dir.join("birka.db"))?;
+    db.execute_batch(include_str!("fixtures/schema_v2.sql"))?;
+    db.pragma_update(None, "user_version", 2)?;
+    db.execute("INSERT INTO projects VALUES (?1, 'Demo')", [project])?;
+    db.execute(
+        "INSERT INTO issues VALUES (?1, ?2, 7, 'First', 'Draft', 'alice', ?3)",
+        params![id, project, at],
+    )?;
+    for event in [
+        serde_json::json!({"kind":"project_created", "name":"Demo"}),
+        serde_json::json!({"kind":"issue_created", "id":id, "number":7, "title":"First", "body":"Draft"}),
+    ] {
+        db.execute(
+            "INSERT INTO events (id, project_id, at, actor, payload) VALUES (?1, ?2, ?3, 'alice', ?4)",
+            params![Uuid::now_v7(), project, at, event.to_string()],
+        )?;
+    }
+    drop(db);
+    let mut store = Store::open(&dir)?;
+    let cwd = sandbox.root();
+    let issue = store.view(cwd, None, "Demo#7")?;
+    assert_eq!((issue.id, issue.number, issue.revision), (id, 7, 1));
+    assert_eq!(
+        (&*issue.title, &*issue.body, &*issue.author),
+        ("First", "Draft", "alice")
+    );
+    assert_eq!((&*issue.updated_at, &*issue.created_at), (at, at));
+    assert_eq!(issue.state, "open");
+    assert!(issue.close_reason.is_none() && issue.closed_at.is_none() && issue.comments.is_empty());
+    assert_eq!(store.rebuild()?, 2);
+    assert_eq!(store.view(cwd, None, "Demo#7")?, issue);
+    Ok(())
+}
+
+#[test]
 fn an_existing_absolute_checkout_binding_is_shared_with_other_worktrees()
 -> Result<(), Box<dyn Error>> {
     let sandbox = Sandbox::new()?;
@@ -56,7 +97,7 @@ fn an_existing_absolute_checkout_binding_is_shared_with_other_worktrees()
     );
     let backups = fs::read_dir(data.join("backups"))?.collect::<Result<Vec<_>, _>>()?;
     assert_eq!(backups.len(), 1);
-    // A second open finds schema 2 and neither migrates nor backs up again.
+    // A second open finds the current schema and does not back up again.
     Store::open(&data)?;
     assert_eq!(fs::read_dir(data.join("backups"))?.count(), 1);
     assert_eq!(store.project(&linked, None)?, project);

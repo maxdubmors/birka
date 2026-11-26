@@ -1,0 +1,479 @@
+mod common;
+
+use std::{error::Error, fs, process::Output, thread};
+
+use birka_testkit::Sandbox;
+use common::{BIRKA, TestResult, failure, success, text};
+use serde_json::{Value, json};
+
+fn run(sandbox: &Sandbox, args: &[&str]) -> std::io::Result<Output> {
+    sandbox.run(sandbox.command(&*BIRKA).arg("--json").args(args))
+}
+
+fn setup() -> Result<Sandbox, Box<dyn Error>> {
+    let sandbox = Sandbox::new()?;
+    success(&run(&sandbox, &["init", "Demo"])?)?;
+    success(&run(
+        &sandbox,
+        &["create", "--title", "Original", "--body", "Draft"],
+    )?)?;
+    Ok(sandbox)
+}
+
+fn race(sandbox: &Sandbox, commands: &[&[&str]]) -> Result<Vec<Output>, Box<dyn Error>> {
+    thread::scope(|scope| {
+        let writers: Vec<_> = commands
+            .iter()
+            .map(|args| scope.spawn(|| run(sandbox, args)))
+            .collect();
+        writers
+            .into_iter()
+            .map(|writer| Ok(writer.join().map_err(|_| "writer panicked")??))
+            .collect()
+    })
+}
+
+fn check_integrity(sandbox: &Sandbox) -> TestResult {
+    let db = rusqlite::Connection::open(sandbox.root().join("data/birka.db"))?;
+    let result: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    assert_eq!(result, "ok");
+    Ok(())
+}
+
+#[test]
+fn only_the_confirmed_cas_writer_changes_the_title_and_body() -> TestResult {
+    let sandbox = setup()?;
+    let candidates = ["one", "two", "three", "four"];
+    let commands = candidates.map(|text| {
+        [
+            "edit",
+            "1",
+            "--title",
+            text,
+            "--body",
+            text,
+            "--if-revision",
+            "1",
+        ]
+    });
+    let results = race(&sandbox, &commands.each_ref().map(AsRef::as_ref))?;
+    let mut winner = None;
+    for (submitted, output) in candidates.into_iter().zip(&results) {
+        if output.status.success() {
+            let response = success(output)?;
+            assert_eq!(text(&response, "title")?, submitted);
+            assert_eq!(text(&response, "body")?, submitted);
+            assert!(
+                winner.replace(submitted).is_none(),
+                "two successful writers"
+            );
+        } else {
+            let error = failure(output, 6, "revision_conflict")?;
+            assert_eq!(error.get("data"), Some(&json!({"revision": 2})));
+        }
+    }
+    let confirmed = winner.ok_or("no successful writer")?;
+    let issue = success(&run(&sandbox, &["view", "1"])?)?;
+    assert_eq!(
+        (text(&issue, "title")?, text(&issue, "body")?),
+        (confirmed, confirmed)
+    );
+    assert_eq!(issue.get("revision"), Some(&json!(2)));
+    assert_eq!(
+        success(&run(&sandbox, &["store", "rebuild"])?)?,
+        json!({"events_replayed": 3})
+    );
+    assert_eq!(success(&run(&sandbox, &["view", "1"])?)?, issue);
+    check_integrity(&sandbox)
+}
+
+#[test]
+fn concurrent_state_changes_publish_only_the_winning_explanation() -> TestResult {
+    let sandbox = setup()?;
+    let posted = race(
+        &sandbox,
+        &[
+            &["--actor", "alice", "comment", "1", "--body", "Reviewed"],
+            &["--actor", "bob", "comment", "1", "--body", "Reviewed"],
+        ],
+    )?;
+    for output in &posted {
+        success(output)?;
+    }
+    let close = race(
+        &sandbox,
+        &[
+            &["--actor", "alice", "close", "1", "--comment", "Shipped"],
+            &[
+                "--actor",
+                "bob",
+                "close",
+                "1",
+                "--reason",
+                "not_planned",
+                "--comment",
+                "Cancelled",
+            ],
+        ],
+    )?;
+    let closed = success(&run(&sandbox, &["view", "1"])?)?;
+    for output in &close {
+        assert_eq!(success(output)?, closed);
+    }
+    let comments = closed
+        .get("comments")
+        .and_then(Value::as_array)
+        .ok_or("missing comments")?;
+    let [first, second, explanation] = comments.as_slice() else {
+        return Err("expected three comments".into());
+    };
+    let mut authors = [text(first, "author")?, text(second, "author")?];
+    authors.sort_unstable();
+    assert_eq!(authors, ["alice", "bob"]);
+    assert_eq!(
+        (text(first, "body")?, text(second, "body")?),
+        ("Reviewed", "Reviewed")
+    );
+    assert!(matches!(
+        (
+            text(explanation, "author")?,
+            text(explanation, "body")?,
+            text(&closed, "close_reason")?
+        ),
+        ("alice", "Shipped", "completed") | ("bob", "Cancelled", "not_planned")
+    ));
+    assert_eq!(closed.get("state"), Some(&json!("closed")));
+    let reopen = race(
+        &sandbox,
+        &[
+            &[
+                "--actor",
+                "alice",
+                "reopen",
+                "1",
+                "--comment",
+                "A regression",
+            ],
+            &[
+                "--actor",
+                "bob",
+                "reopen",
+                "1",
+                "--comment",
+                "A new request",
+            ],
+        ],
+    )?;
+    let opened = success(&run(&sandbox, &["view", "1"])?)?;
+    for output in &reopen {
+        assert_eq!(success(output)?, opened);
+    }
+    let after = opened
+        .get("comments")
+        .and_then(Value::as_array)
+        .ok_or("missing comments")?;
+    assert_eq!(after.get(..3), Some(comments.as_slice()));
+    assert_eq!(after.len(), 4);
+    let last = after.last().ok_or("missing explanation")?;
+    assert!(matches!(
+        (text(last, "author")?, text(last, "body")?),
+        ("alice", "A regression") | ("bob", "A new request")
+    ));
+    assert_eq!(opened.get("state"), Some(&json!("open")));
+    assert_eq!(opened.get("revision"), Some(&json!(1)));
+    assert_eq!(opened.get("close_reason"), Some(&Value::Null));
+    assert_eq!(opened.get("closed_at"), Some(&Value::Null));
+    assert_eq!(
+        success(&run(&sandbox, &["store", "rebuild"])?)?,
+        json!({"events_replayed": 8})
+    );
+    assert_eq!(success(&run(&sandbox, &["view", "1"])?)?, opened);
+    check_integrity(&sandbox)
+}
+
+#[test]
+fn closing_preserves_assignment_and_only_a_real_reopen_releases_it() -> TestResult {
+    let sandbox = setup()?;
+    // The Claim command lands separately. Start from its projected assignment.
+    let db = rusqlite::Connection::open(sandbox.root().join("data/birka.db"))?;
+    let claimed_at = "2025-09-01T12:34:56.789Z";
+    db.execute(
+        "UPDATE issues SET assignee = 'worker', claimed_at = ?1",
+        [claimed_at],
+    )?;
+    let noop = success(&run(&sandbox, &["reopen", "1", "--comment", "Unneeded"])?)?;
+    let closed = success(&run(&sandbox, &["close", "1"])?)?;
+    for issue in [noop, closed] {
+        assert_eq!(text(&issue, "assignee")?, "worker");
+        assert_eq!(text(&issue, "claimed_at")?, claimed_at);
+        assert_eq!(issue.get("comments"), Some(&json!([])));
+    }
+    let opened = success(&run(&sandbox, &["reopen", "1"])?)?;
+    assert_eq!(opened.get("assignee"), Some(&Value::Null));
+    assert_eq!(opened.get("claimed_at"), Some(&Value::Null));
+    Ok(())
+}
+
+#[test]
+fn projection_failures_roll_back_the_whole_command_and_its_events() -> TestResult {
+    let sandbox = setup()?;
+    let db = rusqlite::Connection::open(sandbox.root().join("data/birka.db"))?;
+    db.execute_batch(
+        "CREATE TRIGGER reject_edit BEFORE UPDATE OF title ON issues
+                      WHEN NEW.title = 'Rejected' BEGIN SELECT RAISE(ABORT, 'write failure'); END;
+                      CREATE TRIGGER reject_comment BEFORE INSERT ON comments
+                      BEGIN SELECT RAISE(ABORT, 'write failure'); END;",
+    )?;
+    let original = success(&run(&sandbox, &["view", "1"])?)?;
+    for args in [
+        &["edit", "1", "--title", "Rejected", "--body", "Late"][..],
+        &["close", "1", "--comment", "Lost"],
+        &["comment", "1", "--body", "Lost"],
+    ] {
+        failure(&run(&sandbox, args)?, 1, "internal")?;
+        assert_eq!(success(&run(&sandbox, &["view", "1"])?)?, original);
+    }
+    let closed = success(&run(&sandbox, &["close", "1"])?)?;
+    failure(
+        &run(&sandbox, &["reopen", "1", "--comment", "Lost"])?,
+        1,
+        "internal",
+    )?;
+    assert_eq!(success(&run(&sandbox, &["view", "1"])?)?, closed);
+    assert_eq!(
+        success(&run(&sandbox, &["store", "rebuild"])?)?,
+        json!({"events_replayed": 3})
+    );
+    assert_eq!(success(&run(&sandbox, &["view", "1"])?)?, closed);
+    Ok(())
+}
+
+#[test]
+fn the_explicit_editor_works_on_markdown_and_preserves_the_json_streams() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let script = sandbox.root().join("editor with spaces");
+    fs::write(
+        &script,
+        "echo 'editor output'\nprintf '%s' \"$1\" >> \"$2\"\n",
+    )?;
+    let editor = format!("/bin/sh '{}' 'edited text'", script.display());
+    let run = |args: &[&str]| {
+        sandbox.run(
+            sandbox
+                .command(&*BIRKA)
+                .env("EDITOR", &editor)
+                .arg("--json")
+                .args(args),
+        )
+    };
+    success(&run(&["init"])?)?;
+    let created = success(&run(&["create", "--title", "Draft"])?)?;
+    assert_eq!(text(&created, "body")?, "");
+    let edited = success(&run(&["edit", "1", "--body", "original: "])?)?;
+    assert_eq!(text(&edited, "body")?, "original: ");
+    let edited = success(&run(&["edit", "1", "-e", "--if-revision", "2"])?)?;
+    assert_eq!(text(&edited, "body")?, "original: edited text");
+    let commented = success(&run(&["comment", "1", "--editor"])?)?;
+    assert_eq!(
+        commented
+            .pointer("/comments/0/body")
+            .and_then(|v| v.as_str()),
+        Some("edited text")
+    );
+    let created = success(&run(&["create", "--title", "From editor", "-e"])?)?;
+    assert_eq!(text(&created, "body")?, "edited text");
+    for args in [
+        vec!["comment", "1"],
+        vec!["edit", "1", "--if-revision", "3"],
+        vec!["create", "--title", "Both", "--body", "text", "-e"],
+        vec!["edit", "1", "--body-file", "-", "--editor"],
+    ] {
+        failure(&run(&args)?, 2, "usage")?;
+    }
+    let error = failure(&run(&["edit", "bogus", "--title", "Lost"])?, 2, "usage")?;
+    assert!(text(&error, "hint")?.contains("birka view 1"));
+    Ok(())
+}
+
+#[test]
+fn saving_an_unchanged_buffer_is_no_edit_and_an_empty_one_posts_no_comment() -> TestResult {
+    let sandbox = setup()?;
+    // Like most editors, this one terminates the last line when it saves.
+    let script = sandbox.root().join("eol-editor");
+    fs::write(&script, "printf '%s\\n' \"$(cat \"$1\")\" > \"$1\"\n")?;
+    let editor = format!("/bin/sh '{}'", script.display());
+    let run = |args: &[&str]| {
+        sandbox.run(
+            sandbox
+                .command(&*BIRKA)
+                .env("EDITOR", &editor)
+                .arg("--json")
+                .args(args),
+        )
+    };
+    let original = success(&run(&["view", "1"])?)?;
+    assert_eq!(success(&run(&["edit", "1", "-e"])?)?, original);
+    let error = failure(&run(&["comment", "1", "-e"])?, 7, "invalid")?;
+    assert_eq!(text(&error, "message")?, "A comment must contain text.");
+    for args in [
+        &["comment", "1", "--body", " "][..],
+        &["close", "1", "--comment", ""],
+    ] {
+        failure(&run(args)?, 7, "invalid")?;
+    }
+    assert_eq!(success(&run(&["view", "1"])?)?, original);
+    // A body that already ends a line keeps the editor's terminator.
+    let ended = success(&run(&["edit", "1", "--body", "Line\n"])?)?;
+    assert_eq!(success(&run(&["edit", "1", "-e"])?)?, ended);
+    Ok(())
+}
+
+#[test]
+fn an_interactive_editor_uses_the_terminal_while_json_is_redirected() -> TestResult {
+    let sandbox = setup()?;
+    let editor = sandbox.root().join("tty-editor");
+    fs::write(
+        &editor,
+        r#"
+test -t 0 && test -t 1 && test -t 2 || exit 1
+echo 'Composing on the terminal'
+printf 'Edited on a terminal' > "$1"
+"#,
+    )?;
+    let invoke = r#"
+"$BIRKA_EXE" edit 1 -e --json > result.json 2> error || exit 1
+"$BIRKA_EXE" edit 1 -e --json </dev/null > redirected.json 2>> error || exit 1
+"$BIRKA_EXE" comment 1 --body-file - --json > stdin-result 2> stdin-error
+test "$?" = 2
+"#;
+    let mut session = sandbox.command("/usr/bin/script");
+    session
+        .env("BIRKA_EXE", &*BIRKA)
+        .env("EDITOR", format!("/bin/sh '{}'", editor.display()));
+    // BSD script takes an argument vector; util-linux takes a shell command.
+    #[cfg(target_os = "macos")]
+    session.args(["-q", "/dev/null", "/bin/sh", "-c", invoke]);
+    #[cfg(target_os = "linux")]
+    session.args(["-q", "-e", "-c", invoke, "/dev/null"]);
+    let terminal = sandbox.run(&mut session)?;
+    let cwd = sandbox.root().join("project");
+    assert_eq!(fs::read_to_string(cwd.join("error"))?, "");
+    assert!(
+        terminal.status.success(),
+        "{}",
+        String::from_utf8_lossy(&terminal.stderr)
+    );
+    assert!(String::from_utf8_lossy(&terminal.stdout).contains("Composing on the terminal"));
+    let issue: Value = serde_json::from_slice(&fs::read(cwd.join("result.json"))?)?;
+    assert_eq!(text(&issue, "body")?, "Edited on a terminal");
+    let redirected: Value = serde_json::from_slice(&fs::read(cwd.join("redirected.json"))?)?;
+    assert_eq!(redirected, issue);
+    assert_eq!(fs::read_to_string(cwd.join("stdin-result"))?, "");
+    let refused: Value = serde_json::from_slice(&fs::read(cwd.join("stdin-error"))?)?;
+    assert_eq!(refused.pointer("/error/code"), Some(&json!("usage")));
+    assert!(
+        refused
+            .pointer("/error/hint")
+            .and_then(Value::as_str)
+            .is_some_and(|h| h.contains("--editor"))
+    );
+    Ok(())
+}
+
+#[test]
+fn the_editor_holds_no_write_lock_and_checks_the_revision_when_saving() -> TestResult {
+    let sandbox = setup()?;
+    let script = sandbox.root().join("concurrent-editor");
+    fs::write(
+        &script,
+        r#"
+"$BIRKA_EXE" edit 1 --body Concurrent --if-revision 1 || exit 1
+echo Stale > "$1"
+"#,
+    )?;
+    let args = [
+        "--json",
+        "edit",
+        "1",
+        "--title",
+        "Stale",
+        "--if-revision",
+        "1",
+        "-e",
+    ];
+    let output = sandbox.run(
+        sandbox
+            .command(&*BIRKA)
+            .args(args)
+            .env("BIRKA_EXE", &*BIRKA)
+            .env("EDITOR", format!("/bin/sh '{}'", script.display())),
+    )?;
+    let error = failure(&output, 6, "revision_conflict")?;
+    assert_eq!(error.get("data"), Some(&json!({"revision":2})));
+    let saved = success(&run(&sandbox, &["view", "1"])?)?;
+    assert_eq!(
+        (text(&saved, "title")?, text(&saved, "body")?),
+        ("Original", "Concurrent")
+    );
+    for editor in ["", "/bin/false", "/missing/birka-editor"] {
+        let output = sandbox.run(
+            sandbox
+                .command(&*BIRKA)
+                .env("EDITOR", editor)
+                .args(["--json", "edit", "1", "--title", "Lost", "--editor"]),
+        )?;
+        assert!(text(&failure(&output, 7, "invalid")?, "hint")?.contains("EDITOR"));
+    }
+    assert_eq!(success(&run(&sandbox, &["view", "1"])?)?, saved);
+    Ok(())
+}
+
+#[test]
+fn stdin_and_file_bodies_keep_exact_markdown_and_comments_escape_terminal_controls() -> TestResult {
+    let sandbox = setup()?;
+    let markdown = "Проверено\r\n\t\u{1b}[2J";
+    let file = sandbox.root().join("body.md");
+    fs::write(&file, markdown)?;
+    let from_stdin = |command| {
+        let mut cmd = sandbox.command(&*BIRKA);
+        cmd.args(["--json", command, "Demo#1", "--body-file", "-"])
+            .stdin(fs::File::open(&file)?);
+        sandbox.run(&mut cmd)
+    };
+    let edited = success(&from_stdin("edit")?)?;
+    assert_eq!(text(&edited, "body")?, markdown);
+    let commented = success(&from_stdin("comment")?)?;
+    let comment = commented.pointer("/comments/0").ok_or("missing comment")?;
+    assert_eq!(text(comment, "body")?, markdown);
+    assert_eq!(text(comment, "author")?, "test-actor");
+    assert_eq!(
+        uuid::Uuid::parse_str(text(comment, "id")?)?.get_version_num(),
+        7
+    );
+    let timestamp = chrono::DateTime::parse_from_rfc3339(text(comment, "at")?)?;
+    assert_eq!(
+        text(comment, "at")?,
+        timestamp
+            .to_utc()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    );
+    // A retry may use a different input source for the same text.
+    let retry = success(
+        &sandbox.run(
+            sandbox
+                .command(&*BIRKA)
+                .args(["--json", "comment", "1", "--body-file"])
+                .arg(&file),
+        )?,
+    )?;
+    assert_eq!(retry, commented);
+    let human = sandbox.run(sandbox.command(&*BIRKA).args(["view", "1"]))?;
+    assert!(human.status.success());
+    let output = String::from_utf8(human.stdout)?;
+    assert_eq!(output.matches(r"\u{1b}[2J").count(), 2);
+    assert!(!output.contains('\u{1b}'));
+    let cleared = success(&run(&sandbox, &["edit", "1", "--body", ""])?)?;
+    assert_eq!(text(&cleared, "body")?, "");
+    assert_eq!(cleared.get("revision"), Some(&json!(3)));
+    Ok(())
+}
