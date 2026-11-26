@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize, de::IntoDeserializer};
 use uuid::Uuid;
 
 use crate::{
-    Error, ErrorCode, ProjectOverride, Result, Store, config::RootRule, event::Event,
-    project::resolve_project,
+    Error, ErrorCode, LabelChanges, ProjectOverride, Result, Store, config::RootRule, event::Event,
+    label::issue_labels, project::resolve_project,
 };
 
 pub(crate) const PROJECT_ISSUES: &str = "SELECT id, number, title, body, author, created_at,
@@ -106,10 +106,11 @@ impl Issue {
         Ok(self)
     }
 
-    pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+    pub(crate) fn from_row(row: &Row<'_>, conn: &Connection) -> rusqlite::Result<Self> {
         let close_reason: Option<String> = row.get("close_reason")?;
+        let id = row.get("id")?;
         Ok(Self {
-            id: row.get("id")?,
+            id,
             number: row.get("number")?,
             title: row.get("title")?,
             body: row.get("body")?,
@@ -126,7 +127,7 @@ impl Issue {
             closed_at: row.get("closed_at")?,
             assignee: row.get("assignee")?,
             claimed_at: row.get("claimed_at")?,
-            labels: vec![],
+            labels: issue_labels(conn, id)?,
             parent: None,
             position: None,
             blocked_by: vec![],
@@ -207,9 +208,11 @@ impl IssueKey {
             Self::Number(number) => ("number", number),
         };
         let sql = format!("{PROJECT_ISSUES} AND {column} = ?2");
-        conn.query_row(&sql, params![project, value], Issue::from_row)
-            .optional()?
-            .ok_or_else(|| Error::new(ErrorCode::NotFound, "Issue not found."))
+        conn.query_row(&sql, params![project, value], |row| {
+            Issue::from_row(row, conn)
+        })
+        .optional()?
+        .ok_or_else(|| Error::new(ErrorCode::NotFound, "Issue not found."))
     }
 }
 
@@ -243,6 +246,7 @@ pub enum IssueChange {
         title: Option<String>,
         body: Option<String>,
         if_revision: Option<u64>,
+        labels: LabelChanges,
     },
     Close {
         reason: CloseReason,
@@ -281,6 +285,7 @@ impl IssueChange {
                 title,
                 body,
                 if_revision,
+                labels,
             } => {
                 if if_revision.is_some_and(|expected| expected != issue.revision) {
                     let mut error = Error::new(
@@ -298,8 +303,15 @@ impl IssueChange {
                 }
                 let title = title.filter(|t| t != &issue.title);
                 let body = body.filter(|b| b != &issue.body);
-                if title.is_some() || body.is_some() {
-                    Event::IssueEdited { id, title, body }.record(tx, project, actor)?;
+                let labels = labels.resolve(tx, project, &issue.labels)?;
+                if title.is_some() || body.is_some() || !labels.is_empty() {
+                    Event::IssueEdited {
+                        id,
+                        title,
+                        body,
+                        labels,
+                    }
+                    .record(tx, project, actor)?;
                 }
                 None
             }

@@ -10,12 +10,12 @@ use std::{
 };
 
 use birka::{
-    ChangeCommand, Cli, Command, Invocation, ProjectCommand, Response, StoreCommand, report,
-    terminal_text,
+    ChangeCommand, Cli, Command, Invocation, LabelCommand, ProjectCommand, Response, StoreCommand,
+    report, terminal_text,
 };
 use birka_core::{
-    Binding, Error, ErrorCode, Issue, IssueChange, ProjectOverride, ProjectSource, Result, Store,
-    config::Config,
+    Binding, Error, ErrorCode, Issue, IssueChange, Label, LabelChanges, LabelEdit, ProjectOverride,
+    ProjectSource, Result, Store, config::Config,
 };
 use clap::Parser;
 
@@ -33,6 +33,8 @@ fn change_issue(
             title,
             body,
             if_revision,
+            add_label,
+            remove_label,
         } => {
             let target = resolve(&reference)?;
             let body = body::read(body, || Ok(target.read(store)?.body))?;
@@ -42,6 +44,10 @@ fn change_issue(
                     title,
                     body,
                     if_revision,
+                    labels: LabelChanges {
+                        add: add_label,
+                        remove: remove_label,
+                    },
                 },
             )
         }
@@ -61,6 +67,52 @@ fn change_issue(
         ),
     };
     store.change_issue(&target, actor, change)
+}
+
+fn label_command(
+    store: &mut Store,
+    cwd: &Path,
+    project: Option<&str>,
+    actor: Option<&str>,
+    command: LabelCommand,
+) -> Result<Response> {
+    let project = store.project(cwd, project)?;
+    let actor = || birka_core::actor(actor);
+    match command {
+        LabelCommand::List => Ok(Response::Labels(store.labels(project)?)),
+        LabelCommand::Create {
+            name,
+            color,
+            description,
+        } => Ok(Response::Label(store.create_label(
+            project,
+            &actor()?,
+            Label {
+                name,
+                color,
+                description,
+            },
+        )?)),
+        LabelCommand::Edit {
+            label,
+            name,
+            color,
+            description,
+        } => Ok(Response::Label(store.edit_label(
+            project,
+            &actor()?,
+            &label,
+            LabelEdit {
+                name,
+                color,
+                description,
+            },
+        )?)),
+        LabelCommand::Delete { name, yes: _ } => {
+            store.delete_label(project, &actor()?, &name)?;
+            Ok(Response::DeletedLabel { deleted: name })
+        }
+    }
 }
 
 fn execute(cli: Cli) -> Result<Response> {
@@ -118,14 +170,25 @@ fn execute(cli: Cli) -> Result<Response> {
                 open_store()?.rename_project(&old, &new, &actor)?,
             ))
         }
-        Command::Create { title, body } => {
+        Command::Label(command) => label_command(
+            &mut open_store()?,
+            cwd,
+            project,
+            cli.actor.as_deref(),
+            command,
+        ),
+        Command::Create {
+            title,
+            body,
+            labels,
+        } => {
             let mut store = open_store()?;
             let project = store.project(cwd, project)?;
             let actor = birka_core::actor(cli.actor.as_deref())?;
             let body = body::read_new(body)?;
-            Ok(Response::Issue(Box::new(
-                store.create(project, &actor, title, body)?,
-            )))
+            Ok(Response::Issue(Box::new(store.create_with_labels(
+                project, &actor, title, body, &labels,
+            )?)))
         }
         Command::Change(command) => {
             let actor = birka_core::actor(cli.actor.as_deref())?;
@@ -154,6 +217,17 @@ fn binding_text(binding: &Binding) -> String {
         ),
         None => path,
     }
+}
+
+fn write_label(out: &mut impl Write, label: &Label) -> io::Result<()> {
+    write!(out, "{}", label.name)?;
+    if let Some(color) = &label.color {
+        write!(out, " ({color})")?;
+    }
+    if let Some(description) = &label.description {
+        write!(out, " — {}", terminal_text(description.as_bytes(), false))?;
+    }
+    writeln!(out)
 }
 
 fn write_response(response: &Response, json: bool) -> io::Result<()> {
@@ -195,6 +269,13 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                 writeln!(out, "Events replayed: {events_replayed}")?;
             }
             Response::Project(p) => writeln!(out, "Project {cyan}{}{reset}", p.name)?,
+            Response::Label(label) => write_label(&mut out, label)?,
+            Response::DeletedLabel { deleted } => writeln!(out, "Deleted label {deleted}")?,
+            Response::Labels(labels) => {
+                for label in labels {
+                    write_label(&mut out, label)?;
+                }
+            }
             Response::Projects(projects) => {
                 for entry in projects {
                     writeln!(out, "Project {cyan}{}{reset}", entry.project.name)?;
@@ -225,6 +306,9 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                     write!(out, ": {reason}")?;
                 }
                 writeln!(out, "]")?;
+                if !i.labels.is_empty() {
+                    writeln!(out, "Labels: {}", i.labels.join(", "))?;
+                }
                 if !i.body.is_empty() {
                     writeln!(out, "{}", terminal_text(i.body.as_bytes(), true))?;
                 }

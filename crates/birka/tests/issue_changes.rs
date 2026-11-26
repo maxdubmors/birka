@@ -40,6 +40,77 @@ fn check_integrity(sandbox: &Sandbox) -> TestResult {
     Ok(())
 }
 
+fn winning_label<'a>(names: &[&'a str], results: &[Output]) -> Result<&'a str, Box<dyn Error>> {
+    let mut winner = None;
+    for (&name, result) in names.iter().zip(results) {
+        if result.status.success() {
+            assert_eq!(text(&success(result)?, "name")?, name);
+            assert!(winner.replace(name).is_none());
+        } else {
+            failure(result, 7, "invalid")?;
+        }
+    }
+    winner.ok_or_else(|| "no successful Label writer".into())
+}
+
+#[test]
+fn concurrent_label_writes_preserve_the_confirmed_vocabulary_and_memberships() -> TestResult {
+    let sandbox = setup()?;
+    let names = ["Bug", "BUG", "bug"];
+    let creates = names.map(|name| ["label", "create", name]);
+    let bug = winning_label(
+        &names,
+        &race(&sandbox, &creates.each_ref().map(AsRef::as_ref))?,
+    )?;
+    success(&run(&sandbox, &["label", "create", "Urgent"])?)?;
+    let commands: &[&[&str]] = &[
+        &["edit", "1", "--add-label", "bug"],
+        &["edit", "1", "--add-label", "URGENT"],
+        &[
+            "create", "--title", "Second", "--label", "Bug", "--label", "Urgent",
+        ],
+    ];
+    for output in race(&sandbox, commands)? {
+        success(&output)?;
+    }
+    for number in ["1", "2"] {
+        let issue = success(&run(&sandbox, &["view", number])?)?;
+        assert_eq!(issue.get("labels"), Some(&json!([bug, "Urgent"])));
+        assert_eq!(issue.get("revision"), Some(&json!(1)));
+    }
+
+    let names = ["Defect", "Fix"];
+    let rename = names.map(|new| ["label", "edit", "bug", "--name", new]);
+    let name = winning_label(
+        &names,
+        &race(&sandbox, &rename.each_ref().map(AsRef::as_ref))?,
+    )?;
+    let remove = ["edit", "1", "--remove-label", name];
+    for output in race(
+        &sandbox,
+        &[&remove, &remove, &["label", "delete", "urgent", "--yes"]],
+    )? {
+        success(&output)?;
+    }
+    assert_eq!(
+        success(&run(&sandbox, &["store", "rebuild"])?)?,
+        json!({"events_replayed": 10})
+    );
+    assert_eq!(
+        success(&run(&sandbox, &["view", "1"])?)?.get("labels"),
+        Some(&json!([]))
+    );
+    assert_eq!(
+        success(&run(&sandbox, &["view", "2"])?)?.get("labels"),
+        Some(&json!([name]))
+    );
+    assert_eq!(
+        success(&run(&sandbox, &["label", "list"])?)?,
+        json!([{"name": name, "color": null, "description": null}])
+    );
+    check_integrity(&sandbox)
+}
+
 #[test]
 fn only_the_confirmed_cas_writer_changes_the_title_and_body() -> TestResult {
     let sandbox = setup()?;

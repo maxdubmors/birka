@@ -1,0 +1,53 @@
+# Project label vocabulary
+
+```console
+$ birka init Demo
+Project Demo
+
+$ birka label create Bug --color '#d22' --description 'Needs a fix'
+Bug (#d22) — Needs a fix
+
+$ birka --json label list
+[{"name":"Bug","color":"#d22","description":"Needs a fix"}]
+
+$ birka --json label create BUG
+? 7
+{[..]"code":"invalid"[..]}
+
+$ birka label edit bug
+Bug (#d22) — Needs a fix
+
+$ birka --json label edit Bgu
+? 7
+{[..]"code":"invalid"[..]"suggestions":["Bug"][..]}
+
+$ birka label edit BUG --name Defect --color '#f00'
+Defect (#f00) — Needs a fix
+
+$ birka label edit BUG --name Defect --color '#f00'
+Defect (#f00) — Needs a fix
+
+$ birka --json label edit Defct --description Typo
+? 7
+{[..]"code":"invalid"[..]"suggestions":["Defect"][..]}
+
+$ birka --json label delete Defect
+? 2
+{[..]"code":"usage"[..]--yes[..]}
+
+$ birka label list
+Defect (#f00) — Needs a fix
+
+$ birka label delete DEFECT --yes
+Deleted label DEFECT
+
+$ birka label delete DEFECT --yes
+Deleted label DEFECT
+
+$ birka store rebuild
+Events replayed: 4
+
+$ birka --json label list
+[]
+
+```

@@ -5,6 +5,7 @@ mod error;
 mod event;
 mod filesystem;
 mod issue;
+mod label;
 mod project;
 #[cfg(test)]
 mod state_machine;
@@ -17,6 +18,7 @@ pub use issue::{
     Blocker, ChildIssue, CloseReason, Comment, ExternalRef, Issue, IssueChange, IssueRef,
     IssueTarget,
 };
+pub use label::{Label, LabelChanges, LabelEdit};
 pub use project::{CurrentProject, ProjectOverride, ProjectSource, ProjectWithBindings};
 pub use rusqlite::version as sqlite_version;
 pub use store::{Project, Store, StoreInfo};

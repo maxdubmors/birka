@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -12,13 +12,18 @@ use proptest::{
 use proptest_state_machine::ReferenceStateMachine;
 use uuid::Uuid;
 
-use crate::{CloseReason, Issue, IssueChange, Project, Store, event::Event};
+use crate::{
+    CloseReason, Issue, IssueChange, Label, LabelChanges, LabelEdit, Project, Store, event::Event,
+};
+
+mod label_tests;
 
 /// Domain rules in memory, without SQL or core code. Issue ids are random by
 /// design, so the model leaves them out and replay checks that they survive.
 #[derive(Clone, Debug, Default)]
 struct Model {
     project: Option<String>,
+    labels: BTreeMap<String, Label>,
     issues: BTreeMap<i64, ModelIssue>,
     recorded: u64,
 }
@@ -30,6 +35,7 @@ struct ModelIssue {
     author: String,
     revision: u64,
     reason: Option<String>,
+    labels: BTreeSet<String>,
     comments: Vec<(String, String)>,
 }
 
@@ -47,11 +53,37 @@ struct Step {
     event: Event,
 }
 
-fn issue_changes() -> BoxedStrategy<Event> {
+fn some_labels(model: &Model) -> impl Strategy<Value = Vec<String>> + use<> {
+    prop::sample::subsequence(
+        Vec::from_iter(model.labels.keys().cloned()),
+        0..=model.labels.len(),
+    )
+}
+
+fn issue_changes(model: &Model) -> BoxedStrategy<Event> {
     let id = Uuid::nil();
+    let labels = (some_labels(model), any::<bool>()).prop_map(|(names, adding)| {
+        if adding {
+            LabelChanges {
+                add: names,
+                remove: vec![],
+            }
+        } else {
+            LabelChanges {
+                add: vec![],
+                remove: names,
+            }
+        }
+    });
     prop_oneof![
-        (prop::option::of("[AB]"), prop::option::of("[xy]?"))
-            .prop_map(move |(title, body)| Event::IssueEdited { id, title, body }),
+        (prop::option::of("[AB]"), prop::option::of("[xy]?"), labels).prop_map(
+            move |(title, body, labels)| Event::IssueEdited {
+                id,
+                title,
+                body,
+                labels
+            }
+        ),
         prop_oneof![Just(CloseReason::Completed), Just(CloseReason::NotPlanned)]
             .prop_map(move |reason| Event::IssueClosed { id, reason }),
         Just(Event::IssueReopened { id }),
@@ -60,6 +92,33 @@ fn issue_changes() -> BoxedStrategy<Event> {
             id,
             body,
             standalone: true,
+        }),
+    ]
+    .boxed()
+}
+
+fn vocabulary_changes(model: &Model) -> BoxedStrategy<Event> {
+    let create = "[abc]".prop_map(|name| Event::LabelCreated {
+        label: Label {
+            name,
+            color: None,
+            description: None,
+        },
+    });
+    if model.labels.is_empty() {
+        return create.boxed();
+    }
+    let existing = prop::sample::select(Vec::from_iter(model.labels.keys().cloned()));
+    prop_oneof![
+        create,
+        existing.clone().prop_map(|key| Event::LabelDeleted { key }),
+        (existing, "[abc]", "[xy]").prop_map(|(key, name, description)| Event::LabelEdited {
+            key,
+            label: Label {
+                name,
+                color: Some("red".into()),
+                description: Some(description)
+            }
         }),
     ]
     .boxed()
@@ -77,15 +136,16 @@ impl ReferenceStateMachine for Model {
         let operation = if let Some(old_name) = model.project.clone() {
             let number = model.next_number();
             let create_or_rename = prop_oneof![
-                3 => ("[a-zA-Z0-9]{1,24}", "(?s).{0,32}").prop_map(move |(title, body)| {
-                    (number, Event::IssueCreated { id: Uuid::nil(), number, title, body })
+                3 => ("[a-zA-Z0-9]{1,24}", "(?s).{0,32}", some_labels(model)).prop_map(move |(title, body, labels)| {
+                    (number, Event::IssueCreated { id: Uuid::nil(), number, title, body, labels })
                 }),
                 1 => "[A-Za-z]{1,12}".prop_map(move |name| (0, Event::ProjectRenamed {
                     old_name: old_name.clone(), name,
                 })),
+                2 => vocabulary_changes(model).prop_map(|event| (0, event)),
             ];
             if number > 1 {
-                prop_oneof![1 => create_or_rename, 5 => (1..number, issue_changes())].boxed()
+                prop_oneof![1 => create_or_rename, 3 => (1..number, issue_changes(model))].boxed()
             } else {
                 create_or_rename.boxed()
             }
@@ -106,14 +166,35 @@ impl ReferenceStateMachine for Model {
     fn preconditions(model: &Self, step: &Step) -> bool {
         match &step.event {
             Event::ProjectCreated { .. } => model.project.is_none(),
-            Event::IssueCreated { number, .. } => {
-                model.project.is_some() && *number == model.next_number()
+            Event::LabelCreated { label } => {
+                model.project.is_some()
+                    && model
+                        .labels
+                        .get(&label.name)
+                        .is_none_or(|existing| existing == label)
+            }
+            Event::LabelEdited { key, label } => {
+                model.labels.contains_key(key)
+                    && (key == &label.name || !model.labels.contains_key(&label.name))
+            }
+            Event::LabelDeleted { key } => model.labels.contains_key(key),
+            Event::IssueCreated { number, labels, .. } => {
+                model.project.is_some()
+                    && *number == model.next_number()
+                    && labels.iter().all(|name| model.labels.contains_key(name))
             }
             Event::ProjectRenamed { old_name, name } => {
                 model.project.as_ref() == Some(old_name) && name != old_name
             }
-            Event::IssueEdited { .. }
-            | Event::IssueClosed { .. }
+            Event::IssueEdited { labels, .. } => {
+                model.issues.contains_key(&step.number)
+                    && labels
+                        .add
+                        .iter()
+                        .chain(&labels.remove)
+                        .all(|name| model.labels.contains_key(name))
+            }
+            Event::IssueClosed { .. }
             | Event::IssueReopened { .. }
             | Event::CommentAdded { .. } => model.issues.contains_key(&step.number),
         }
@@ -121,6 +202,26 @@ impl ReferenceStateMachine for Model {
 
     fn apply(mut model: Self, step: &Step) -> Self {
         let recorded = match (&step.event, model.issues.get_mut(&step.number)) {
+            (Event::LabelCreated { label }, _) => model
+                .labels
+                .insert(label.name.clone(), label.clone())
+                .is_none(),
+            (Event::LabelEdited { key, label }, _) => {
+                for issue in model.issues.values_mut() {
+                    if issue.labels.remove(key) {
+                        issue.labels.insert(label.name.clone());
+                    }
+                }
+                let prior = model.labels.remove(key);
+                model.labels.insert(label.name.clone(), label.clone());
+                prior.as_ref() != Some(label)
+            }
+            (Event::LabelDeleted { key }, _) => {
+                for issue in model.issues.values_mut() {
+                    issue.labels.remove(key);
+                }
+                model.labels.remove(key).is_some()
+            }
             (Event::ProjectCreated { name } | Event::ProjectRenamed { name, .. }, _) => {
                 model.project = Some(name.clone());
                 true
@@ -130,6 +231,7 @@ impl ReferenceStateMachine for Model {
                     number,
                     title,
                     body,
+                    labels,
                     ..
                 },
                 _,
@@ -142,19 +244,33 @@ impl ReferenceStateMachine for Model {
                         author: step.actor.clone(),
                         revision: 1,
                         reason: None,
+                        labels: labels.iter().cloned().collect(),
                         comments: vec![],
                     },
                 );
                 true
             }
-            (Event::IssueEdited { title, body, .. }, Some(issue)) => {
+            (
+                Event::IssueEdited {
+                    title,
+                    body,
+                    labels,
+                    ..
+                },
+                Some(issue),
+            ) => {
                 let new_title = title.as_ref().unwrap_or(&issue.title);
                 let new_body = body.as_ref().unwrap_or(&issue.body);
                 let changed = (&issue.title, &issue.body) != (new_title, new_body);
                 issue.title = new_title.clone();
                 issue.body = new_body.clone();
                 issue.revision += u64::from(changed);
-                changed
+                let old_labels = issue.labels.clone();
+                issue.labels.extend(labels.add.iter().cloned());
+                for name in &labels.remove {
+                    issue.labels.remove(name);
+                }
+                changed || old_labels != issue.labels
             }
             (Event::IssueClosed { reason, .. }, Some(issue)) => {
                 let changed = issue.reason.is_none();
@@ -180,24 +296,35 @@ impl ReferenceStateMachine for Model {
     }
 }
 
-type Projection = Vec<(Project, Vec<Issue>)>;
+#[derive(Debug, PartialEq)]
+struct ProjectProjection {
+    project: Project,
+    labels: Vec<Label>,
+    issues: Vec<Issue>,
+}
 
-fn projection(store: &Store) -> crate::Result<Projection> {
+fn projection(store: &Store) -> crate::Result<Vec<ProjectProjection>> {
     store
         .projects()?
         .into_iter()
         .map(|project| {
             let issues = store.issues(project.id)?;
-            Ok((project, issues))
+            Ok(ProjectProjection {
+                labels: store.labels(project.id)?,
+                project,
+                issues,
+            })
         })
         .collect()
 }
 
-fn check_model(projection: &Projection, model: &Model) -> TestCaseResult {
-    let projects: Vec<_> = projection.iter().map(|(p, _)| p.name.clone()).collect();
+fn check_model(projection: &[ProjectProjection], model: &Model) -> TestCaseResult {
+    let projects: Vec<_> = projection.iter().map(|p| p.project.name.clone()).collect();
     prop_assert_eq!(projects, Vec::from_iter(model.project.clone()));
+    let labels: Vec<_> = projection.iter().flat_map(|p| &p.labels).collect();
+    prop_assert_eq!(labels, Vec::from_iter(model.labels.values()));
     let mut issues = BTreeMap::new();
-    for issue in projection.iter().flat_map(|(_, issues)| issues) {
+    for issue in projection.iter().flat_map(|p| &p.issues) {
         let expected = model
             .issues
             .get(&issue.number)
@@ -219,6 +346,7 @@ fn check_model(projection: &Projection, model: &Model) -> TestCaseResult {
                 author: issue.author.clone(),
                 revision: issue.revision,
                 reason: issue.close_reason.clone(),
+                labels: issue.labels.iter().cloned().collect(),
                 comments: issue
                     .comments
                     .iter()
@@ -235,23 +363,53 @@ fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate:
     let actor = &step.actor;
     let change = match &step.event {
         Event::ProjectCreated { name } => return store.init(cwd, Some(name), actor).map(drop),
+        Event::LabelCreated { label } => {
+            return store
+                .create_label(store.project(cwd, None)?, actor, label.clone())
+                .map(drop);
+        }
+        Event::LabelEdited { key, label } => {
+            let edit = LabelEdit {
+                name: Some(label.name.clone()),
+                color: label.color.clone(),
+                description: label.description.clone(),
+            };
+            return store
+                .edit_label(store.project(cwd, None)?, actor, key, edit)
+                .map(drop);
+        }
+        Event::LabelDeleted { key } => {
+            return store.delete_label(store.project(cwd, None)?, actor, key);
+        }
         Event::ProjectRenamed { old_name, name } => {
             return store.rename_project(old_name, name, actor).map(drop);
         }
-        Event::IssueCreated { title, body, .. } => {
+        Event::IssueCreated {
+            title,
+            body,
+            labels,
+            ..
+        } => {
             return store
-                .create(
+                .create_with_labels(
                     store.project(cwd, None)?,
                     actor,
                     title.clone(),
                     body.clone(),
+                    labels,
                 )
                 .map(drop);
         }
-        Event::IssueEdited { title, body, .. } => IssueChange::Edit {
+        Event::IssueEdited {
+            title,
+            body,
+            labels,
+            ..
+        } => IssueChange::Edit {
             title: title.clone(),
             body: body.clone(),
             if_revision: model.issues.get(&step.number).map(|i| i.revision),
+            labels: labels.clone(),
         },
         Event::IssueClosed { reason, .. } => IssueChange::Close {
             reason: *reason,
@@ -283,6 +441,14 @@ fn check_sequence(
         model = Model::apply(model, &step);
         let live = projection(&store)?;
         check_model(&live, &model)?;
+        if matches!(
+            step.event,
+            Event::LabelCreated { .. } | Event::LabelEdited { .. } | Event::LabelDeleted { .. }
+        ) {
+            // A retried rename or delete still uses the now-vacant original name.
+            run_step(&mut store, &cwd, &step, &model)?;
+            prop_assert_eq!(projection(&store)?, live.as_slice());
+        }
         prop_assert_eq!(store.rebuild()?, model.recorded);
         prop_assert_eq!(projection(&store)?, live);
     }
@@ -302,6 +468,7 @@ fn rejected_edits_and_retries_preserve_the_last_committed_issue()
         title: Some(title.into()),
         body: Some(body.into()),
         if_revision,
+        labels: LabelChanges::default(),
     };
     for title in [" ", "one\ntwo"] {
         let rejected = store.change_issue(&target, "writer", edit(title, "Late", None));

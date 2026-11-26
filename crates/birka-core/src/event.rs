@@ -3,7 +3,9 @@ use rusqlite::{Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{CloseReason, Error, ErrorCode, Result};
+use crate::{
+    CloseReason, Error, ErrorCode, Label, LabelChanges, Result, label::update_issue_labels,
+};
 
 #[cfg(test)]
 mod project_tests;
@@ -18,16 +20,30 @@ pub(crate) enum Event {
         old_name: String,
         name: String,
     },
+    LabelCreated {
+        label: Label,
+    },
+    LabelEdited {
+        key: String,
+        label: Label,
+    },
+    LabelDeleted {
+        key: String,
+    },
     IssueCreated {
         id: Uuid,
         number: i64,
         title: String,
         body: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        labels: Vec<String>,
     },
     IssueEdited {
         id: Uuid,
         title: Option<String>,
         body: Option<String>,
+        #[serde(default, skip_serializing_if = "LabelChanges::is_empty")]
+        labels: LabelChanges,
     },
     IssueClosed {
         id: Uuid,
@@ -105,25 +121,37 @@ impl Event {
                     params![project, name],
                 )?;
             }
+            Self::LabelCreated { label } => label.insert(tx, project)?,
+            Self::LabelEdited { key, label } => label.update(tx, project, key, at)?,
+            Self::LabelDeleted { key } => Label::delete(tx, project, key, at)?,
             Self::IssueCreated {
                 id,
                 number,
                 title,
                 body,
+                labels,
             } => {
                 tx.execute(
                     "INSERT INTO issues (id, project_id, number, title, body, author, created_at, updated_at, revision)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 1)",
                     params![id, project, number, title, body, actor, at],
                 )?;
+                update_issue_labels(tx, project, *id, labels, &[])?;
             }
-            Self::IssueEdited { id, title, body } => {
+            Self::IssueEdited {
+                id,
+                title,
+                body,
+                labels,
+            } => {
                 tx.query_row(
                     "UPDATE issues SET title = COALESCE(?3, title), body = COALESCE(?4, body),
-                     updated_at = ?5, revision = revision + 1 WHERE project_id = ?1 AND id = ?2 RETURNING id",
+                     updated_at = ?5, revision = revision + (?3 IS NOT NULL OR ?4 IS NOT NULL)
+                     WHERE project_id = ?1 AND id = ?2 RETURNING id",
                     params![project, id, title, body, at],
                     |_| Ok(()),
                 )?;
+                update_issue_labels(tx, project, *id, &labels.add, &labels.remove)?;
             }
             Self::IssueClosed { id, reason } => {
                 tx.query_row(
