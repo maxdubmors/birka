@@ -1,10 +1,12 @@
 use chrono::{SecondsFormat, Utc};
-use rusqlite::{Row, Transaction, params};
+use rusqlite::{Connection, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{CloseReason, Error, ErrorCode, Result, issue::relations};
 
+#[cfg(test)]
+mod payload_tests;
 #[cfg(test)]
 mod project_tests;
 
@@ -62,6 +64,37 @@ pub(crate) enum Event {
 }
 
 impl Event {
+    /// The Issue this event changes. Project events have none.
+    pub(crate) fn issue_id(&self) -> Option<Uuid> {
+        match self {
+            Self::ProjectCreated { .. } | Self::ProjectRenamed { .. } => None,
+            Self::IssueCreated { id, .. }
+            | Self::IssueEdited { id, .. }
+            | Self::ParentChanged { id, .. }
+            | Self::IssueMoved { id, .. }
+            | Self::BlockerAdded { id, .. }
+            | Self::BlockerRemoved { id, .. }
+            | Self::IssueClosed { id, .. }
+            | Self::IssueReopened { id }
+            | Self::CommentAdded { issue_id: id, .. } => Some(*id),
+        }
+    }
+
+    /// The name a Project had before its latest rename, if it was ever renamed.
+    pub(crate) fn previous_name(conn: &Connection, project: Uuid) -> Result<Option<String>> {
+        let mut select =
+            conn.prepare("SELECT payload FROM events WHERE project_id = ?1 ORDER BY seq DESC")?;
+        let mut rows = select.query([project])?;
+        while let Some(row) = rows.next()? {
+            if let Self::ProjectRenamed { old_name, .. } =
+                serde_json::from_str(&row.get::<_, String>(0)?)?
+            {
+                return Ok(Some(old_name));
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) fn replay(tx: &Transaction<'_>) -> Result<u64> {
         let mut select =
             tx.prepare("SELECT seq, project_id, actor, at, payload FROM events ORDER BY seq")?;

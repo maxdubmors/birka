@@ -1,5 +1,6 @@
 mod body;
 mod config_output;
+mod history;
 
 use std::{
     env,
@@ -166,6 +167,12 @@ fn execute(cli: Cli) -> Result<Response> {
         Command::View { reference } => Ok(Response::Issue(Box::new(
             open_store()?.view(cwd, project, &reference)?,
         ))),
+        Command::History(args) => {
+            let query = args.query(cli.json)?;
+            Ok(Response::History(
+                open_store()?.history(cwd, project, query)?,
+            ))
+        }
     }
 }
 
@@ -289,6 +296,7 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                     writeln!(out, "  {}", binding_text(binding))?;
                 }
             }
+            Response::History(events) => history::write_issue_history(&mut out, events)?,
             Response::Issue(i) => write_issue(&mut out, i, cyan, reset)?,
         }
     }

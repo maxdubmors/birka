@@ -6,7 +6,8 @@ use std::{
 };
 
 use birka_core::{
-    Binding, CloseReason, CurrentProject, Error, Issue, Project, ProjectWithBindings, StoreInfo,
+    Binding, CloseReason, CurrentProject, Error, ErrorCode, HistoryEvent, HistoryQuery, Issue,
+    Project, ProjectWithBindings, StoreInfo,
 };
 use clap::{Args, Parser, Subcommand, builder::NonEmptyStringValueParser};
 use serde::Serialize;
@@ -63,9 +64,47 @@ pub enum Command {
     Change(ChangeCommand),
     /// Read an Issue by number, Project-qualified number or full UUID.
     View { reference: String },
+    /// Show an Issue's history or read the event feed after a cursor.
+    History(HistoryArgs),
     /// Inspect and maintain the Store.
     #[command(subcommand)]
     Store(StoreCommand),
+}
+
+#[derive(Args)]
+pub struct HistoryArgs {
+    #[arg(required_unless_present = "since", conflicts_with = "since")]
+    reference: Option<String>,
+    /// With --json, return events after this Store sequence number (0 reads from the start).
+    #[arg(long, value_name = "SEQ", value_parser = clap::value_parser!(i64).range(0..))]
+    since: Option<i64>,
+    /// Include every Project in the feed.
+    // `requires` alone lets `history 1 --all-projects` through.
+    #[arg(long, requires = "since", conflicts_with = "reference")]
+    all_projects: bool,
+}
+
+impl HistoryArgs {
+    /// # Errors
+    /// Returns a usage error for a feed without JSON output.
+    pub fn query(&self, json: bool) -> birka_core::Result<HistoryQuery<'_>> {
+        if let Some(reference) = &self.reference {
+            return Ok(HistoryQuery::Issue(reference));
+        }
+        // Without a reference clap requires the cursor, but it checks
+        // subcommand requirements before propagating global flags like --json.
+        let (Some(seq), true) = (self.since, json) else {
+            return Err(
+                Error::new(ErrorCode::Usage, "The event feed requires JSON output.")
+                    .with_hint("Pass --json with birka history --since <seq>."),
+            );
+        };
+        Ok(if self.all_projects {
+            HistoryQuery::StoreSince(seq)
+        } else {
+            HistoryQuery::ProjectSince(seq)
+        })
+    }
 }
 
 #[derive(Subcommand)]
@@ -207,6 +246,7 @@ pub enum Response {
     Current(CurrentProject),
     Unbound(Binding),
     Issue(Box<Issue>),
+    History(Vec<HistoryEvent>),
     StoreInfo(StoreInfo),
     Rebuilt {
         events_replayed: u64,

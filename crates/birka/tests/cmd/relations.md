@@ -124,3 +124,35 @@ Parent: #1 (position 2)
 Blocked by: #2 [open]
 
 ```
+
+## History of relations
+
+```console
+$ birka history 3
+[..]  test-actor  #3 created: Second
+[..]  test-actor  #3 moved under #1
+[..]  test-actor  #3 moved to position 1 under #1
+[..]  test-actor  #3 moved to position 2 under #1
+[..]  test-actor  #3 moved to position 1 under #1
+[..]  test-actor  #3 moved to position 2 under #1
+[..]  test-actor  #3 closed (completed)
+
+$ birka history 4
+[..]  test-actor  #4 created: Ship
+[..]  test-actor  #4 moved under #1
+[..]  test-actor  #4 blocked by #2
+[..]  test-actor  #4 blocked by #3
+[..]  test-actor  #4 no longer blocked by #3
+[..]  test-actor  #4 closed (completed)
+
+$ birka --json history 2
+[{"seq":3,[..],"kind":"issue_created",[..]},{"seq":4,[..],"kind":"parent_changed","issue":{"id":"[..]","number":2},"parent":{"id":"[..]","number":1}},{"seq":11,[..],"kind":"parent_changed","issue":{"id":"[..]","number":2},"parent":{"id":"[..]","number":3}},{"seq":12,[..],"kind":"parent_changed","issue":{"id":"[..]","number":2},"parent":null},{"seq":17,[..],"kind":"blocker_added","issue":{"id":"[..]","number":2},"blocker":{"id":"[..]","number":3}}]
+
+$ birka history 2
+[..]  test-actor  #2 created: First
+[..]  test-actor  #2 moved under #1
+[..]  test-actor  #2 moved under #3
+[..]  test-actor  #2 detached from its parent
+[..]  test-actor  #2 blocked by #3
+
+```
