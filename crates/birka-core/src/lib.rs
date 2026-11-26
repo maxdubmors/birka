@@ -13,7 +13,7 @@ mod store;
 
 pub use actor::{ActorCandidate, ActorName, ActorResolution};
 pub use binding::Binding;
-pub use context::{actor, data_dir};
+pub use context::data_dir;
 pub use error::{Error, ErrorCode, Result};
 pub use issue::{
     Blocker, ChildIssue, CloseReason, Comment, ExternalRef, Issue, IssueChange, IssueRef,

@@ -84,6 +84,19 @@ pub struct ActorResolution {
     pub ambiguous: bool,
 }
 
+impl ActorResolution {
+    /// Explains a signature that harness priority chose because ancestry could not.
+    #[must_use]
+    pub fn warning(&self) -> Option<String> {
+        self.ambiguous.then(|| {
+            format!(
+                "Warning: could not distinguish multiple harness sessions by ancestry. Using {} by priority.",
+                self.selected.source
+            )
+        })
+    }
+}
+
 impl ActorConfig {
     /// Resolves the current Actor and the other available signatures in priority order.
     ///
@@ -119,7 +132,8 @@ impl ActorConfig {
                 ));
             }
         }
-        let ambiguous = harness::append_candidates(&mut candidates, &variable, ancestors);
+        let (builtin, ambiguous) = harness::candidates(variable, ancestors, candidates.is_empty());
+        candidates.extend(builtin);
         if let Some(actor) = &self.fallback.value
             && let ValueSource::File { file, .. } = &self.fallback.source
         {
@@ -137,7 +151,7 @@ impl ActorConfig {
             .filter(|c| !c.actor.is_empty())
             .ok_or_else(|| {
                 Error::new(ErrorCode::Usage, "An Actor is required.")
-                    .with_hint("Pass --actor or set BIRKA_ACTOR.")
+                    .with_hint("Pass --actor, set BIRKA_ACTOR or configure actor.fallback.")
             })?;
         Ok(ActorResolution {
             selected,

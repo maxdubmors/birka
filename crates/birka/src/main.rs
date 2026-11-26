@@ -63,7 +63,7 @@ fn change_issue(
     store.change_issue(&target, actor, change)
 }
 
-fn execute(cli: Cli, ambiguous_source: &mut Option<String>) -> Result<Response> {
+fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
     let command = match cli.command {
         Invocation::Adapter => {
             return Ok(Response::Adapter {
@@ -83,9 +83,7 @@ fn execute(cli: Cli, ambiguous_source: &mut Option<String>) -> Result<Response> 
     let project = selected.map(|p| p.name);
     let mut resolve_actor = || -> Result<ActorResolution> {
         let actor = config.actor.resolve(cli.actor.as_deref())?;
-        if actor.ambiguous {
-            *ambiguous_source = Some(actor.selected.source.clone());
-        }
+        *warning = actor.warning();
         Ok(actor)
     };
     let response = match command {
@@ -302,21 +300,18 @@ fn main() -> ExitCode {
         Err(error) => return report(&usage_error(&error), requested_json()),
     };
     let json = cli.json;
-    let mut ambiguous_source = None;
-    let mut result = execute(cli, &mut ambiguous_source).and_then(|response| {
+    let mut warning = None;
+    let mut result = execute(cli, &mut warning).and_then(|response| {
         match write_response(&response, json) {
             // A reader that stops early, as in `birka view 1 | head -1`, is not a failure.
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
-                ambiguous_source = None;
+                warning = None;
                 Ok(())
             }
             written => Ok(written?),
         }
     });
-    if let Some(source) = ambiguous_source {
-        let warning = format!(
-            "Warning: could not distinguish multiple harness sessions by ancestry. Using {source} by priority."
-        );
+    if let Some(warning) = warning {
         if json && let Err(error) = &mut result {
             error.data.insert("warning".into(), warning.into());
         } else {

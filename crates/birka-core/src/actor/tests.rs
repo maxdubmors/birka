@@ -185,6 +185,12 @@ fn unresolved_builtin_ties_warn_only_when_they_decide_the_signature() -> TestRes
         let result = config.actor.resolve_with(None, env, parents)?;
         assert_eq!(result.selected.actor, expected);
         assert_eq!(result.ambiguous, ambiguous);
+        assert_eq!(
+            result.warning().is_some_and(
+                |w| w.contains(&format!("Using {} by priority", result.selected.source))
+            ),
+            ambiguous
+        );
         let explicit = config.actor.resolve_with(Some("human"), env, parents)?;
         assert_eq!(explicit.selected.actor, "human");
         assert!(!explicit.ambiguous);
@@ -315,7 +321,6 @@ fn a_real_harness_parent_is_nearer_than_the_outer_claude_pid() -> TestResult {
             ])
         );
         assert!(!result.ambiguous);
-        assert_eq!(crate::actor(None)?, "opencode:inner");
         return Ok(());
     }
     if phase.as_deref() == Some("harness") {

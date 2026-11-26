@@ -4,11 +4,41 @@ use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, Updat
 
 use super::ActorCandidate;
 
-const HARNESSES: [(&str, &str); 4] = [
-    ("claude", "CLAUDE_CODE_SESSION_ID"),
-    ("codex", "CODEX_THREAD_ID"),
-    ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"),
-    ("opencode", "OPENCODE_SESSION_ID"),
+struct Harness {
+    name: &'static str,
+    session: &'static str,
+    /// A variable with the harness's own PID: the session counts only if it is an ancestor.
+    pid: Option<&'static str>,
+    /// Executable names that identify the harness among the ancestors.
+    executables: &'static [&'static str],
+}
+
+/// In priority order for sessions that ancestry cannot rank.
+const HARNESSES: [Harness; 4] = [
+    Harness {
+        name: "claude",
+        session: "CLAUDE_CODE_SESSION_ID",
+        pid: Some("CLAUDE_PID"),
+        executables: &["claude"],
+    },
+    Harness {
+        name: "codex",
+        session: "CODEX_THREAD_ID",
+        pid: None,
+        executables: &["codex"],
+    },
+    Harness {
+        name: "antigravity",
+        session: "ANTIGRAVITY_CONVERSATION_ID",
+        pid: None,
+        executables: &["antigravity", "agy"],
+    },
+    Harness {
+        name: "opencode",
+        session: "OPENCODE_SESSION_ID",
+        pid: None,
+        executables: &["opencode"],
+    },
 ];
 
 pub(super) struct Ancestor {
@@ -52,50 +82,51 @@ pub(super) fn ancestors() -> Vec<Ancestor> {
     parents
 }
 
-pub(super) fn append_candidates(
-    candidates: &mut Vec<ActorCandidate>,
-    variable: &impl Fn(&str) -> Option<OsString>,
+/// Built-in sessions, nearest ancestor first, and whether ancestry left the
+/// first place tied. Ties matter only when `deciding`, that is, when no
+/// higher-priority source has already chosen the Actor.
+pub(super) fn candidates(
+    variable: impl Fn(&str) -> Option<OsString>,
     ancestors: impl FnOnce() -> Vec<Ancestor>,
-) -> bool {
+    deciding: bool,
+) -> (Vec<ActorCandidate>, bool) {
     let sessions: Vec<_> = HARNESSES
-        .into_iter()
-        .filter_map(|(name, key)| Some((name, variable(key)?.into_string().ok()?)))
-        .collect();
-    let claude_pid = sessions
         .iter()
-        .find(|(name, _)| *name == "claude")
-        .and_then(|_| variable("CLAUDE_PID"));
-    let choosing_builtin = candidates.is_empty();
-    let parents = if claude_pid.is_some() || choosing_builtin && sessions.len() > 1 {
-        ancestors()
-    } else {
-        Vec::new()
-    };
-    let mut ranked = Vec::new();
-    for (name, id) in sessions {
-        let position = if name == "claude"
-            && let Some(raw) = &claude_pid
-        {
-            let pid = raw.to_str().and_then(|s| s.parse::<u32>().ok());
-            let Some(depth) = parents.iter().position(|p| Some(p.pid) == pid) else {
-                continue;
+        .filter_map(|harness| {
+            let id = variable(harness.session)?.into_string().ok()?;
+            Some((harness, id, harness.pid.and_then(&variable)))
+        })
+        .collect();
+    let walk = sessions.iter().any(|(_, _, pid)| pid.is_some()) || deciding && sessions.len() > 1;
+    let parents = if walk { ancestors() } else { Vec::new() };
+    let mut ranked: Vec<_> = sessions
+        .into_iter()
+        .filter_map(|(harness, id, pid)| {
+            let depth = match pid {
+                // A PID that is not an ancestor was inherited from another
+                // session, so `?` drops this one.
+                Some(raw) => {
+                    let pid: u32 = raw.to_str()?.parse().ok()?;
+                    Some(parents.iter().position(|p| p.pid == pid)?)
+                }
+                None => parents.iter().position(|p| {
+                    harness
+                        .executables
+                        .iter()
+                        .any(|name| p.name.eq_ignore_ascii_case(name))
+                }),
             };
-            Some(depth)
-        } else {
-            parents.iter().position(|p| {
-                p.name.eq_ignore_ascii_case(name)
-                    || name == "antigravity" && p.name.eq_ignore_ascii_case("agy")
-            })
-        };
-        ranked.push((
-            position,
-            ActorCandidate::session(&format!("{name}:"), &id, format!("builtin:{name}")),
-        ));
-    }
+            let candidate = ActorCandidate::session(
+                &format!("{}:", harness.name),
+                &id,
+                format!("builtin:{}", harness.name),
+            );
+            Some((depth, candidate))
+        })
+        .collect();
     // Stable sort retains the documented harness order for unmatched sessions.
-    ranked.sort_by_key(|(position, _)| position.unwrap_or(usize::MAX));
-    let ambiguous = choosing_builtin
-        && matches!(ranked.as_slice(), [(first, _), (second, _), ..] if first == second);
-    candidates.extend(ranked.into_iter().map(|(_, candidate)| candidate));
-    ambiguous
+    ranked.sort_by_key(|(depth, _)| depth.unwrap_or(usize::MAX));
+    let ambiguous =
+        deciding && matches!(ranked.as_slice(), [(first, _), (second, _), ..] if first == second);
+    (ranked.into_iter().map(|(_, c)| c).collect(), ambiguous)
 }

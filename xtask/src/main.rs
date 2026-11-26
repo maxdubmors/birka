@@ -1,4 +1,5 @@
 mod contract;
+mod exports;
 
 use std::{
     collections::BTreeSet,
@@ -135,7 +136,7 @@ fn affected(root: &Path, packages: &[Package], changed: &[PathBuf]) -> Option<BT
     }
 }
 
-/// Formatting is cheap, so it always covers the workspace.
+/// Formatting and the export check are cheap, so they always cover the workspace.
 fn check(root: &Path) -> io::Result<()> {
     let mut tests = vec!["test".to_owned(), "--all-targets".into(), "--locked".into()];
     let selection = changed_paths(root)
@@ -146,6 +147,7 @@ fn check(root: &Path) -> io::Result<()> {
         None => tests.push("--workspace".into()),
     }
     let tests: Vec<&str> = tests.iter().map(String::as_str).collect();
+    exports::check(root)?;
     run(root, &[FMT, &tests])
 }
 
@@ -314,6 +316,7 @@ fn main() -> ExitCode {
         ["check"] => check(&root),
         ["ci"] => require(&root, "nextest")
             .and_then(|()| contract::check_ci(&root))
+            .and_then(|()| exports::check(&root))
             .and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST])),
         ["schema"] => contract::write_schemas(&root),
         ["check-contract", base] => contract::check(&root, base),

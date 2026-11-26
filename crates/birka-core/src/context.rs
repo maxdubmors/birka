@@ -1,6 +1,6 @@
 use std::{env, path::PathBuf};
 
-use crate::{Error, ErrorCode, Result, config::Config};
+use crate::{Error, ErrorCode, Result};
 
 /// Resolves the Store directory on both macOS and Linux.
 ///
@@ -32,12 +32,4 @@ pub fn data_dir() -> Result<PathBuf> {
             Error::new(ErrorCode::Usage, "Cannot locate the Store.")
                 .with_hint("Set BIRKA_DATA_DIR.")
         })
-}
-
-/// # Errors
-/// Returns configuration errors or `usage` if no Actor can be resolved.
-pub fn actor(explicit: Option<&str>) -> Result<String> {
-    let config = Config::load()?;
-    config.validate()?;
-    Ok(config.actor.resolve(explicit)?.selected.actor)
 }
