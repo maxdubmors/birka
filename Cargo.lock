@@ -77,9 +77,12 @@ dependencies = [
  "clap",
  "libtest-mimic",
  "rusqlite",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",
+ "shlex 2.0.1",
+ "tempfile",
  "trycmd",
  "uuid",
 ]

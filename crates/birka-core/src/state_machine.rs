@@ -1,4 +1,8 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use birka_testkit::Sandbox;
 use proptest::{
@@ -8,88 +12,170 @@ use proptest::{
 use proptest_state_machine::ReferenceStateMachine;
 use uuid::Uuid;
 
-use crate::{Issue, Project, Store, event::Event};
+use crate::{CloseReason, Issue, IssueChange, Project, Store, event::Event};
 
 /// Domain rules in memory, without SQL or core code. Issue ids are random by
 /// design, so the model leaves them out and replay checks that they survive.
 #[derive(Clone, Debug, Default)]
 struct Model {
     project: Option<String>,
-    issues: Vec<ModelIssue>,
+    issues: BTreeMap<i64, ModelIssue>,
+    recorded: u64,
 }
 
-/// An Issue as the model sees it: number, title, body and author.
-type ModelIssue = (i64, String, String, String);
+#[derive(Clone, Debug, PartialEq)]
+struct ModelIssue {
+    title: String,
+    body: String,
+    author: String,
+    revision: u64,
+    reason: Option<String>,
+    comments: Vec<(String, String)>,
+}
 
 impl Model {
     fn next_number(&self) -> i64 {
-        self.issues.last().map_or(1, |issue| issue.0 + 1)
+        self.issues.last_key_value().map_or(1, |(n, _)| n + 1)
     }
+}
+
+// The number selects the target of an Issue change. The Store assigns all real UUIDs.
+#[derive(Clone, Debug)]
+struct Step {
+    actor: String,
+    number: i64,
+    event: Event,
+}
+
+fn issue_changes() -> BoxedStrategy<Event> {
+    let id = Uuid::nil();
+    prop_oneof![
+        (prop::option::of("[AB]"), prop::option::of("[xy]?"))
+            .prop_map(move |(title, body)| Event::IssueEdited { id, title, body }),
+        prop_oneof![Just(CloseReason::Completed), Just(CloseReason::NotPlanned)]
+            .prop_map(move |reason| Event::IssueClosed { id, reason }),
+        Just(Event::IssueReopened { id }),
+        "[xy]".prop_map(move |body| Event::CommentAdded {
+            issue_id: id,
+            id,
+            body,
+            standalone: true,
+        }),
+    ]
+    .boxed()
 }
 
 impl ReferenceStateMachine for Model {
     type State = Self;
-    /// The Actor and the Event the step should record.
-    type Transition = (String, Event);
+    type Transition = Step;
 
     fn init_state() -> BoxedStrategy<Self> {
         Just(Self::default()).boxed()
     }
 
-    fn transitions(model: &Self) -> BoxedStrategy<Self::Transition> {
-        let event = if let Some(old_name) = model.project.clone() {
+    fn transitions(model: &Self) -> BoxedStrategy<Step> {
+        let operation = if let Some(old_name) = model.project.clone() {
             let number = model.next_number();
-            prop_oneof![
-                ("[a-zA-Z0-9]{1,24}", "(?s).{0,32}").prop_map(move |(title, body)| {
-                    Event::IssueCreated {
-                        // The Store allocates the id, and the model ignores it.
-                        id: Uuid::nil(),
-                        number,
-                        title,
-                        body,
-                    }
+            let create_or_rename = prop_oneof![
+                3 => ("[a-zA-Z0-9]{1,24}", "(?s).{0,32}").prop_map(move |(title, body)| {
+                    (number, Event::IssueCreated { id: Uuid::nil(), number, title, body })
                 }),
-                "[A-Za-z]{1,12}".prop_map(move |name| Event::ProjectRenamed {
-                    old_name: old_name.clone(),
-                    name,
-                }),
-            ]
-            .boxed()
+                1 => "[A-Za-z]{1,12}".prop_map(move |name| (0, Event::ProjectRenamed {
+                    old_name: old_name.clone(), name,
+                })),
+            ];
+            if number > 1 {
+                prop_oneof![1 => create_or_rename, 5 => (1..number, issue_changes())].boxed()
+            } else {
+                create_or_rename.boxed()
+            }
         } else {
             "[A-Za-z]{1,12}"
-                .prop_map(|name| Event::ProjectCreated { name })
+                .prop_map(|name| (0, Event::ProjectCreated { name }))
                 .boxed()
         };
-        ("actor-[0-9]{1,3}", event).boxed()
+        ("actor-[12]", operation)
+            .prop_map(|(actor, (number, event))| Step {
+                actor,
+                number,
+                event,
+            })
+            .boxed()
     }
 
-    fn preconditions(model: &Self, (_, event): &Self::Transition) -> bool {
-        match event {
+    fn preconditions(model: &Self, step: &Step) -> bool {
+        match &step.event {
             Event::ProjectCreated { .. } => model.project.is_none(),
             Event::IssueCreated { number, .. } => {
                 model.project.is_some() && *number == model.next_number()
             }
-            // Renaming to the same name records nothing, so it is not a step.
             Event::ProjectRenamed { old_name, name } => {
                 model.project.as_ref() == Some(old_name) && name != old_name
             }
+            Event::IssueEdited { .. }
+            | Event::IssueClosed { .. }
+            | Event::IssueReopened { .. }
+            | Event::CommentAdded { .. } => model.issues.contains_key(&step.number),
         }
     }
 
-    fn apply(mut model: Self, (actor, event): &Self::Transition) -> Self {
-        match event {
-            Event::ProjectCreated { name } | Event::ProjectRenamed { name, .. } => {
+    fn apply(mut model: Self, step: &Step) -> Self {
+        let recorded = match (&step.event, model.issues.get_mut(&step.number)) {
+            (Event::ProjectCreated { name } | Event::ProjectRenamed { name, .. }, _) => {
                 model.project = Some(name.clone());
+                true
             }
-            Event::IssueCreated {
-                id: _,
-                number,
-                title,
-                body,
-            } => model
-                .issues
-                .push((*number, title.clone(), body.clone(), actor.clone())),
-        }
+            (
+                Event::IssueCreated {
+                    number,
+                    title,
+                    body,
+                    ..
+                },
+                _,
+            ) => {
+                model.issues.insert(
+                    *number,
+                    ModelIssue {
+                        title: title.clone(),
+                        body: body.clone(),
+                        author: step.actor.clone(),
+                        revision: 1,
+                        reason: None,
+                        comments: vec![],
+                    },
+                );
+                true
+            }
+            (Event::IssueEdited { title, body, .. }, Some(issue)) => {
+                let new_title = title.as_ref().unwrap_or(&issue.title);
+                let new_body = body.as_ref().unwrap_or(&issue.body);
+                let changed = (&issue.title, &issue.body) != (new_title, new_body);
+                issue.title = new_title.clone();
+                issue.body = new_body.clone();
+                issue.revision += u64::from(changed);
+                changed
+            }
+            (Event::IssueClosed { reason, .. }, Some(issue)) => {
+                let changed = issue.reason.is_none();
+                issue.reason.get_or_insert_with(|| match reason {
+                    CloseReason::Completed => "completed".into(),
+                    CloseReason::NotPlanned => "not_planned".into(),
+                });
+                changed
+            }
+            (Event::IssueReopened { .. }, Some(issue)) => issue.reason.take().is_some(),
+            (Event::CommentAdded { body, .. }, Some(issue)) => {
+                let comment = (step.actor.clone(), body.clone());
+                let changed = !issue.comments.contains(&comment);
+                if changed {
+                    issue.comments.push(comment);
+                }
+                changed
+            }
+            (_, None) => false,
+        };
+        model.recorded += u64::from(recorded);
         model
     }
 }
@@ -110,49 +196,189 @@ fn projection(store: &Store) -> crate::Result<Projection> {
 fn check_model(projection: &Projection, model: &Model) -> TestCaseResult {
     let projects: Vec<_> = projection.iter().map(|(p, _)| p.name.clone()).collect();
     prop_assert_eq!(projects, Vec::from_iter(model.project.clone()));
-    let issues: Vec<ModelIssue> = projection
-        .iter()
-        .flat_map(|(_, issues)| issues)
-        .map(|i| (i.number, i.title.clone(), i.body.clone(), i.author.clone()))
-        .collect();
+    let mut issues = BTreeMap::new();
+    for issue in projection.iter().flat_map(|(_, issues)| issues) {
+        let expected = model
+            .issues
+            .get(&issue.number)
+            .ok_or_else(|| TestCaseError::fail("unexpected Issue number"))?;
+        prop_assert_eq!(
+            issue.state,
+            if expected.reason.is_some() {
+                "closed"
+            } else {
+                "open"
+            }
+        );
+        prop_assert_eq!(issue.closed_at.is_some(), expected.reason.is_some());
+        issues.insert(
+            issue.number,
+            ModelIssue {
+                title: issue.title.clone(),
+                body: issue.body.clone(),
+                author: issue.author.clone(),
+                revision: issue.revision,
+                reason: issue.close_reason.clone(),
+                comments: issue
+                    .comments
+                    .iter()
+                    .map(|c| (c.author.clone(), c.body.clone()))
+                    .collect(),
+            },
+        );
+    }
     prop_assert_eq!(&issues, &model.issues);
     Ok(())
+}
+
+fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate::Result<()> {
+    let actor = &step.actor;
+    let change = match &step.event {
+        Event::ProjectCreated { name } => return store.init(cwd, Some(name), actor).map(drop),
+        Event::ProjectRenamed { old_name, name } => {
+            return store.rename_project(old_name, name, actor).map(drop);
+        }
+        Event::IssueCreated { title, body, .. } => {
+            return store
+                .create(
+                    store.project(cwd, None)?,
+                    actor,
+                    title.clone(),
+                    body.clone(),
+                )
+                .map(drop);
+        }
+        Event::IssueEdited { title, body, .. } => IssueChange::Edit {
+            title: title.clone(),
+            body: body.clone(),
+            if_revision: model.issues.get(&step.number).map(|i| i.revision),
+        },
+        Event::IssueClosed { reason, .. } => IssueChange::Close {
+            reason: *reason,
+            comment: None,
+        },
+        Event::IssueReopened { .. } => IssueChange::Reopen { comment: None },
+        Event::CommentAdded { body, .. } => IssueChange::Comment { body: body.clone() },
+    };
+    let target = store.issue_target(cwd, None, &step.number.to_string())?;
+    store.change_issue(&target, actor, change).map(drop)
 }
 
 /// Runs one generated sequence against a fresh Store. After every step the
 /// projection must match the model and survive a replay of all events.
 fn check_sequence(
     mut model: Model,
-    steps: Vec<(String, Event)>,
+    steps: Vec<Step>,
     seen: Option<&AtomicUsize>,
 ) -> TestCaseResult {
     let sandbox = Sandbox::new()?;
     let cwd = sandbox.root().join("project");
     let mut store = Store::open(&sandbox.root().join("data"))?;
-    for (recorded, step) in (1..).zip(steps) {
+    for step in steps {
         // Tells the shrinker which prefix ran, including a failing step.
         if let Some(seen) = seen {
             seen.fetch_add(1, Ordering::SeqCst);
         }
-        let (actor, event) = &step;
-        match event {
-            Event::ProjectCreated { name } => {
-                store.init(&cwd, Some(name), actor)?;
-            }
-            Event::IssueCreated { title, body, .. } => {
-                let project = store.project(&cwd, None)?;
-                store.create(project, actor, title.clone(), body.clone())?;
-            }
-            Event::ProjectRenamed { old_name, name } => {
-                store.rename_project(old_name, name, actor)?;
-            }
-        }
+        run_step(&mut store, &cwd, &step, &model)?;
         model = Model::apply(model, &step);
         let live = projection(&store)?;
         check_model(&live, &model)?;
-        prop_assert_eq!(store.rebuild()?, recorded);
+        prop_assert_eq!(store.rebuild()?, model.recorded);
         prop_assert_eq!(projection(&store)?, live);
     }
+    Ok(())
+}
+
+#[test]
+fn rejected_edits_and_retries_preserve_the_last_committed_issue()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::new()?;
+    let cwd = sandbox.root().join("project");
+    let mut store = Store::open(&sandbox.root().join("data"))?;
+    let project = store.init(&cwd, Some("Demo"), "owner")?;
+    let original = store.create(project.id, "owner", "Original".into(), "Draft".into())?;
+    let target = store.issue_target(&cwd, None, "Demo#1")?;
+    let edit = |title: &str, body: &str, if_revision| IssueChange::Edit {
+        title: Some(title.into()),
+        body: Some(body.into()),
+        if_revision,
+    };
+    for title in [" ", "one\ntwo"] {
+        let rejected = store.change_issue(&target, "writer", edit(title, "Late", None));
+        assert_eq!(
+            rejected.err().map(|e| e.code),
+            Some(crate::ErrorCode::Invalid)
+        );
+    }
+    assert_eq!(target.read(&store)?, original);
+    let edited = store.change_issue(&target, "writer", edit("Revised", "Final", None))?;
+    assert_eq!(edited.revision, 2);
+    // Compare the revision even when this caller sends the current text.
+    let conflict = store
+        .change_issue(&target, "other", edit("Revised", "Final", Some(1)))
+        .err()
+        .ok_or("stale edit succeeded")?;
+    assert_eq!(conflict.code, crate::ErrorCode::RevisionConflict);
+    assert_eq!(conflict.data.get("revision"), Some(&serde_json::json!(2)));
+    assert_eq!(
+        store.change_issue(&target, "other", edit("Revised", "Final", Some(2)))?,
+        edited
+    );
+    assert_eq!(store.rebuild()?, 3);
+    assert_eq!(target.read(&store)?, edited);
+    Ok(())
+}
+
+#[test]
+fn a_state_change_records_its_comment_only_when_it_takes_effect()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::new()?;
+    let cwd = sandbox.root().join("project");
+    let mut store = Store::open(&sandbox.root().join("data"))?;
+    let project = store.init(&cwd, Some("Demo"), "owner")?;
+    store.create(project.id, "owner", "Original".into(), String::new())?;
+    let target = store.issue_target(&cwd, None, "1")?;
+    let close = |reason| IssueChange::Close {
+        reason,
+        comment: Some("Done".into()),
+    };
+    for actor in ["", "alice\nforged"] {
+        let rejected = store.change_issue(&target, actor, close(CloseReason::Completed));
+        assert_eq!(
+            rejected.err().map(|e| e.code),
+            Some(crate::ErrorCode::Invalid)
+        );
+    }
+    let closed = store.change_issue(&target, "alice", close("not_planned".parse()?))?;
+    assert_eq!(closed.close_reason.as_deref(), Some("not_planned"));
+    assert_eq!(closed.comments.len(), 1);
+    let first = closed.comments.first().ok_or("missing close comment")?;
+    assert_eq!(
+        (first.author.as_str(), first.body.as_str()),
+        ("alice", "Done")
+    );
+    assert_eq!(first.id.get_version_num(), 7);
+    assert_eq!(closed.updated_at, first.at);
+    assert_eq!(
+        store.change_issue(&target, "bob", close("completed".parse()?))?,
+        closed
+    );
+    let reopen = IssueChange::Reopen {
+        comment: Some("More work".into()),
+    };
+    let opened = store.change_issue(&target, "bob", reopen.clone())?;
+    assert_eq!(store.change_issue(&target, "alice", reopen)?, opened);
+    assert_eq!(opened.revision, 1);
+    assert!(opened.close_reason.is_none() && opened.closed_at.is_none());
+    assert_eq!(opened.comments.len(), 2);
+    let comment = |body: &str| IssueChange::Comment { body: body.into() };
+    // A standalone comment can have the same text as a previous close explanation.
+    store.change_issue(&target, "alice", comment("Done"))?;
+    let both = store.change_issue(&target, "bob", comment("Done"))?;
+    assert_eq!(both.comments.len(), 4);
+    assert_eq!(store.change_issue(&target, "alice", comment("Done"))?, both);
+    assert_eq!(store.rebuild()?, 8);
+    assert_eq!(target.read(&store)?, both);
     Ok(())
 }
 

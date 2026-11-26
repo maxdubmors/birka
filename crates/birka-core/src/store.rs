@@ -12,12 +12,11 @@ use serde::{Serialize, Serializer};
 use uuid::Uuid;
 
 use crate::{
-    Error, ErrorCode, Issue, ProjectOverride, Result,
+    Error, ErrorCode, Issue, Result,
     binding::migrate_v1,
     event::Event,
     filesystem::Filesystem,
-    issue::{IssueKey, PROJECT_ISSUES},
-    project::resolve_project,
+    issue::{IssueKey, IssueTarget, PROJECT_ISSUES, validate_title},
 };
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
@@ -60,7 +59,7 @@ pub struct Store {
     pub(crate) conn: Connection,
 }
 
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 const MIN_SQLITE_VERSION: i32 = 3_051_003;
 
 /// How long a command waits for another writer. Test builds accept
@@ -116,7 +115,12 @@ impl Store {
             // Another process may have migrated the Store while we waited for the lock.
             match supported_schema_version(&tx)? {
                 0 => tx.execute_batch(include_str!("schema.sql"))?,
-                1 => migrate_v1(&tx)?,
+                version @ (1 | 2) => {
+                    if version == 1 {
+                        migrate_v1(&tx)?;
+                    }
+                    tx.execute_batch(include_str!("migrations/v2_to_v3.sql"))?;
+                }
                 _ => (),
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -161,6 +165,7 @@ impl Store {
         // Bindings keep their foreign keys while their target Projects are recreated.
         tx.execute_batch(
             "PRAGMA defer_foreign_keys = ON;
+             DELETE FROM comments;
              DELETE FROM issues;
              DELETE FROM projects;",
         )?;
@@ -197,7 +202,9 @@ impl Store {
             .conn
             .prepare(&format!("{PROJECT_ISSUES} ORDER BY number"))?;
         Ok(select
-            .query_map([project], Issue::from_row)?
+            .query_map([project], |row| {
+                Issue::from_row(row)?.with_comments(&self.conn)
+            })?
             .collect::<rusqlite::Result<_>>()?)
     }
 
@@ -212,13 +219,7 @@ impl Store {
         title: String,
         body: String,
     ) -> Result<Issue> {
-        // Control characters would also let a title rewrite the reader's terminal.
-        if title.trim().is_empty() || title.contains(char::is_control) {
-            return Err(Error::new(
-                ErrorCode::Invalid,
-                "An Issue title must be a nonempty, single line without control characters.",
-            ));
-        }
+        validate_title(&title)?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
         let number = tx.query_row(
             "SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE project_id = ?1",
@@ -243,11 +244,8 @@ impl Store {
     /// # Errors
     /// Returns an error for malformed references, an unknown Project or a missing Issue.
     pub fn view(&self, cwd: &Path, project: Option<&str>, reference: &str) -> Result<Issue> {
-        let (qualified, key) = IssueKey::parse(reference)?;
         let tx = self.transaction(TransactionBehavior::Deferred)?;
-        let explicit = ProjectOverride::select(qualified.or(project), None);
-        let project = resolve_project(&tx, cwd, explicit)?.project.id;
-        key.lookup(&tx, project)
+        IssueTarget::resolve(&tx, cwd, project, reference)?.lookup(&tx)
     }
 }
 
@@ -330,7 +328,7 @@ mod tests {
         let project = store.init(root.path(), Some("Test"), "actor")?;
         store.create(project.id, "actor", "First".into(), String::new())?;
         let newer = rusqlite::Connection::open(dir.join("birka.db"))?;
-        newer.pragma_update(None, "user_version", 3)?;
+        newer.pragma_update(None, "user_version", 999)?;
 
         for error in [
             store
@@ -343,7 +341,7 @@ mod tests {
         ] {
             let error = error.ok_or("an operation used the newer Store schema")?;
             assert_eq!(error.code, crate::ErrorCode::Invalid);
-            assert!(error.message.contains("schema version 3"));
+            assert!(error.message.contains("schema version 999"));
         }
         Ok(())
     }

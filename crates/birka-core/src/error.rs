@@ -76,7 +76,7 @@ impl std::error::Error for Error {}
 impl Error {
     /// Keeps a library's text out of the contract: the caller gets one fixed
     /// sentence, and the library's text goes to `data.detail`.
-    pub(crate) fn library(code: ErrorCode, message: &str, detail: impl fmt::Display) -> Self {
+    pub fn library(code: ErrorCode, message: &str, detail: impl fmt::Display) -> Self {
         let mut error = Self::new(code, message);
         error
             .data

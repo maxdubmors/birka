@@ -347,7 +347,7 @@ fn listing_a_newer_store_cannot_rewrite_its_bindings() -> TestResult {
     let db = rusqlite::Connection::open(sandbox.root().join("data/birka.db"))?;
     let original = dir.as_os_str().as_bytes();
     db.execute("UPDATE bindings SET path = ?1", [original])?;
-    db.pragma_update(None, "user_version", 3)?;
+    db.pragma_update(None, "user_version", 999)?;
     let error = failure(&run(&sandbox, &dir, &["project", "list"])?, 7, "invalid")?;
     assert!(common::text(&error, "hint")?.contains("Update birka"));
     assert_eq!(

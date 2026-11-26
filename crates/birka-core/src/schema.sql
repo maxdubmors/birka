@@ -21,8 +21,25 @@ CREATE TABLE issues (
     body       TEXT NOT NULL,
     author     TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    revision   INTEGER NOT NULL CHECK (revision > 0),
+    close_reason TEXT CHECK (close_reason IN ('completed', 'not_planned')),
+    closed_at    TEXT,
+    assignee     TEXT,
+    claimed_at   TEXT,
     UNIQUE (project_id, number)
 );
+
+CREATE TABLE comments (
+    position INTEGER PRIMARY KEY,
+    id       BLOB NOT NULL UNIQUE,
+    issue_id BLOB NOT NULL REFERENCES issues(id),
+    author   TEXT NOT NULL,
+    at       TEXT NOT NULL,
+    body     TEXT NOT NULL,
+    standalone INTEGER NOT NULL CHECK (standalone IN (0, 1))
+);
+CREATE INDEX comments_by_issue ON comments(issue_id);
 
 CREATE TABLE events (
     seq        INTEGER PRIMARY KEY,
