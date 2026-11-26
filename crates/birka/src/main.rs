@@ -14,8 +14,8 @@ use birka::{
     terminal_text,
 };
 use birka_core::{
-    Binding, Error, ErrorCode, Issue, IssueChange, ProjectOverride, ProjectSource, Result, Store,
-    config::Config,
+    Binding, Error, ErrorCode, Issue, IssueChange, ParentChange, ProjectOverride, ProjectSource,
+    RelationEdit, Result, Store, config::Config,
 };
 use clap::Parser;
 
@@ -33,6 +33,10 @@ fn change_issue(
             title,
             body,
             if_revision,
+            parent,
+            no_parent,
+            add_blocked_by,
+            remove_blocked_by,
         } => {
             let target = resolve(&reference)?;
             let body = body::read(body, || Ok(target.read(store)?.body))?;
@@ -42,8 +46,20 @@ fn change_issue(
                     title,
                     body,
                     if_revision,
+                    relations: RelationEdit {
+                        parent: if no_parent {
+                            ParentChange::Clear
+                        } else {
+                            parent.map_or(ParentChange::Keep, ParentChange::Set)
+                        },
+                        add_blocked_by,
+                        remove_blocked_by,
+                    },
                 },
             )
+        }
+        ChangeCommand::Move { reference, to } => {
+            (resolve(&reference)?, IssueChange::Move(to.into()))
         }
         ChangeCommand::Close {
             reference,
@@ -118,14 +134,24 @@ fn execute(cli: Cli) -> Result<Response> {
                 open_store()?.rename_project(&old, &new, &actor)?,
             ))
         }
-        Command::Create { title, body } => {
+        Command::Create {
+            title,
+            body,
+            parent,
+            blocked_by,
+        } => {
             let mut store = open_store()?;
             let project = store.project(cwd, project)?;
             let actor = birka_core::actor(cli.actor.as_deref())?;
             let body = body::read_new(body)?;
-            Ok(Response::Issue(Box::new(
-                store.create(project, &actor, title, body)?,
-            )))
+            Ok(Response::Issue(Box::new(store.create_with_relations(
+                project,
+                &actor,
+                title,
+                body,
+                parent.as_deref(),
+                &blocked_by,
+            )?)))
         }
         Command::Change(command) => {
             let actor = birka_core::actor(cli.actor.as_deref())?;
@@ -154,6 +180,50 @@ fn binding_text(binding: &Binding) -> String {
         ),
         None => path,
     }
+}
+
+fn write_issue(out: &mut impl Write, i: &Issue, cyan: &str, reset: &str) -> io::Result<()> {
+    write!(out, "{cyan}#{}{reset} {} [{}", i.number, i.title, i.state)?;
+    if let Some(reason) = &i.close_reason {
+        write!(out, ": {reason}")?;
+    }
+    writeln!(out, "]")?;
+    if let (Some(parent), Some(position)) = (&i.parent, i.position) {
+        writeln!(out, "Parent: #{} (position {position})", parent.number)?;
+    }
+    if !i.blocked_by.is_empty() {
+        write!(out, "Blocked by: ")?;
+        for (index, blocker) in i.blocked_by.iter().enumerate() {
+            if index > 0 {
+                write!(out, ", ")?;
+            }
+            write!(out, "#{} [{}]", blocker.issue.number, blocker.state)?;
+        }
+        writeln!(out)?;
+    }
+    if !i.body.is_empty() {
+        writeln!(out, "{}", terminal_text(i.body.as_bytes(), true))?;
+    }
+    if !i.children.is_empty() {
+        writeln!(out, "Children:")?;
+        for child in &i.children {
+            writeln!(
+                out,
+                "  #{} {} [{}]",
+                child.issue.number, child.title, child.state
+            )?;
+        }
+    }
+    for comment in &i.comments {
+        writeln!(
+            out,
+            "\n{} ({})",
+            terminal_text(comment.author.as_bytes(), false),
+            comment.at
+        )?;
+        writeln!(out, "{}", terminal_text(comment.body.as_bytes(), true))?;
+    }
+    Ok(())
 }
 
 fn write_response(response: &Response, json: bool) -> io::Result<()> {
@@ -219,25 +289,7 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                     writeln!(out, "  {}", binding_text(binding))?;
                 }
             }
-            Response::Issue(i) => {
-                write!(out, "{cyan}#{}{reset} {} [{}", i.number, i.title, i.state)?;
-                if let Some(reason) = &i.close_reason {
-                    write!(out, ": {reason}")?;
-                }
-                writeln!(out, "]")?;
-                if !i.body.is_empty() {
-                    writeln!(out, "{}", terminal_text(i.body.as_bytes(), true))?;
-                }
-                for comment in &i.comments {
-                    writeln!(
-                        out,
-                        "\n{} ({})",
-                        terminal_text(comment.author.as_bytes(), false),
-                        comment.at
-                    )?;
-                    writeln!(out, "{}", terminal_text(comment.body.as_bytes(), true))?;
-                }
-            }
+            Response::Issue(i) => write_issue(&mut out, i, cyan, reset)?,
         }
     }
     Ok(())

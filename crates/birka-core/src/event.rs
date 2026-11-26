@@ -3,7 +3,7 @@ use rusqlite::{Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{CloseReason, Error, ErrorCode, Result};
+use crate::{CloseReason, Error, ErrorCode, Result, issue::relations};
 
 #[cfg(test)]
 mod project_tests;
@@ -28,6 +28,23 @@ pub(crate) enum Event {
         id: Uuid,
         title: Option<String>,
         body: Option<String>,
+    },
+    ParentChanged {
+        id: Uuid,
+        parent: Option<Uuid>,
+    },
+    IssueMoved {
+        id: Uuid,
+        parent: Uuid,
+        position: i64,
+    },
+    BlockerAdded {
+        id: Uuid,
+        blocker: Uuid,
+    },
+    BlockerRemoved {
+        id: Uuid,
+        blocker: Uuid,
     },
     IssueClosed {
         id: Uuid,
@@ -125,6 +142,32 @@ impl Event {
                     |_| Ok(()),
                 )?;
             }
+            Self::ParentChanged { id, parent } => {
+                relations::apply_parent(tx, project, *id, *parent, at)?;
+            }
+            Self::IssueMoved {
+                id,
+                parent,
+                position,
+            } => {
+                relations::apply_move(tx, project, *id, *parent, *position, at)?;
+            }
+            Self::BlockerAdded { id, blocker } => {
+                relations::Edge::Blocker.validate(tx, project, *id, *blocker)?;
+                tx.execute(
+                    "INSERT INTO issue_blockers (issue_id, blocker_id) VALUES (?1, ?2)",
+                    params![id, blocker],
+                )?;
+                touch_issue(tx, project, *id, at)?;
+            }
+            Self::BlockerRemoved { id, blocker } => {
+                tx.query_row(
+                    "DELETE FROM issue_blockers WHERE issue_id = ?1 AND blocker_id = ?2 RETURNING issue_id",
+                    params![id, blocker],
+                    |_| Ok(()),
+                )?;
+                touch_issue(tx, project, *id, at)?;
+            }
             Self::IssueClosed { id, reason } => {
                 tx.query_row(
                     "UPDATE issues SET close_reason = ?3, closed_at = ?4, updated_at = ?4
@@ -147,11 +190,7 @@ impl Event {
                 body,
                 standalone,
             } => {
-                tx.query_row(
-                    "UPDATE issues SET updated_at = ?3 WHERE project_id = ?1 AND id = ?2 RETURNING id",
-                    params![project, issue_id, at],
-                    |_| Ok(()),
-                )?;
+                touch_issue(tx, project, *issue_id, at)?;
                 tx.execute(
                     "INSERT INTO comments (id, issue_id, author, at, body, standalone)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -161,4 +200,12 @@ impl Event {
         }
         Ok(())
     }
+}
+
+fn touch_issue(tx: &Transaction<'_>, project: Uuid, id: Uuid, at: &str) -> rusqlite::Result<()> {
+    tx.query_row(
+        "UPDATE issues SET updated_at = ?3 WHERE project_id = ?1 AND id = ?2 RETURNING id",
+        params![project, id, at],
+        |_| Ok(()),
+    )
 }

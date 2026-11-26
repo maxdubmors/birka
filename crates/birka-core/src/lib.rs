@@ -15,7 +15,7 @@ pub use context::{actor, data_dir};
 pub use error::{Error, ErrorCode, Result};
 pub use issue::{
     Blocker, ChildIssue, CloseReason, Comment, ExternalRef, Issue, IssueChange, IssueRef,
-    IssueTarget,
+    IssueTarget, MoveTo, ParentChange, RelationEdit,
 };
 pub use project::{CurrentProject, ProjectOverride, ProjectSource, ProjectWithBindings};
 pub use rusqlite::version as sqlite_version;
