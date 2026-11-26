@@ -253,18 +253,14 @@ impl Store {
         let Some(project) = named_project(&tx, old)? else {
             // A retry after a committed rename must not accidentally succeed for
             // an unrelated Project which happens to have the requested new name.
-            return tx
-                .query_row(
-                    "SELECT p.id, p.name FROM projects p WHERE p.name = ?1 COLLATE BINARY AND (
-                    SELECT payload ->> 'old_name' FROM events
-                    WHERE project_id = p.id AND payload ->> 'kind' = 'project_renamed'
-                    ORDER BY seq DESC LIMIT 1
-                 ) = ?2 COLLATE NOCASE",
-                    params![name, normalize_name(old)],
-                    Project::from_row,
-                )
-                .optional()?
-                .ok_or_else(|| unknown_project(old));
+            let retried = match named_project(&tx, &name)? {
+                Some(project) if project.name == name => Event::previous_name(&tx, project.id)?
+                    // SQLite's NOCASE folds only ASCII, like the comparison here.
+                    .is_some_and(|previous| previous.eq_ignore_ascii_case(&normalize_name(old)))
+                    .then_some(project),
+                _ => None,
+            };
+            return retried.ok_or_else(|| unknown_project(old));
         };
         if project.name == name {
             return Ok(project);

@@ -291,7 +291,7 @@ fn the_explicit_editor_works_on_markdown_and_preserves_the_json_streams() -> Tes
         failure(&run(&args)?, 2, "usage")?;
     }
     let error = failure(&run(&["edit", "bogus", "--title", "Lost"])?, 2, "usage")?;
-    assert!(text(&error, "hint")?.contains("birka view 1"));
+    assert!(text(&error, "hint")?.contains("1 or 'Demo#1'"));
     Ok(())
 }
 
@@ -467,11 +467,13 @@ fn stdin_and_file_bodies_keep_exact_markdown_and_comments_escape_terminal_contro
         )?,
     )?;
     assert_eq!(retry, commented);
-    let human = sandbox.run(sandbox.command(&*BIRKA).args(["view", "1"]))?;
-    assert!(human.status.success());
-    let output = String::from_utf8(human.stdout)?;
-    assert_eq!(output.matches(r"\u{1b}[2J").count(), 2);
-    assert!(!output.contains('\u{1b}'));
+    for command in ["view", "history"] {
+        let human = sandbox.run(sandbox.command(&*BIRKA).args([command, "1"]))?;
+        assert!(human.status.success());
+        let output = String::from_utf8(human.stdout)?;
+        assert_eq!(output.matches(r"\u{1b}[2J").count(), 2);
+        assert!(!output.contains('\u{1b}'));
+    }
     let cleared = success(&run(&sandbox, &["edit", "1", "--body", ""])?)?;
     assert_eq!(text(&cleared, "body")?, "");
     assert_eq!(cleared.get("revision"), Some(&json!(3)));

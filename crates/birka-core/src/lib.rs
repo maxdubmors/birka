@@ -4,6 +4,7 @@ mod context;
 mod error;
 mod event;
 mod filesystem;
+mod history;
 mod issue;
 mod project;
 #[cfg(test)]
@@ -13,6 +14,7 @@ mod store;
 pub use binding::Binding;
 pub use context::{actor, data_dir};
 pub use error::{Error, ErrorCode, Result};
+pub use history::{HistoryEvent, HistoryKind, HistoryQuery};
 pub use issue::{
     Blocker, ChildIssue, CloseReason, Comment, ExternalRef, Issue, IssueChange, IssueRef,
     IssueTarget,

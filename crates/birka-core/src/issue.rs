@@ -145,7 +145,7 @@ pub(crate) enum IssueKey {
 
 /// An Issue reference scoped to a particular Project, even if its binding changes.
 pub struct IssueTarget {
-    project: Uuid,
+    pub(crate) project: Uuid,
     key: IssueKey,
 }
 
@@ -167,6 +167,10 @@ impl IssueTarget {
 
     pub(crate) fn lookup(&self, conn: &Connection) -> Result<Issue> {
         Ok(self.key.lookup(conn, self.project)?.with_comments(conn)?)
+    }
+
+    pub(crate) fn id(&self, conn: &Connection) -> Result<Uuid> {
+        Ok(self.key.lookup(conn, self.project)?.id)
     }
 
     /// # Errors
@@ -198,7 +202,9 @@ impl IssueKey {
             ErrorCode::Usage,
             "Use an Issue number, #number, Project#number or full UUID.",
         )
-        .with_hint("For example, run birka view 1 or birka view 'Demo#1'."))
+        .with_hint(
+            "Replace the Issue reference in your command with a value such as 1 or 'Demo#1'.",
+        ))
     }
 
     pub(crate) fn lookup(&self, conn: &Connection, project: Uuid) -> Result<Issue> {
@@ -213,7 +219,7 @@ impl IssueKey {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CloseReason {
     Completed,
@@ -221,7 +227,8 @@ pub enum CloseReason {
 }
 
 impl CloseReason {
-    pub(crate) fn as_str(self) -> &'static str {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Completed => "completed",
             Self::NotPlanned => "not_planned",
