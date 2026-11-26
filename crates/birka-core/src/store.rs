@@ -14,7 +14,7 @@ use crate::{
     config::RootRule,
     event::Event,
     filesystem::Filesystem,
-    issue::{IssueKey, IssueTarget, PROJECT_ISSUES, relations, validate_title},
+    issue::{IssueKey, IssueTarget, PROJECT_ISSUES, RelationEdit, validate_title},
 };
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
@@ -227,10 +227,11 @@ impl Store {
         title: String,
         body: String,
     ) -> Result<Issue> {
-        self.create_with_relations(project, actor, title, body, None, &[])
+        self.create_with_relations(project, actor, title, body, &RelationEdit::default())
     }
 
-    /// Creates an Issue with its relations in one transaction.
+    /// Creates an Issue with its relations in one transaction. Removing
+    /// blockers from a new Issue has no effect.
     ///
     /// # Errors
     /// Returns an error for an invalid Issue, relation or Store failure.
@@ -240,8 +241,7 @@ impl Store {
         actor: &str,
         title: String,
         body: String,
-        parent: Option<&str>,
-        blocked_by: &[String],
+        relations: &RelationEdit,
     ) -> Result<Issue> {
         validate_title(&title)?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
@@ -258,10 +258,7 @@ impl Store {
             body,
         }
         .record(&tx, project, actor)?;
-        if let Some(reference) = parent {
-            relations::set_parent(&tx, project, actor, id, None, Some(reference))?;
-        }
-        relations::edit_blockers(&tx, project, actor, id, blocked_by, &[])?;
+        relations.record(&tx, project, actor, id, None)?;
         let issue = IssueKey::Id(id).lookup(&tx, project)?.with_details(&tx)?;
         tx.commit()?;
         Ok(issue)

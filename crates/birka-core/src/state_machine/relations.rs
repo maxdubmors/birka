@@ -12,6 +12,14 @@ use crate::{
 
 type TestResult = Result<(), Box<dyn Error>>;
 
+fn linked(parent: Option<&str>, blocked_by: &[String]) -> RelationEdit {
+    RelationEdit {
+        parent: parent.map_or(ParentChange::Keep, |p| ParentChange::Set(p.into())),
+        add_blocked_by: blocked_by.to_vec(),
+        ..RelationEdit::default()
+    }
+}
+
 fn child_numbers(issue: &Issue) -> Vec<i64> {
     issue.children.iter().map(|c| c.issue.number).collect()
 }
@@ -109,8 +117,7 @@ fn invalid_relation_events_roll_back_rebuild() -> TestResult {
                 "actor",
                 "Child".into(),
                 String::new(),
-                Some("1"),
-                &["1".into()],
+                &linked(Some("1"), &["1".into()]),
             )?
             .id;
         let event = make_event(root, child, foreign);
@@ -150,8 +157,7 @@ fn moves_and_reparenting_preserve_sibling_order_across_replay() -> TestResult {
             "actor",
             title.into(),
             String::new(),
-            Some("1"),
-            &[],
+            &linked(Some("1"), &[]),
         )?;
     }
     let target = store.issue_target(&cwd, None, "2")?;
@@ -212,8 +218,7 @@ fn failed_relations_roll_back_content_parent_blockers_and_number_allocation() ->
         "actor",
         "Child".into(),
         String::new(),
-        Some("1"),
-        &["1".into()],
+        &linked(Some("1"), &["1".into()]),
     )?;
     let target = store.issue_target(&cwd, None, "2")?;
     let root = store.issue_target(&cwd, None, "1")?;
@@ -230,8 +235,7 @@ fn failed_relations_roll_back_content_parent_blockers_and_number_allocation() ->
             "actor",
             "Rejected".into(),
             String::new(),
-            Some("1"),
-            &[reference.into()],
+            &linked(Some("1"), &[reference.into()]),
         );
         assert_eq!(result.err().map(|e| e.code), Some(code));
     }
@@ -300,16 +304,17 @@ fn blocker_counts_follow_direct_blockers_through_close_reopen_and_removal() -> T
         "actor",
         "Gate".into(),
         String::new(),
-        None,
-        &["1".into()],
+        &linked(None, &["1".into()]),
     )?;
     let child = store.create_with_relations(
         project,
         "actor",
         "Child".into(),
         String::new(),
-        Some(&map.id.to_string()),
-        &["demo#1".into(), "2".into(), map.id.to_string()],
+        &linked(
+            Some(&map.id.to_string()),
+            &["demo#1".into(), "2".into(), map.id.to_string()],
+        ),
     )?;
     let target = store.issue_target(&cwd, None, "3")?;
     let root = store.issue_target(&cwd, None, "1")?;

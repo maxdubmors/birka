@@ -153,11 +153,7 @@ impl Event {
                 relations::apply_move(tx, project, *id, *parent, *position, at)?;
             }
             Self::BlockerAdded { id, blocker } => {
-                relations::Edge::Blocker.validate(tx, project, *id, *blocker)?;
-                tx.execute(
-                    "INSERT INTO issue_blockers (issue_id, blocker_id) VALUES (?1, ?2)",
-                    params![id, blocker],
-                )?;
+                relations::apply_blocker(tx, project, *id, *blocker)?;
                 touch_issue(tx, project, *id, at)?;
             }
             Self::BlockerRemoved { id, blocker } => {

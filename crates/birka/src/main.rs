@@ -144,13 +144,13 @@ fn execute(cli: Cli) -> Result<Response> {
             let project = store.project(cwd, project)?;
             let actor = birka_core::actor(cli.actor.as_deref())?;
             let body = body::read_new(body)?;
+            let relations = RelationEdit {
+                parent: parent.map_or(ParentChange::Keep, ParentChange::Set),
+                add_blocked_by: blocked_by,
+                ..RelationEdit::default()
+            };
             Ok(Response::Issue(Box::new(store.create_with_relations(
-                project,
-                &actor,
-                title,
-                body,
-                parent.as_deref(),
-                &blocked_by,
+                project, &actor, title, body, &relations,
             )?)))
         }
         Command::Change(command) => {

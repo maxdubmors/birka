@@ -22,33 +22,32 @@ pub struct RelationEdit {
 }
 
 impl RelationEdit {
-    pub(super) fn record(
+    /// Records the events that bring Issue `id`, now under `parent`, to this edit.
+    pub(crate) fn record(
         &self,
         tx: &Transaction<'_>,
         project: Uuid,
         actor: &str,
-        issue: &Issue,
+        id: Uuid,
+        parent: Option<Uuid>,
     ) -> Result<()> {
-        let reparent = |reference| {
-            set_parent(
-                tx,
-                project,
-                actor,
-                issue.id,
-                issue.parent.as_ref(),
-                reference,
-            )
+        let new_parent = match &self.parent {
+            ParentChange::Keep => parent,
+            ParentChange::Set(reference) => Some(related_id(tx, project, reference)?),
+            ParentChange::Clear => None,
         };
-        match &self.parent {
-            ParentChange::Set(reference) => reparent(Some(reference))?,
-            ParentChange::Clear => reparent(None)?,
-            ParentChange::Keep => (),
+        if new_parent != parent {
+            Event::ParentChanged {
+                id,
+                parent: new_parent,
+            }
+            .record(tx, project, actor)?;
         }
         edit_blockers(
             tx,
             project,
             actor,
-            issue.id,
+            id,
             &self.add_blocked_by,
             &self.remove_blocked_by,
         )
@@ -131,21 +130,6 @@ fn last_position(conn: &Connection, parent: Uuid) -> rusqlite::Result<i64> {
     )
 }
 
-pub(crate) fn set_parent(
-    tx: &Transaction<'_>,
-    project: Uuid,
-    actor: &str,
-    id: Uuid,
-    current: Option<&IssueRef>,
-    reference: Option<&str>,
-) -> Result<()> {
-    let parent = reference.map(|r| related_id(tx, project, r)).transpose()?;
-    if parent == current.map(|p| p.id) {
-        return Ok(());
-    }
-    Event::ParentChanged { id, parent }.record(tx, project, actor)
-}
-
 pub(super) fn move_child(
     tx: &Transaction<'_>,
     project: Uuid,
@@ -196,20 +180,14 @@ pub(super) fn move_child(
     Ok(())
 }
 
-pub(crate) enum Edge {
+enum Edge {
     Parent,
     Blocker,
 }
 
 impl Edge {
     /// Check persisted UUIDs on the common path for new events and Store rebuild.
-    pub(crate) fn validate(
-        &self,
-        tx: &Transaction<'_>,
-        project: Uuid,
-        id: Uuid,
-        target: Uuid,
-    ) -> Result<()> {
+    fn validate(&self, tx: &Transaction<'_>, project: Uuid, id: Uuid, target: Uuid) -> Result<()> {
         let (next, message, hint) = match self {
             Self::Parent => (
                 "SELECT i.parent_id FROM issues i JOIN reachable r ON i.id = r.id WHERE i.parent_id IS NOT NULL",
@@ -238,6 +216,20 @@ impl Edge {
         }
         Ok(())
     }
+}
+
+pub(crate) fn apply_blocker(
+    tx: &Transaction<'_>,
+    project: Uuid,
+    id: Uuid,
+    blocker: Uuid,
+) -> Result<()> {
+    Edge::Blocker.validate(tx, project, id, blocker)?;
+    tx.execute(
+        "INSERT INTO issue_blockers (issue_id, blocker_id) VALUES (?1, ?2)",
+        params![id, blocker],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn apply_parent(
@@ -339,7 +331,7 @@ pub(super) fn blockers(conn: &Connection, issue: Uuid) -> rusqlite::Result<(Vec<
     Ok((blockers, open))
 }
 
-pub(crate) fn edit_blockers(
+fn edit_blockers(
     tx: &Transaction<'_>,
     project: Uuid,
     actor: &str,

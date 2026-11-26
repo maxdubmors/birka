@@ -320,7 +320,8 @@ impl IssueChange {
                 if title.is_some() || body.is_some() {
                     Event::IssueEdited { id, title, body }.record(tx, project, actor)?;
                 }
-                relations.record(tx, project, actor, issue)?;
+                let parent = issue.parent.as_ref().map(|p| p.id);
+                relations.record(tx, project, actor, id, parent)?;
                 None
             }
             Self::Move(to) => return relations::move_child(tx, project, actor, issue, &to),
