@@ -23,6 +23,6 @@ Issue not found.
 
 $ birka create --title ''
 ? 7
-An Issue title must be a nonempty, single line.
+An Issue title must be a nonempty, single line without control characters.
 
 ```

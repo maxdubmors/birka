@@ -22,7 +22,12 @@ fn failure(output: &Output, status: i32, code: &str) -> Result<Value, Box<dyn Er
     let envelope: Value = serde_json::from_slice(&output.stderr)?;
     let error = envelope.get("error").ok_or("missing error")?;
     assert_eq!(text(error, "code")?, code);
-    assert_ne!(text(error, "message")?, "");
+    // The message is one sentence for the caller. Usage text belongs in the hint.
+    let message = text(error, "message")?;
+    assert!(
+        !message.is_empty() && !message.contains('\n') && !message.starts_with("error:"),
+        "message must be a single line without a prefix: {message:?}"
+    );
     assert!(error.get("hint").is_some());
     assert!(error.get("data").is_some_and(Value::is_object));
     Ok(error.clone())
@@ -182,13 +187,59 @@ fn missing_project_and_parse_errors_use_stderr_and_the_documented_status() -> Te
     ] {
         failure(&run(&args)?, 2, "usage")?;
     }
+    let parse = failure(&run(&["unknown", "--json"])?, 2, "usage")?;
+    assert_eq!(
+        text(&parse, "message")?,
+        "unrecognized subcommand 'unknown'"
+    );
+    assert!(text(&parse, "hint")?.contains("--help"));
     success(&run(&["--json", "init", "demo"])?)?;
     failure(&run(&["--json", "view", "1"])?, 4, "not_found")?;
-    failure(
-        &run(&["create", "--json", "--title", "two\nlines"])?,
-        7,
-        "invalid",
+    for title in ["two\nlines", "\u{1b}[2Jcleared", "tab\tseparated"] {
+        failure(&run(&["create", "--json", "--title", title])?, 7, "invalid")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn init_without_a_usable_directory_name_asks_for_one() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let unnamed = sandbox.root().join("project/a+b");
+    fs::create_dir(&unnamed)?;
+    let output = sandbox.run(
+        sandbox
+            .command(BIRKA)
+            .current_dir(&unnamed)
+            .args(["init", "--json"]),
     )?;
+    let error = failure(&output, 7, "invalid")?;
+    assert!(text(&error, "hint")?.contains("birka init <name>"));
+    Ok(())
+}
+
+#[test]
+fn a_reader_that_closes_early_is_not_an_error() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    success(&sandbox.run(sandbox.command(BIRKA).args(["init", "--json"]))?)?;
+    let body = "line\n".repeat(100_000);
+    let file = sandbox.root().join("body.md");
+    fs::write(&file, &body)?;
+    let mut create = sandbox.command(BIRKA);
+    create.args(["--json", "create", "--title", "Long", "--body-file"]);
+    success(&sandbox.run(create.arg(&file))?)?;
+    // The shell closes the pipe after one byte while birka is still writing.
+    let output = sandbox.run(
+        sandbox
+            .command("/bin/sh")
+            .arg("-c")
+            .arg(concat!(
+                "status=$({ { \"$0\" view 1; echo $? >&3; } | head -c 1 >/dev/null; } 3>&1);",
+                "exit \"$status\"",
+            ))
+            .arg(BIRKA),
+    )?;
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert!(output.status.success());
     Ok(())
 }
 

@@ -53,7 +53,7 @@ impl Store {
         let cwd = cwd.canonicalize()?;
         let name = name
             .or_else(|| cwd.file_name()?.to_str())
-            .ok_or_else(|| Error::new(ErrorCode::Invalid, "Pass a name for this Project."))?
+            .unwrap_or_default()
             .replace(' ', "-");
         if !(1..=64).contains(&name.len())
             || !name
@@ -63,7 +63,8 @@ impl Store {
             return Err(Error::new(
                 ErrorCode::Invalid,
                 "Project names must be 1–64 characters from A–Z, a–z, 0–9, dot, underscore or hyphen.",
-            ));
+            )
+            .with_hint("Pass a valid name: birka init <name>."));
         }
         let tx = self
             .conn
@@ -144,7 +145,7 @@ impl Store {
     /// Allocates the next number in this Project and records the Issue.
     ///
     /// # Errors
-    /// Returns an error for an empty or multiline title or if the Store cannot commit.
+    /// Returns an error for an empty title, a title with control characters or if the Store cannot commit.
     pub fn create(
         &mut self,
         project: Uuid,
@@ -152,10 +153,11 @@ impl Store {
         title: String,
         body: String,
     ) -> Result<Issue> {
-        if title.trim().is_empty() || title.contains(['\r', '\n']) {
+        // Control characters would also let a title rewrite the reader's terminal.
+        if title.trim().is_empty() || title.contains(char::is_control) {
             return Err(Error::new(
                 ErrorCode::Invalid,
-                "An Issue title must be a nonempty, single line.",
+                "An Issue title must be a nonempty, single line without control characters.",
             ));
         }
         let tx = self

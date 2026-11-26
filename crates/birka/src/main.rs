@@ -1,5 +1,3 @@
-#![allow(clippy::print_stdout, reason = "This binary owns the CLI output.")]
-
 use std::{
     env, fs,
     io::{self, IsTerminal, Write},
@@ -107,7 +105,7 @@ fn execute(cli: Cli) -> Result<Response> {
     }
 }
 
-fn write_response(response: &Response, json: bool) -> Result<()> {
+fn write_response(response: &Response, json: bool) -> io::Result<()> {
     let mut out = io::stdout().lock();
     if json {
         serde_json::to_writer(&mut out, response)?;
@@ -146,6 +144,23 @@ fn report(error: &Error, json: bool) -> ExitCode {
     ExitCode::from(error.code as u8)
 }
 
+/// Splits clap's rendering into the contract's message and hint: clap writes
+/// `error: <message>` first and usage and help pointers in later paragraphs.
+fn usage_error(error: &clap::Error) -> Error {
+    let rendered = error.to_string();
+    let (message, hint) = rendered
+        .split_once("\n\n")
+        .unwrap_or((rendered.as_str(), ""));
+    // Some messages list arguments on indented lines; the contract keeps one line.
+    let message = message.strip_prefix("error: ").unwrap_or(message);
+    let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    let error = Error::new(ErrorCode::Usage, message);
+    match hint.trim() {
+        "" => error,
+        hint => error.with_hint(hint),
+    }
+}
+
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -159,14 +174,18 @@ fn main() -> ExitCode {
                 .skip(1)
                 .take_while(|arg| arg != "--")
                 .any(|arg| arg == "--json");
-            return report(
-                &Error::new(ErrorCode::Usage, error.to_string().trim_end()),
-                json,
-            );
+            return report(&usage_error(&error), json);
         }
     };
     let json = cli.json;
-    match execute(cli).and_then(|response| write_response(&response, json)) {
+    let result = execute(cli).and_then(|response| {
+        match write_response(&response, json) {
+            // A reader that stops early, as in `birka view 1 | head -1`, is not a failure.
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            written => Ok(written?),
+        }
+    });
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => report(&error, json),
     }
