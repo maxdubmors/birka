@@ -53,6 +53,12 @@ pub enum Command {
         title: String,
         #[command(flatten)]
         body: BodyArgs,
+        /// Append the new Issue to this parent's children.
+        #[arg(long)]
+        parent: Option<String>,
+        /// An Issue that blocks the new Issue (repeat for multiple blockers).
+        #[arg(long)]
+        blocked_by: Vec<String>,
     },
     #[command(flatten)]
     Change(ChangeCommand),
@@ -103,16 +109,34 @@ impl HistoryArgs {
 
 #[derive(Subcommand)]
 pub enum ChangeCommand {
-    /// Change an Issue's title or body.
+    /// Change an Issue's content or relations.
     Edit {
         reference: String,
-        #[arg(long, required_unless_present = "BodyArgs")]
+        #[arg(long, required_unless_present_any = ["BodyArgs", "parent", "no_parent", "add_blocked_by", "remove_blocked_by"])]
         title: Option<String>,
         #[command(flatten)]
         body: BodyArgs,
         /// Apply the edit only at this content revision.
         #[arg(long)]
         if_revision: Option<u64>,
+        /// Append this Issue to another parent's children.
+        #[arg(long, conflicts_with = "no_parent")]
+        parent: Option<String>,
+        /// Detach this Issue from its parent.
+        #[arg(long)]
+        no_parent: bool,
+        /// Add a blocker (repeat for multiple blockers).
+        #[arg(long)]
+        add_blocked_by: Vec<String>,
+        /// Remove a blocker (repeat for multiple blockers).
+        #[arg(long)]
+        remove_blocked_by: Vec<String>,
+    },
+    /// Reorder a child among its siblings.
+    Move {
+        reference: String,
+        #[command(flatten)]
+        to: MoveArgs,
     },
     /// Close an Issue, optionally recording an explanation.
     Close {
@@ -139,6 +163,33 @@ pub enum ChangeCommand {
         #[command(flatten)]
         body: BodyArgs,
     },
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+pub struct MoveArgs {
+    #[arg(long, value_name = "SIBLING")]
+    before: Option<String>,
+    #[arg(long, value_name = "SIBLING")]
+    after: Option<String>,
+    #[arg(long)]
+    first: bool,
+    #[arg(long)]
+    last: bool,
+}
+
+impl From<MoveArgs> for birka_core::MoveTo {
+    fn from(args: MoveArgs) -> Self {
+        if let Some(reference) = args.before {
+            Self::Before(reference)
+        } else if let Some(reference) = args.after {
+            Self::After(reference)
+        } else if args.first {
+            Self::First
+        } else {
+            Self::Last
+        }
+    }
 }
 
 #[derive(Args)]

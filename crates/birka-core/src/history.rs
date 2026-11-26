@@ -56,6 +56,23 @@ pub enum HistoryKind {
         title: Option<String>,
         body: Option<String>,
     },
+    ParentChanged {
+        issue: IssueRef,
+        parent: Option<IssueRef>,
+    },
+    IssueMoved {
+        issue: IssueRef,
+        parent: IssueRef,
+        position: i64,
+    },
+    BlockerAdded {
+        issue: IssueRef,
+        blocker: IssueRef,
+    },
+    BlockerRemoved {
+        issue: IssueRef,
+        blocker: IssueRef,
+    },
     IssueClosed {
         issue: IssueRef,
         reason: CloseReason,
@@ -73,8 +90,8 @@ pub enum HistoryKind {
 impl HistoryKind {
     /// Translates the stored payload into its public form. Retry metadata
     /// stays internal, and each Issue id gains its display number.
-    fn new(event: Event, number: impl FnOnce(Uuid) -> Result<i64>) -> Result<Self> {
-        let issue = |id| -> Result<IssueRef> {
+    fn new(event: Event, mut number: impl FnMut(Uuid) -> Result<i64>) -> Result<Self> {
+        let mut issue = |id| -> Result<IssueRef> {
             Ok(IssueRef {
                 id,
                 number: number(id)?,
@@ -98,6 +115,27 @@ impl HistoryKind {
                 issue: issue(id)?,
                 title,
                 body,
+            },
+            Event::ParentChanged { id, parent } => Self::ParentChanged {
+                issue: issue(id)?,
+                parent: parent.map(issue).transpose()?,
+            },
+            Event::IssueMoved {
+                id,
+                parent,
+                position,
+            } => Self::IssueMoved {
+                issue: issue(id)?,
+                parent: issue(parent)?,
+                position,
+            },
+            Event::BlockerAdded { id, blocker } => Self::BlockerAdded {
+                issue: issue(id)?,
+                blocker: issue(blocker)?,
+            },
+            Event::BlockerRemoved { id, blocker } => Self::BlockerRemoved {
+                issue: issue(id)?,
+                blocker: issue(blocker)?,
             },
             Event::IssueClosed { id, reason } => Self::IssueClosed {
                 issue: issue(id)?,

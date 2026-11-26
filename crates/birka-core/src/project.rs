@@ -106,6 +106,10 @@ fn unknown_project(name: &str) -> Error {
     .with_hint("Check the name with birka project list or run birka init.")
 }
 
+pub(crate) fn project_by_name(conn: &Connection, name: &str) -> Result<Project> {
+    named_project(conn, name)?.ok_or_else(|| unknown_project(name))
+}
+
 fn bind_to(tx: &Transaction<'_>, binding: &Binding, project: Uuid) -> Result<()> {
     let [repo, path] = binding.key();
     let owner: Option<Uuid> = tx
@@ -197,7 +201,7 @@ impl Store {
     pub fn bind(&mut self, name: &str, path: &Path) -> Result<Project> {
         let binding = Binding::from_directory(&canonical_directory(path)?, &self.root_rules)?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
-        let project = named_project(&tx, name)?.ok_or_else(|| unknown_project(name))?;
+        let project = project_by_name(&tx, name)?;
         bind_to(&tx, &binding, project.id)?;
         tx.commit()?;
         Ok(project)
@@ -318,7 +322,7 @@ pub(crate) fn resolve_project(
     rules: &[RootRule],
 ) -> Result<CurrentProject> {
     if let Some(ProjectOverride { name, source }) = explicit {
-        let project = named_project(conn, name)?.ok_or_else(|| unknown_project(name))?;
+        let project = project_by_name(conn, name)?;
         return Ok(CurrentProject {
             project,
             source,

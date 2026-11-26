@@ -14,7 +14,7 @@ use crate::{
     config::RootRule,
     event::Event,
     filesystem::Filesystem,
-    issue::{IssueKey, IssueTarget, PROJECT_ISSUES, validate_title},
+    issue::{IssueKey, IssueTarget, PROJECT_ISSUES, RelationEdit, validate_title},
 };
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
@@ -173,6 +173,7 @@ impl Store {
         tx.execute_batch(
             "PRAGMA defer_foreign_keys = ON;
              DELETE FROM comments;
+             DELETE FROM issue_blockers;
              DELETE FROM issues;
              DELETE FROM projects;",
         )?;
@@ -207,10 +208,10 @@ impl Store {
     pub fn issues(&self, project: Uuid) -> Result<Vec<Issue>> {
         let mut select = self
             .conn
-            .prepare(&format!("{PROJECT_ISSUES} ORDER BY number"))?;
+            .prepare(&format!("{PROJECT_ISSUES} ORDER BY i.number"))?;
         Ok(select
             .query_map([project], |row| {
-                Issue::from_row(row)?.with_comments(&self.conn)
+                Issue::from_row(row)?.with_details(&self.conn)
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
@@ -225,6 +226,22 @@ impl Store {
         actor: &str,
         title: String,
         body: String,
+    ) -> Result<Issue> {
+        self.create_with_relations(project, actor, title, body, &RelationEdit::default())
+    }
+
+    /// Creates an Issue with its relations in one transaction. Removing
+    /// blockers from a new Issue has no effect.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid Issue, relation or Store failure.
+    pub fn create_with_relations(
+        &mut self,
+        project: Uuid,
+        actor: &str,
+        title: String,
+        body: String,
+        relations: &RelationEdit,
     ) -> Result<Issue> {
         validate_title(&title)?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
@@ -241,7 +258,8 @@ impl Store {
             body,
         }
         .record(&tx, project, actor)?;
-        let issue = IssueKey::Id(id).lookup(&tx, project)?;
+        relations.record(&tx, project, actor, id, None)?;
+        let issue = IssueKey::Id(id).lookup(&tx, project)?.with_details(&tx)?;
         tx.commit()?;
         Ok(issue)
     }

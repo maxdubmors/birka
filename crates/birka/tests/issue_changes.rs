@@ -41,6 +41,127 @@ fn check_integrity(sandbox: &Sandbox) -> TestResult {
 }
 
 #[test]
+fn concurrent_children_keep_their_positions_and_live_blocker_summaries() -> TestResult {
+    let sandbox = setup()?;
+    let call = |args: &[&str]| success(&run(&sandbox, args)?);
+    let parent = call(&["view", "1"])?;
+    let blocker = call(&["create", "--title", "Review"])?;
+    let commands = ["A", "B", "C"].map(|title| {
+        [
+            "create",
+            "--title",
+            title,
+            "--parent",
+            "1",
+            "--blocked-by",
+            "2",
+        ]
+    });
+    let mut expected = std::collections::BTreeMap::new();
+    for (command, output) in commands
+        .iter()
+        .zip(race(&sandbox, &commands.each_ref().map(AsRef::as_ref))?)
+    {
+        let child = success(&output)?;
+        let number = child
+            .get("number")
+            .and_then(Value::as_i64)
+            .ok_or("missing child number")?;
+        assert_eq!(
+            child.get("parent"),
+            Some(&json!({"id": text(&parent,"id")?, "number": 1}))
+        );
+        assert_eq!(child.get("position"), Some(&json!(number - 2)));
+        assert_eq!(
+            child.get("blocked_by"),
+            Some(&json!([{"id": text(&blocker,"id")?, "number": 2, "state": "open"}]))
+        );
+        assert_eq!(child.get("open_blockers"), Some(&json!(1)));
+        expected.insert(
+            number,
+            json!({"id": text(&child,"id")?, "number": number,
+            "title": command.get(2), "state": "open", "assignee": null, "open_blockers": 1}),
+        );
+    }
+    assert!(expected.keys().copied().eq(3..=5));
+    let summaries: Vec<_> = expected.values().collect();
+    assert_eq!(
+        call(&["view", "1"])?.get("children"),
+        Some(&json!(summaries))
+    );
+
+    for output in race(
+        &sandbox,
+        &[
+            &["move", "5", "--first"],
+            &["edit", "4", "--parent", "2", "--remove-blocked-by", "2"],
+        ],
+    )? {
+        success(&output)?;
+    }
+    let map = call(&["view", "1"])?;
+    assert_eq!(
+        map.get("children"),
+        Some(&json!([expected.get(&5), expected.get(&3)]))
+    );
+    let reparented = call(&["view", "4"])?;
+    assert_eq!(reparented.get("position"), Some(&json!(1)));
+    assert_eq!(reparented.get("open_blockers"), Some(&json!(0)));
+    assert_eq!(reparented.get("revision"), Some(&json!(1)));
+    assert_eq!(
+        call(&["view", "2"])?.pointer("/children/0/open_blockers"),
+        Some(&json!(0))
+    );
+    call(&["store", "rebuild"])?;
+    assert_eq!(call(&["view", "1"])?, map);
+    assert_eq!(call(&["view", "4"])?, reparented);
+    check_integrity(&sandbox)
+}
+
+#[test]
+fn opposite_edges_cannot_both_be_confirmed() -> TestResult {
+    for flag in ["--parent", "--add-blocked-by"] {
+        let sandbox = setup()?;
+        success(&run(&sandbox, &["create", "--title", "Second"])?)?;
+        let commands = [
+            ["edit", "1", "--title", "First won", flag, "2"],
+            ["edit", "2", "--title", "Second won", flag, "1"],
+        ];
+        let outputs = race(&sandbox, &commands.each_ref().map(AsRef::as_ref))?;
+        assert_eq!(outputs.iter().filter(|o| o.status.success()).count(), 1);
+        for (output, (n, original, submitted, other)) in outputs.iter().zip([
+            ("1", "Original", "First won", 2),
+            ("2", "Second", "Second won", 1),
+        ]) {
+            let issue = success(&run(&sandbox, &["view", n])?)?;
+            if output.status.success() {
+                assert_eq!(success(output)?, issue);
+                assert_eq!(text(&issue, "title")?, submitted);
+                assert_eq!(issue.get("revision"), Some(&json!(2)));
+                if flag == "--parent" {
+                    assert_eq!(issue.pointer("/parent/number"), Some(&json!(other)));
+                } else {
+                    assert_eq!(issue.pointer("/blocked_by/0/number"), Some(&json!(other)));
+                    assert_eq!(issue.get("open_blockers"), Some(&json!(1)));
+                }
+            } else {
+                failure(output, 7, "invalid")?;
+                assert_eq!(text(&issue, "title")?, original);
+                assert_eq!(issue.get("revision"), Some(&json!(1)));
+                assert_eq!(issue.get("parent"), Some(&Value::Null));
+                assert_eq!(issue.get("blocked_by"), Some(&json!([])));
+            }
+        }
+        assert_eq!(
+            success(&run(&sandbox, &["store", "rebuild"])?)?,
+            json!({"events_replayed": 5})
+        );
+        check_integrity(&sandbox)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn only_the_confirmed_cas_writer_changes_the_title_and_body() -> TestResult {
     let sandbox = setup()?;
     let candidates = ["one", "two", "three", "four"];

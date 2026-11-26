@@ -23,6 +23,39 @@ pub(super) fn write_issue_history(out: &mut impl Write, events: &[HistoryEvent])
                     writeln!(out, "Body: {}", terminal_text(body.as_bytes(), true))?;
                 }
             }
+            HistoryKind::ParentChanged { issue, parent } => match parent {
+                Some(parent) => writeln!(
+                    out,
+                    "{header}#{} moved under #{}",
+                    issue.number, parent.number
+                )?,
+                None => writeln!(out, "{header}#{} detached from its parent", issue.number)?,
+            },
+            HistoryKind::IssueMoved {
+                issue,
+                parent,
+                position,
+            } => {
+                writeln!(
+                    out,
+                    "{header}#{} moved to position {position} under #{}",
+                    issue.number, parent.number
+                )?;
+            }
+            HistoryKind::BlockerAdded { issue, blocker } => {
+                writeln!(
+                    out,
+                    "{header}#{} blocked by #{}",
+                    issue.number, blocker.number
+                )?;
+            }
+            HistoryKind::BlockerRemoved { issue, blocker } => {
+                writeln!(
+                    out,
+                    "{header}#{} no longer blocked by #{}",
+                    issue.number, blocker.number
+                )?;
+            }
             HistoryKind::IssueClosed { issue, reason } => {
                 writeln!(
                     out,

@@ -11,8 +11,19 @@ use crate::{
     project::resolve_project,
 };
 
-pub(crate) const PROJECT_ISSUES: &str = "SELECT id, number, title, body, author, created_at,
-    updated_at, revision, close_reason, closed_at, assignee, claimed_at FROM issues WHERE project_id = ?1";
+pub(crate) mod relations;
+pub use relations::{MoveTo, ParentChange, RelationEdit};
+
+pub(crate) const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number FROM issues i
+    LEFT JOIN issues p ON p.id = i.parent_id WHERE i.project_id = ?1";
+
+fn issue_state(open: bool) -> &'static str {
+    if open { "open" } else { "closed" }
+}
+
+fn not_found() -> Error {
+    Error::new(ErrorCode::NotFound, "Issue not found.")
+}
 
 pub(crate) fn validate_title(title: &str) -> Result<()> {
     if title.trim().is_empty() || title.contains(char::is_control) {
@@ -89,7 +100,9 @@ pub struct Issue {
 }
 
 impl Issue {
-    pub(crate) fn with_comments(mut self, conn: &Connection) -> rusqlite::Result<Self> {
+    pub(crate) fn with_details(mut self, conn: &Connection) -> rusqlite::Result<Self> {
+        self.children = relations::children(conn, self.id)?;
+        (self.blocked_by, self.open_blockers) = relations::blockers(conn, self.id)?;
         let mut select = conn.prepare_cached(
             "SELECT id, author, at, body FROM comments WHERE issue_id = ?1 ORDER BY position",
         )?;
@@ -108,6 +121,13 @@ impl Issue {
 
     pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         let close_reason: Option<String> = row.get("close_reason")?;
+        let parent = match row.get("parent_id")? {
+            Some(id) => Some(IssueRef {
+                id,
+                number: row.get("parent_number")?,
+            }),
+            None => None,
+        };
         Ok(Self {
             id: row.get("id")?,
             number: row.get("number")?,
@@ -116,19 +136,15 @@ impl Issue {
             author: row.get("author")?,
             updated_at: row.get("updated_at")?,
             created_at: row.get("created_at")?,
-            state: if close_reason.is_some() {
-                "closed"
-            } else {
-                "open"
-            },
+            state: issue_state(close_reason.is_none()),
             revision: row.get("revision")?,
             close_reason,
             closed_at: row.get("closed_at")?,
             assignee: row.get("assignee")?,
             claimed_at: row.get("claimed_at")?,
             labels: vec![],
-            parent: None,
-            position: None,
+            parent,
+            position: row.get("position")?,
             blocked_by: vec![],
             open_blockers: 0,
             external_refs: vec![],
@@ -166,7 +182,7 @@ impl IssueTarget {
     }
 
     pub(crate) fn lookup(&self, conn: &Connection) -> Result<Issue> {
-        Ok(self.key.lookup(conn, self.project)?.with_comments(conn)?)
+        Ok(self.key.lookup(conn, self.project)?.with_details(conn)?)
     }
 
     pub(crate) fn id(&self, conn: &Connection) -> Result<Uuid> {
@@ -212,10 +228,10 @@ impl IssueKey {
             Self::Id(id) => ("id", id),
             Self::Number(number) => ("number", number),
         };
-        let sql = format!("{PROJECT_ISSUES} AND {column} = ?2");
+        let sql = format!("{PROJECT_ISSUES} AND i.{column} = ?2");
         conn.query_row(&sql, params![project, value], Issue::from_row)
             .optional()?
-            .ok_or_else(|| Error::new(ErrorCode::NotFound, "Issue not found."))
+            .ok_or_else(not_found)
     }
 }
 
@@ -250,7 +266,9 @@ pub enum IssueChange {
         title: Option<String>,
         body: Option<String>,
         if_revision: Option<u64>,
+        relations: RelationEdit,
     },
+    Move(MoveTo),
     Close {
         reason: CloseReason,
         comment: Option<String>,
@@ -288,6 +306,7 @@ impl IssueChange {
                 title,
                 body,
                 if_revision,
+                relations,
             } => {
                 if if_revision.is_some_and(|expected| expected != issue.revision) {
                     let mut error = Error::new(
@@ -308,8 +327,11 @@ impl IssueChange {
                 if title.is_some() || body.is_some() {
                     Event::IssueEdited { id, title, body }.record(tx, project, actor)?;
                 }
+                let parent = issue.parent.as_ref().map(|p| p.id);
+                relations.record(tx, project, actor, id, parent)?;
                 None
             }
+            Self::Move(to) => return relations::move_child(tx, project, actor, issue, &to),
             Self::Close { reason, comment } => {
                 if issue.close_reason.is_some() {
                     return Ok(());

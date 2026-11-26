@@ -804,6 +804,206 @@
               },
               "kind": {
                 "type": "string",
+                "const": "parent_changed"
+              },
+              "parent": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "parent"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "issue_moved"
+              },
+              "parent": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "position": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "parent",
+              "position"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "blocker": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "blocker_added"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "blocker"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "blocker": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "blocker_removed"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "blocker"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
                 "const": "issue_closed"
               },
               "reason": {
