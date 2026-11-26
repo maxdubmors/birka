@@ -88,11 +88,15 @@ version = "0.0.1"
 dependencies = [
  "birka-testkit",
  "chrono",
+ "libc",
+ "linux-raw-sys",
  "proptest",
  "proptest-state-machine",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
  "uuid",
 ]
 

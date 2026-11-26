@@ -137,7 +137,8 @@ impl Store {
     /// # Errors
     /// Returns an error if the Store cannot be read.
     pub fn projects_with_bindings(&self) -> Result<Vec<ProjectWithBindings>> {
-        let mut stmt = self.conn.prepare(
+        let tx = self.transaction(TransactionBehavior::Deferred)?;
+        let mut stmt = tx.prepare(
             "SELECT p.id, p.name, b.repo, b.path FROM projects p
              LEFT JOIN bindings b ON b.project_id = p.id
              ORDER BY p.name, b.repo, b.path",
@@ -173,9 +174,7 @@ impl Store {
                 .unwrap_or_default(),
             "Pass a valid name: birka init <name>.",
         )?;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.transaction(TransactionBehavior::Immediate)?;
         if named_project(&tx, &name)?.is_some() {
             return Err(Error::new(
                 ErrorCode::Invalid,
@@ -196,9 +195,7 @@ impl Store {
     /// Returns an error for an unknown Project, inaccessible path or occupied binding.
     pub fn bind(&mut self, name: &str, path: &Path) -> Result<Project> {
         let binding = Binding::from_directory(&canonical_directory(path)?)?;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.transaction(TransactionBehavior::Immediate)?;
         let project = named_project(&tx, name)?.ok_or_else(|| unknown_project(name))?;
         bind_to(&tx, &binding, project.id)?;
         tx.commit()?;
@@ -212,9 +209,7 @@ impl Store {
     pub fn unbind(&mut self, path: &Path) -> Result<Binding> {
         let (directory, missing) = unbind_directory(path)?;
         let mut binding = Binding::from_directory(&directory)?;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.transaction(TransactionBehavior::Immediate)?;
         if missing {
             let mut stmt = tx.prepare("SELECT repo, path FROM bindings")?;
             let stored = stmt.query_map([], |row| Binding::from_row(row, 0))?;
@@ -253,9 +248,7 @@ impl Store {
             new,
             "Pass a valid new name to birka project rename <old> <new>.",
         )?;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.transaction(TransactionBehavior::Immediate)?;
         let Some(project) = named_project(&tx, old)? else {
             // A retry after a committed rename must not accidentally succeed for
             // an unrelated Project which happens to have the requested new name.
@@ -303,40 +296,8 @@ impl Store {
         cwd: &Path,
         explicit: Option<ProjectOverride<'_>>,
     ) -> Result<CurrentProject> {
-        if let Some(ProjectOverride { name, source }) = explicit {
-            let project = named_project(&self.conn, name)?.ok_or_else(|| unknown_project(name))?;
-            return Ok(CurrentProject {
-                project,
-                source,
-                binding: None,
-            });
-        }
-        let mut binding = Binding::from_directory(&canonical_directory(cwd)?)?;
-        let tx = self.conn.unchecked_transaction()?;
-        let mut lookup = tx.prepare(
-            "SELECT p.id, p.name FROM bindings b JOIN projects p ON p.id = b.project_id
-             WHERE b.repo = ?1 AND b.path = ?2",
-        )?;
-        loop {
-            if let Some(project) = lookup
-                .query_row(binding.key(), Project::from_row)
-                .optional()?
-            {
-                return Ok(CurrentProject {
-                    project,
-                    source: ProjectSource::Binding,
-                    binding: Some(binding),
-                });
-            }
-            if !binding.path.pop() {
-                break;
-            }
-        }
-        Err(Error::new(
-            ErrorCode::ProjectNotFound,
-            "No Project is bound to this directory.",
-        )
-        .with_hint("Run birka init or select a Project with --project."))
+        let tx = self.transaction(TransactionBehavior::Deferred)?;
+        resolve_project(&tx, cwd, explicit)
     }
 
     /// Resolves the Project for an Issue operation.
@@ -349,4 +310,46 @@ impl Store {
             .project
             .id)
     }
+}
+
+/// Selects the Project inside the caller's transaction, so that the lookup sees
+/// the same snapshot and schema check as the operation.
+pub(crate) fn resolve_project(
+    conn: &Connection,
+    cwd: &Path,
+    explicit: Option<ProjectOverride<'_>>,
+) -> Result<CurrentProject> {
+    if let Some(ProjectOverride { name, source }) = explicit {
+        let project = named_project(conn, name)?.ok_or_else(|| unknown_project(name))?;
+        return Ok(CurrentProject {
+            project,
+            source,
+            binding: None,
+        });
+    }
+    let mut binding = Binding::from_directory(&canonical_directory(cwd)?)?;
+    let mut lookup = conn.prepare(
+        "SELECT p.id, p.name FROM bindings b JOIN projects p ON p.id = b.project_id
+         WHERE b.repo = ?1 AND b.path = ?2",
+    )?;
+    loop {
+        if let Some(project) = lookup
+            .query_row(binding.key(), Project::from_row)
+            .optional()?
+        {
+            return Ok(CurrentProject {
+                project,
+                source: ProjectSource::Binding,
+                binding: Some(binding),
+            });
+        }
+        if !binding.path.pop() {
+            break;
+        }
+    }
+    Err(Error::new(
+        ErrorCode::ProjectNotFound,
+        "No Project is bound to this directory.",
+    )
+    .with_hint("Run birka init or select a Project with --project."))
 }

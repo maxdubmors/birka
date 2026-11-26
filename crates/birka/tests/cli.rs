@@ -59,6 +59,83 @@ fn data_directory_uses_the_override_then_xdg_then_home() -> TestResult {
 }
 
 #[test]
+fn an_unusable_store_path_explains_how_to_select_a_directory() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let file = sandbox.root().join("file");
+    fs::write(&file, [])?;
+    let output = sandbox.run(
+        sandbox
+            .command(BIRKA)
+            .env("BIRKA_DATA_DIR", file)
+            .args(["init", "--json"]),
+    )?;
+    let error = failure(&output, 1, "internal")?;
+    assert!(text(&error, "hint")?.contains("BIRKA_DATA_DIR"));
+    assert_eq!(
+        text(&error, "message")?,
+        "Cannot access the Store filesystem."
+    );
+    Ok(())
+}
+
+#[test]
+fn version_reports_the_loaded_sqlite_even_without_a_usable_store() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let output = sandbox.run(
+        sandbox
+            .command(BIRKA)
+            .env("BIRKA_DATA_DIR", "relative")
+            .args(["version", "--json"]),
+    )?;
+    let version = success(&output)?;
+    assert_eq!(text(&version, "birka_version")?, env!("CARGO_PKG_VERSION"));
+    assert_eq!(text(&version, "sqlite_version")?, rusqlite::version());
+    assert!(text(&version, "update_hint")?.contains("brew upgrade birka"));
+    Ok(())
+}
+
+#[test]
+fn store_commands_enforce_the_packaged_sqlite_version() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let output = sandbox.run(sandbox.command(BIRKA).args(["init", "--json"]))?;
+    // Also run this contract against packager builds linked to a system SQLite.
+    if rusqlite::version_number() < 3_051_003 {
+        let error = failure(&output, 11, "sqlite_unsupported")?;
+        assert!(text(&error, "hint")?.contains("birka version"));
+        assert_eq!(sandbox.root().join("data").read_dir()?.count(), 0);
+    } else {
+        success(&output)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_newer_store_schema_is_refused_without_changing_the_database() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    success(&sandbox.run(sandbox.command(BIRKA).args(["init", "--json"]))?)?;
+    let path = sandbox.root().join("data/birka.db");
+    for mode in ["delete", "wal"] {
+        let future = rusqlite::Connection::open(&path)?;
+        future.pragma_update(None, "journal_mode", mode)?;
+        future.pragma_update(None, "user_version", 3)?;
+        drop(future);
+        let original = fs::read(&path)?;
+
+        let output = sandbox.run(
+            sandbox
+                .command(BIRKA)
+                .args(["create", "--title", "Too new", "--json"]),
+        )?;
+        let error = failure(&output, 7, "invalid")?;
+        assert!(text(&error, "message")?.contains("schema version 3"));
+        assert!(text(&error, "hint")?.contains("birka version"));
+        assert!(fs::read(&path)? == original, "the database changed");
+        assert_eq!(sandbox.root().join("data").read_dir()?.count(), 1, "{mode}");
+    }
+    Ok(())
+}
+
+#[test]
 fn simultaneous_commands_can_open_a_new_store() -> TestResult {
     let sandbox = Sandbox::new()?;
     std::thread::scope(|scope| {

@@ -26,3 +26,13 @@ $ birka create --title ''
 An Issue title must be a nonempty, single line without control characters.
 
 ```
+
+## Checking the installed versions
+
+```console
+$ birka version
+birka [..]
+SQLite [..]
+Update through the original installation channel. Run brew upgrade birka or cargo binstall birka, update the AUR package, or rerun the installer.
+
+```

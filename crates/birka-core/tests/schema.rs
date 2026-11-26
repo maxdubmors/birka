@@ -1,4 +1,4 @@
-//! Ratchet for ADR 0002: every schema change bumps `user_version`, ships a
+//! Ratchet for ADR 0002: every schema change bumps `SCHEMA_VERSION`, ships a
 //! migration and freezes the new schema as `fixtures/schema_v<N>.sql`.
 
 use std::{error::Error, fs, path::Path};
@@ -52,21 +52,21 @@ fn objects(db: &Path) -> Result<Vec<String>, Box<dyn Error>> {
 #[test]
 fn the_current_schema_is_frozen_under_its_own_version() -> Result<(), Box<dyn Error>> {
     let fixtures = fixtures()?;
-    for (version, sql) in &fixtures {
-        let conn = Connection::open_in_memory()?;
-        conn.execute_batch(sql)?;
-        let declared: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        assert_eq!(
-            declared, *version,
-            "schema_v{version}.sql declares {declared}"
-        );
-    }
     let (latest, sql) = fixtures.last().ok_or("no schema fixtures")?;
     assert_eq!(
         sql.as_str(),
         include_str!("../src/schema.sql"),
-        "src/schema.sql differs from schema_v{latest}.sql: bump user_version, \
+        "src/schema.sql differs from schema_v{latest}.sql: bump SCHEMA_VERSION, \
          add a migration and freeze the new schema as a fixture (ADR 0002)"
+    );
+    let sandbox = Sandbox::new()?;
+    let fresh = sandbox.root().join("fresh");
+    Store::open(&fresh)?;
+    let conn = Connection::open(fresh.join("birka.db"))?;
+    let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    assert_eq!(
+        version, *latest,
+        "SCHEMA_VERSION differs from the latest fixture"
     );
     Ok(())
 }
@@ -82,7 +82,10 @@ fn every_previous_schema_migrates_to_the_current_one() -> Result<(), Box<dyn Err
     for (version, sql) in previous {
         let dir = sandbox.root().join(format!("v{version}"));
         fs::create_dir(&dir)?;
-        Connection::open(dir.join("birka.db"))?.execute_batch(sql)?;
+        let old = Connection::open(dir.join("birka.db"))?;
+        old.execute_batch(sql)?;
+        old.pragma_update(None, "user_version", version)?;
+        drop(old);
         Store::open(&dir)?;
         assert_eq!(
             objects(&dir.join("birka.db"))?,

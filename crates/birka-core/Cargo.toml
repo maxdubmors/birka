@@ -6,14 +6,22 @@ edition.workspace = true
 [dependencies]
 chrono.workspace = true
 rusqlite.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+linux-raw-sys.workspace = true
 
 [dev-dependencies]
 birka-testkit.workspace = true
 proptest.workspace = true
 proptest-state-machine.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

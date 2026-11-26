@@ -30,6 +30,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show birka and SQLite versions and how to update.
+    Version,
     /// Create a Project and bind it to this directory.
     Init { name: Option<String> },
     /// Manage Projects and their directory bindings.
@@ -67,6 +69,11 @@ enum ProjectCommand {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Response {
+    Version {
+        birka_version: &'static str,
+        sqlite_version: &'static str,
+        update_hint: &'static str,
+    },
     Project(Project),
     Projects(Vec<ProjectWithBindings>),
     Current(CurrentProject),
@@ -96,12 +103,19 @@ fn read_body(body: Option<String>, file: Option<&Path>) -> Result<String> {
 
 fn execute(cli: Cli) -> Result<Response> {
     let cwd = Path::new(".");
-    let mut store = Store::open(&birka_core::data_dir()?)?;
+    // `birka version` must work without a Store, so each command opens its own.
+    let open_store = || Store::open(&birka_core::data_dir()?);
     let env_project = env::var("BIRKA_PROJECT").ok();
     let selected = ProjectOverride::select(cli.project.as_deref(), env_project.as_deref());
     let project = selected.map(|p| p.name);
     match cli.command {
+        Command::Version => Ok(Response::Version {
+            birka_version: env!("CARGO_PKG_VERSION"),
+            sqlite_version: birka_core::sqlite_version(),
+            update_hint: "Update through the original installation channel. Run brew upgrade birka or cargo binstall birka, update the AUR package, or rerun the installer.",
+        }),
         Command::Init { name } => {
+            let mut store = open_store()?;
             let actor = birka_core::actor(cli.actor.as_deref())?;
             Ok(Response::Project(store.init(
                 cwd,
@@ -109,27 +123,30 @@ fn execute(cli: Cli) -> Result<Response> {
                 &actor,
             )?))
         }
-        Command::Project(ProjectCommand::Current) => {
-            Ok(Response::Current(store.current_project(cwd, selected)?))
-        }
+        Command::Project(ProjectCommand::Current) => Ok(Response::Current(
+            open_store()?.current_project(cwd, selected)?,
+        )),
         Command::Project(ProjectCommand::List) => {
-            Ok(Response::Projects(store.projects_with_bindings()?))
+            Ok(Response::Projects(open_store()?.projects_with_bindings()?))
         }
         Command::Project(ProjectCommand::Bind { name, path }) => Ok(Response::Project(
-            store.bind(&name, path.as_deref().unwrap_or(cwd))?,
+            open_store()?.bind(&name, path.as_deref().unwrap_or(cwd))?,
         )),
         Command::Project(ProjectCommand::Unbind { path }) => Ok(Response::Unbound(
-            store.unbind(path.as_deref().unwrap_or(cwd))?,
+            open_store()?.unbind(path.as_deref().unwrap_or(cwd))?,
         )),
         Command::Project(ProjectCommand::Rename { old, new }) => {
             let actor = birka_core::actor(cli.actor.as_deref())?;
-            Ok(Response::Project(store.rename_project(&old, &new, &actor)?))
+            Ok(Response::Project(
+                open_store()?.rename_project(&old, &new, &actor)?,
+            ))
         }
         Command::Create {
             title,
             body,
             body_file,
         } => {
+            let mut store = open_store()?;
             let project = store.project(cwd, project)?;
             let actor = birka_core::actor(cli.actor.as_deref())?;
             let body = read_body(body, body_file.as_deref())?;
@@ -138,7 +155,7 @@ fn execute(cli: Cli) -> Result<Response> {
             )))
         }
         Command::View { reference } => Ok(Response::Issue(Box::new(
-            store.view(cwd, project, &reference)?,
+            open_store()?.view(cwd, project, &reference)?,
         ))),
     }
 }
@@ -157,6 +174,16 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
             ("", "")
         };
         match response {
+            Response::Version {
+                birka_version,
+                sqlite_version,
+                update_hint,
+            } => {
+                writeln!(
+                    out,
+                    "birka {birka_version}\nSQLite {sqlite_version}\n{update_hint}"
+                )?;
+            }
             Response::Project(p) => writeln!(out, "Project {cyan}{}{reset}", p.name)?,
             Response::Projects(projects) => {
                 for entry in projects {
