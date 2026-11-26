@@ -67,6 +67,25 @@ fn store_info_reports_the_database_file_version_and_size_without_a_project() -> 
 }
 
 #[test]
+fn store_info_prints_the_path_as_written_except_control_characters() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let dir = sandbox.root().join("o'brien \"путь\"\t\u{1b}[2J");
+    let output = sandbox.run(
+        sandbox
+            .command(BIRKA)
+            .env("BIRKA_DATA_DIR", &dir)
+            .args(["store", "info"]),
+    )?;
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(
+        stdout.contains(r#"/o'brien "путь"\t\u{1b}[2J/birka.db"#),
+        "{stdout}"
+    );
+    Ok(())
+}
+
+#[test]
 #[cfg(target_os = "linux")] // APFS rejects non-UTF-8 names.
 fn store_info_preserves_a_non_utf8_path() -> TestResult {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};

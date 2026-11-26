@@ -139,6 +139,23 @@ fn execute(cli: Cli) -> Result<Response> {
     }
 }
 
+/// Keeps printable text as is and escapes control characters and bytes outside
+/// UTF-8, so a path cannot rewrite the reader's terminal. JSON keeps the exact bytes.
+fn display_path(path: &Path) -> String {
+    let mut text = String::new();
+    for chunk in path.as_os_str().as_bytes().utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if c.is_control() {
+                text.extend(c.escape_default());
+            } else {
+                text.push(c);
+            }
+        }
+        text.extend(chunk.invalid().escape_ascii().map(char::from));
+    }
+    text
+}
+
 fn write_response(response: &Response, json: bool) -> io::Result<()> {
     let mut out = io::stdout().lock();
     if json {
@@ -164,14 +181,7 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                 )?;
             }
             Response::StoreInfo(info) => {
-                match info.path.to_str() {
-                    Some(path) => writeln!(out, "Path: {}", path.escape_debug())?,
-                    None => writeln!(
-                        out,
-                        "Path: {}",
-                        info.path.as_os_str().as_bytes().escape_ascii()
-                    )?,
-                }
+                writeln!(out, "Path: {}", display_path(&info.path))?;
                 writeln!(out, "Schema version: {}", info.user_version)?;
                 writeln!(out, "Size: {} bytes", info.size_bytes)?;
             }
