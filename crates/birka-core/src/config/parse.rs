@@ -25,13 +25,17 @@ impl Input<'_> {
         self.line_starts.partition_point(|&start| start <= offset)
     }
 
+    fn source(&self, offset: usize) -> ValueSource {
+        ValueSource::File {
+            file: self.file.to_owned(),
+            line: self.line(offset),
+        }
+    }
+
     fn setting<T>(&self, value: T, offset: usize) -> Setting<T> {
         Setting {
             value,
-            source: ValueSource::File {
-                file: self.file.to_owned(),
-                line: self.line(offset),
-            },
+            source: self.source(offset),
         }
     }
 
@@ -69,26 +73,21 @@ impl Input<'_> {
         value: Option<T>,
         expected: &str,
     ) {
-        let setting = self.setting(value, offset);
+        let source = self.source(offset);
         let first = if let Some(previous) = self.scalars.get(key) {
             self.problem(offset, key, format!("Already set at {previous}."));
             false
         } else {
-            self.scalars.insert(key, setting.source.clone());
+            self.scalars.insert(key, source.clone());
             true
         };
         if !self.valid_value(key, offset, raw) {
             return;
         }
-        if let Some(value) = setting.value {
-            if first {
-                *dst = Setting {
-                    value,
-                    source: setting.source,
-                };
-            }
-        } else {
-            self.problem(offset, key, expected);
+        match value {
+            None => self.problem(offset, key, expected),
+            Some(value) if first => *dst = Setting { value, source },
+            Some(_) => (),
         }
     }
 

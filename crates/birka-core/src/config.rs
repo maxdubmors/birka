@@ -208,30 +208,37 @@ impl Config {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => config.file_error(&main, &e),
         }
-        let drops = dir.join("config.d");
-        match fs::read_dir(&drops) {
-            Ok(entries) => {
-                let mut paths = Vec::new();
-                for entry in entries {
-                    match entry {
-                        Ok(entry) if entry.path().extension().is_some_and(|ext| ext == "toml") => {
-                            paths.push(entry.path());
-                        }
-                        Ok(_) => (),
-                        Err(e) => config.file_error(&drops, &e),
-                    }
-                }
-                paths.sort();
-                for path in paths {
-                    if !path.is_dir() {
-                        config.read_file(&path, &mut scalars);
-                    }
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound && !drops.is_symlink() => (),
-            Err(e) => config.file_error(&drops, &e),
+        for path in config.drop_ins(&dir.join("config.d")) {
+            config.read_file(&path, &mut scalars);
         }
         config
+    }
+
+    /// `config.d/*.toml` in lexical order. A subdirectory isn't a drop-in, even
+    /// if its name has the suffix, but a dangling `config.d` symlink is an error.
+    fn drop_ins(&mut self, drops: &Path) -> Vec<PathBuf> {
+        let entries = match fs::read_dir(drops) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !drops.is_symlink() => {
+                return Vec::new();
+            }
+            Err(e) => {
+                self.file_error(drops, &e);
+                return Vec::new();
+            }
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            match entry.map(|entry| entry.path()) {
+                Ok(path) if path.extension().is_some_and(|ext| ext == "toml") && !path.is_dir() => {
+                    paths.push(path);
+                }
+                Ok(_) => (),
+                Err(e) => self.file_error(drops, &e),
+            }
+        }
+        paths.sort();
+        paths
     }
 
     fn read_file(&mut self, path: &Path, scalars: &mut parse::ScalarDeclarations) {

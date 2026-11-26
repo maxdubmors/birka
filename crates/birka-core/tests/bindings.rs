@@ -170,6 +170,10 @@ fn a_file_in_the_way_of_a_nested_marker_does_not_hide_the_outer_root() -> TestRe
     let broken = fx.dir("main/broken")?;
     symlink("metadata", broken.join("metadata"))?;
     assert_eq!(fx.error(&broken), Some(ErrorCode::Invalid));
+    // Like a dangling .git, a dangling marker must not fall back to the outer root.
+    let dangling = fx.dir("main/dangling/metadata")?;
+    symlink("absent", dangling.join("root"))?;
+    assert_eq!(fx.error(&dangling), Some(ErrorCode::Invalid));
     Ok(())
 }
 

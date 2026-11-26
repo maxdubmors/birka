@@ -89,9 +89,10 @@ impl Binding {
         })
     }
 
-    /// A stale binding can be addressed by its former directory or, for a
-    /// separate Git directory, exactly as listed. A conventional checkout
-    /// (`<root>/.git`) also has a known former path.
+    /// A stale binding can be addressed by its former directory or exactly as
+    /// listed. The listed `repo:path` is compared both as the user typed it
+    /// (a configured repository key is usually relative) and as resolved.
+    /// A conventional checkout (`<root>/.git`) also has a known former path.
     pub(crate) fn matches_missing(&self, path: &Path, argument: &Path) -> bool {
         let Some(repo) = &self.repo_key else {
             return self.path == path;
@@ -229,22 +230,21 @@ fn invalid_git() -> Error {
 fn repository_at(root: &Path, rules: &[RootRule]) -> Result<Option<PathBuf>> {
     for rule in rules {
         let marker = root.join(marker_path(&rule.marker.value));
-        match marker.try_exists() {
-            Ok(true) => return Ok(Some(PathBuf::from(&rule.repo.value))),
-            Ok(false) => (),
-            Err(e) if e.kind() == io::ErrorKind::NotADirectory => (),
-            Err(e) => {
-                return Err(Error::library(
-                    ErrorCode::Invalid,
-                    "Cannot inspect a configured root marker.",
-                    e,
-                )
-                .with_hint("Check access to the marker configured in birka config."));
-            }
+        let found = metadata_if_present(&marker).map_err(|e| {
+            Error::library(
+                ErrorCode::Invalid,
+                "Cannot inspect a configured root marker.",
+                e,
+            )
+            .with_hint("Check the marker configured in birka config.")
+        })?;
+        if found.is_some() {
+            return Ok(Some(PathBuf::from(&rule.repo.value)));
         }
     }
+    let git_metadata = |path: &Path| metadata_if_present(path).map_err(|_| invalid_git());
     let marker = root.join(".git");
-    let Some(metadata) = metadata_if_present(&marker)? else {
+    let Some(metadata) = git_metadata(&marker)? else {
         return Ok(None);
     };
     let git_dir = if metadata.is_dir() {
@@ -254,9 +254,9 @@ fn repository_at(root: &Path, rules: &[RootRule]) -> Result<Option<PathBuf>> {
     } else {
         return Err(invalid_git());
     };
-    let has_head = metadata_if_present(&git_dir.join("HEAD"))?.is_some();
+    let has_head = git_metadata(&git_dir.join("HEAD"))?.is_some();
     let common_file = git_dir.join("commondir");
-    let common = match metadata_if_present(&common_file)? {
+    let common = match git_metadata(&common_file)? {
         None => git_dir,
         Some(_) => git_dir.join(read_git_path(&common_file, b"")?),
     };
@@ -273,12 +273,20 @@ fn repository_at(root: &Path, rules: &[RootRule]) -> Result<Option<PathBuf>> {
 }
 
 /// Follows a symlink. A dangling one is unusable rather than absent, so that a
-/// broken `.git` never hands the directory over to a parent binding.
-fn metadata_if_present(path: &Path) -> Result<Option<fs::Metadata>> {
+/// broken `.git` or root marker never hands the directory over to a parent
+/// binding. A file in place of a parent directory means the path is absent.
+fn metadata_if_present(path: &Path) -> io::Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(invalid_git()),
-        Ok(_) => fs::metadata(path).map(Some).map_err(|_| invalid_git()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+        Ok(_) => fs::metadata(path).map(Some),
     }
 }
 
