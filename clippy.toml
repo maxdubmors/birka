@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::thread::sleep", reason = "Wait for an event through birka-testkit with the shared deadline." },
+]
