@@ -269,15 +269,50 @@ fn base_bin(root: &Path, base: &str) -> io::Result<()> {
     writeln!(io::stdout(), "{}", dir.join("target/debug/birka").display())
 }
 
+/// The diff of `birka-core` since `commit` with uncommitted edits and
+/// untracked files, so a new module is mutated before anyone runs `git add`.
+fn core_diff(root: &Path, commit: &str) -> io::Result<Vec<u8>> {
+    const CORE: &str = "crates/birka-core";
+    let mut diff = git(root, &["diff", commit, "--", CORE])?;
+    let untracked = git(
+        root,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            CORE,
+        ],
+    )?;
+    for path in untracked
+        .split(|&byte| byte == 0)
+        .filter(|path| !path.is_empty())
+    {
+        let output = Command::new("git")
+            .args(["diff", "--no-index", "--", "/dev/null"])
+            .arg(OsStr::from_bytes(path))
+            .current_dir(root)
+            .output()?;
+        // `--no-index` exits with 1 when the files differ, as they always do here.
+        if output.status.code() != Some(1) {
+            return Err(io::Error::other(format!(
+                "git diff --no-index failed for {}: {}",
+                String::from_utf8_lossy(path),
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        diff.extend(output.stdout);
+    }
+    Ok(diff)
+}
+
 /// Mutates the lines of `birka-core` changed since the merge base with `base`,
-/// uncommitted edits included, and runs the core's own unit and state machine
-/// tests (ADR 0014). Untracked files are not in the diff until `git add`.
+/// uncommitted edits and new files included, and runs the core's own unit and
+/// state machine tests (ADR 0014).
 fn mutants(root: &Path, base: &str) -> io::Result<()> {
     require(root, "mutants")?;
-    let diff = git(
-        root,
-        &["diff", &merge_base(root, base)?, "--", "crates/birka-core"],
-    )?;
+    let diff = core_diff(root, &merge_base(root, base)?)?;
     if diff.is_empty() {
         eprintln!("birka-core has no changes since {base}: nothing to mutate.");
         return Ok(());
@@ -329,10 +364,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // A last line with the verdict survives `| tail` and needs no `echo $?`.
+    let command = args.unwrap_or_default().join(" ");
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            eprintln!("xtask {command}: ok");
+            ExitCode::SUCCESS
+        }
         Err(error) => {
-            eprintln!("{error}");
+            eprintln!("xtask {command}: failed: {error}");
             ExitCode::FAILURE
         }
     }
@@ -483,5 +523,47 @@ mod tests {
     #[test]
     fn a_sibling_with_a_shared_name_prefix_is_not_a_parent() {
         assert_eq!(select(&["crates/birka-corex/lib.rs"]), None);
+    }
+
+    #[test]
+    fn the_mutants_diff_covers_edits_and_files_not_yet_added() -> io::Result<()> {
+        let sandbox = birka_testkit::Sandbox::new()?;
+        let repo = sandbox.root().join("project");
+        let src = repo.join("crates/birka-core/src");
+        fs::create_dir_all(&src)?;
+        fs::write(src.join("lib.rs"), "fn old() {}\n")?;
+        fs::write(repo.join(".gitignore"), "/target\n")?;
+        for args in [
+            &["init", "--quiet"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "--quiet",
+                "-m",
+                "base",
+            ],
+        ] {
+            sandbox.git(&repo, args)?;
+        }
+        fs::write(src.join("lib.rs"), "fn edited() {}\n")?;
+        fs::write(src.join("new.rs"), "fn added() {}\n")?;
+        fs::create_dir_all(repo.join("target"))?;
+        fs::write(repo.join("target/ignored.rs"), "fn ignored() {}\n")?;
+        fs::write(repo.join("outside.rs"), "fn outside() {}\n")?;
+        let diff = String::from_utf8(core_diff(&repo, "HEAD")?).map_err(io::Error::other)?;
+        assert!(diff.contains("+fn edited() {}"), "{diff}");
+        assert!(
+            diff.contains("+++ b/crates/birka-core/src/new.rs\n@@ -0,0 +1 @@\n+fn added() {}"),
+            "{diff}"
+        );
+        assert!(
+            !diff.contains("ignored") && !diff.contains("outside"),
+            "{diff}"
+        );
+        Ok(())
     }
 }

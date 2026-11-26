@@ -11,8 +11,8 @@ use crate::{
     project::resolve_project,
 };
 
-pub(crate) const SELECT_ISSUE: &str = "SELECT id, number, title, body, author, created_at,
-    updated_at, revision, close_reason, closed_at, assignee, claimed_at FROM issues";
+pub(crate) const PROJECT_ISSUES: &str = "SELECT id, number, title, body, author, created_at,
+    updated_at, revision, close_reason, closed_at, assignee, claimed_at FROM issues WHERE project_id = ?1";
 
 pub(crate) fn validate_title(title: &str) -> Result<()> {
     if title.trim().is_empty() || title.contains(char::is_control) {
@@ -170,10 +170,7 @@ impl IssueTarget {
     }
 
     pub(crate) fn id(&self, conn: &Connection) -> Result<Uuid> {
-        self.key
-            .query_row(conn, self.project, "SELECT id FROM issues", |row| {
-                row.get(0)
-            })
+        Ok(self.key.lookup(conn, self.project)?.id)
     }
 
     /// # Errors
@@ -211,22 +208,12 @@ impl IssueKey {
     }
 
     pub(crate) fn lookup(&self, conn: &Connection, project: Uuid) -> Result<Issue> {
-        self.query_row(conn, project, SELECT_ISSUE, Issue::from_row)
-    }
-
-    fn query_row<T>(
-        &self,
-        conn: &Connection,
-        project: Uuid,
-        select: &str,
-        read: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
-    ) -> Result<T> {
         let (column, value): (_, &dyn ToSql) = match self {
             Self::Id(id) => ("id", id),
             Self::Number(number) => ("number", number),
         };
-        let sql = format!("{select} WHERE project_id = ?1 AND {column} = ?2");
-        conn.query_row(&sql, params![project, value], read)
+        let sql = format!("{PROJECT_ISSUES} AND {column} = ?2");
+        conn.query_row(&sql, params![project, value], Issue::from_row)
             .optional()?
             .ok_or_else(|| Error::new(ErrorCode::NotFound, "Issue not found."))
     }

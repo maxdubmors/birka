@@ -106,7 +106,7 @@ $ birka history --since=-1 --json
 
 $ birka history --since 9223372036854775808 --json
 ? 2
-{[..]"code":"usage"[..]"hint":"Pass --since 0 to start, or use the seq of the last processed event.","message":"The event cursor must be an integer from 0 to 9223372036854775807."}}
+{[..]"code":"usage"[..]"message":"invalid value '9223372036854775808' for '--since <SEQ>': number too large to fit in target type"}}
 
 $ birka history --since 0
 ? 2

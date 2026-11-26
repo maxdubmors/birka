@@ -70,39 +70,29 @@ pub struct HistoryArgs {
     #[arg(required_unless_present = "since", conflicts_with = "since")]
     reference: Option<String>,
     /// With --json, return events after this Store sequence number (0 reads from the start).
-    #[arg(long, value_name = "SEQ", allow_negative_numbers = true)]
-    since: Option<String>,
+    #[arg(long, value_name = "SEQ", value_parser = clap::value_parser!(i64).range(0..))]
+    since: Option<i64>,
     /// Include every Project in the feed.
+    // `requires` alone lets `history 1 --all-projects` through.
     #[arg(long, requires = "since", conflicts_with = "reference")]
     all_projects: bool,
 }
 
 impl HistoryArgs {
     /// # Errors
-    /// Returns a usage error for an invalid cursor or a feed without JSON output.
+    /// Returns a usage error for a feed without JSON output.
     pub fn query(&self, json: bool) -> birka_core::Result<HistoryQuery<'_>> {
-        if let Some(reference) = self.reference.as_deref() {
+        if let Some(reference) = &self.reference {
             return Ok(HistoryQuery::Issue(reference));
         }
-        let seq = self
-            .since
-            .as_deref()
-            .and_then(|text| text.parse::<i64>().ok())
-            .filter(|&n| n >= 0)
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorCode::Usage,
-                    "The event cursor must be an integer from 0 to 9223372036854775807.",
-                )
-                .with_hint("Pass --since 0 to start, or use the seq of the last processed event.")
-            })?;
-        // clap checks subcommand requirements before propagating global flags.
-        if !json {
+        // Without a reference clap requires the cursor, but it checks
+        // subcommand requirements before propagating global flags like --json.
+        let (Some(seq), true) = (self.since, json) else {
             return Err(
                 Error::new(ErrorCode::Usage, "The event feed requires JSON output.")
                     .with_hint("Pass --json with birka history --since <seq>."),
             );
-        }
+        };
         Ok(if self.all_projects {
             HistoryQuery::StoreSince(seq)
         } else {
