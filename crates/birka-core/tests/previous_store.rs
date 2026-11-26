@@ -6,6 +6,41 @@ use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 #[test]
+fn migrating_an_old_directory_binding_uses_the_configured_repository_key()
+-> Result<(), Box<dyn Error>> {
+    use birka_core::config::{Config, DirectorySource};
+    let sandbox = Sandbox::new()?;
+    let data = sandbox.root().join("data");
+    let checkout = sandbox.root().join("project").canonicalize()?;
+    let other = sandbox.root().join("home");
+    let config_dir = sandbox.root().join("config");
+    fs::write(
+        config_dir.join("config.toml"),
+        "[[root]]\nmarker='.root'\nrepo='shared'\n",
+    )?;
+    for dir in [&checkout, &other] {
+        fs::write(dir.join(".root"), "")?;
+        fs::create_dir(dir.join("service"))?;
+    }
+    let id = Uuid::now_v7();
+    let old = Connection::open(data.join("birka.db"))?;
+    old.execute_batch(include_str!("fixtures/schema_v1.sql"))?;
+    old.execute(
+        "INSERT INTO projects (id, name) VALUES (?1, 'Existing')",
+        [id],
+    )?;
+    old.execute(
+        "INSERT INTO bindings (path, project_id) VALUES (?1, ?2)",
+        params![checkout.join("service").as_os_str().as_bytes(), id],
+    )?;
+    drop(old);
+    let config = Config::read(&config_dir, DirectorySource::Env);
+    let store = Store::open_with_roots(&data, config.root)?;
+    assert_eq!(store.project(&other.join("service"), None)?, id);
+    Ok(())
+}
+
+#[test]
 fn an_existing_absolute_checkout_binding_is_shared_with_other_worktrees()
 -> Result<(), Box<dyn Error>> {
     let sandbox = Sandbox::new()?;

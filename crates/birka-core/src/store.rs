@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::{
     Error, ErrorCode, Issue, ProjectOverride, Result,
     binding::migrate_v1,
+    config::RootRule,
     event::Event,
     filesystem::Filesystem,
     issue::{IssueKey, PROJECT_ISSUES},
@@ -41,12 +42,12 @@ pub struct StoreInfo {
 #[derive(schemars::JsonSchema)]
 #[serde(untagged)]
 #[expect(dead_code, reason = "describes the JSON shape only")]
-enum PathJson {
+pub(crate) enum PathJson {
     Text(String),
     Bytes(Vec<u8>),
 }
 
-fn serialize_path<S: Serializer>(
+pub(crate) fn serialize_path<S: Serializer>(
     path: &Path,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
@@ -58,6 +59,7 @@ fn serialize_path<S: Serializer>(
 
 pub struct Store {
     pub(crate) conn: Connection,
+    pub(crate) root_rules: Vec<RootRule>,
 }
 
 const SCHEMA_VERSION: u32 = 2;
@@ -83,11 +85,25 @@ impl Store {
     /// # Errors
     /// Returns an error if the directory or SQLite Store cannot be opened or configured.
     pub fn open(dir: &Path) -> Result<Self> {
-        Self::open_with(dir, rusqlite::version_number(), crate::filesystem::classify)
+        Self::open_with_roots(dir, Vec::new())
+    }
+
+    /// Opens the Store using these rules for repository discovery, including legacy bindings.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::open`].
+    pub fn open_with_roots(dir: &Path, rules: Vec<RootRule>) -> Result<Self> {
+        Self::open_with(
+            dir,
+            rules,
+            rusqlite::version_number(),
+            crate::filesystem::classify,
+        )
     }
 
     fn open_with(
         dir: &Path,
+        rules: Vec<RootRule>,
         sqlite_version: i32,
         classify_fs: impl Fn(&Path) -> std::io::Result<Filesystem>,
     ) -> Result<Self> {
@@ -116,13 +132,16 @@ impl Store {
             // Another process may have migrated the Store while we waited for the lock.
             match supported_schema_version(&tx)? {
                 0 => tx.execute_batch(include_str!("schema.sql"))?,
-                1 => migrate_v1(&tx)?,
+                1 => migrate_v1(&tx, &rules)?,
                 _ => (),
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            root_rules: rules,
+        })
     }
 
     pub(crate) fn transaction(&self, behavior: TransactionBehavior) -> Result<Transaction<'_>> {
@@ -246,7 +265,9 @@ impl Store {
         let (qualified, key) = IssueKey::parse(reference)?;
         let tx = self.transaction(TransactionBehavior::Deferred)?;
         let explicit = ProjectOverride::select(qualified.or(project), None);
-        let project = resolve_project(&tx, cwd, explicit)?.project.id;
+        let project = resolve_project(&tx, cwd, explicit, &self.root_rules)?
+            .project
+            .id;
         key.lookup(&tx, project)
     }
 }
@@ -353,7 +374,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let dir = root.path().join("missing/store");
         for refused in [Filesystem::Network, Filesystem::Unverified] {
-            let error = Store::open_with(&dir, 3_051_003, |path| {
+            let error = Store::open_with(&dir, Vec::new(), 3_051_003, |path| {
                 Ok(if path == root.path() {
                     refused
                 } else {
@@ -381,7 +402,7 @@ mod tests {
         std::fs::write(&remote_db, b"existing Store")?;
         std::os::unix::fs::symlink(&remote_db, root.path().join("birka.db"))?;
         let remote_db = remote_db.canonicalize()?;
-        let error = Store::open_with(root.path(), 3_051_003, |path| {
+        let error = Store::open_with(root.path(), Vec::new(), 3_051_003, |path| {
             Ok(if path.canonicalize()? == remote_db {
                 Filesystem::Network
             } else {
@@ -405,7 +426,7 @@ mod tests {
     fn sqlite_must_be_at_least_3_51_3_to_open_the_store() -> TestResult {
         let root = tempfile::tempdir()?;
         let dir = root.path().join("store");
-        let error = Store::open_with(&dir, 3_051_002, |_| Ok(Filesystem::Local))
+        let error = Store::open_with(&dir, Vec::new(), 3_051_002, |_| Ok(Filesystem::Local))
             .err()
             .ok_or("opened with old SQLite")?;
         assert_eq!(serde_json::to_value(error.code)?, "sqlite_unsupported");
@@ -417,7 +438,7 @@ mod tests {
                 .is_some_and(|hint| hint.contains("birka version"))
         );
         assert!(!dir.exists());
-        Store::open_with(&dir, 3_051_003, |_| Ok(Filesystem::Local))?;
+        Store::open_with(&dir, Vec::new(), 3_051_003, |_| Ok(Filesystem::Local))?;
         Ok(())
     }
 

@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::{
     Binding, Error, ErrorCode, Project, Result, Store,
     binding::{canonical_directory, unbind_directory},
+    config::RootRule,
     event::Event,
 };
 
@@ -168,7 +169,7 @@ impl Store {
     /// Returns an error for an invalid or occupied name, an existing binding or a Store error.
     pub fn init(&mut self, cwd: &Path, name: Option<&str>, actor: &str) -> Result<Project> {
         let cwd = canonical_directory(cwd)?;
-        let binding = Binding::from_directory(&cwd)?;
+        let binding = Binding::from_directory(&cwd, &self.root_rules)?;
         let name = valid_name(
             name.or_else(|| cwd.file_name()?.to_str())
                 .unwrap_or_default(),
@@ -194,7 +195,7 @@ impl Store {
     /// # Errors
     /// Returns an error for an unknown Project, inaccessible path or occupied binding.
     pub fn bind(&mut self, name: &str, path: &Path) -> Result<Project> {
-        let binding = Binding::from_directory(&canonical_directory(path)?)?;
+        let binding = Binding::from_directory(&canonical_directory(path)?, &self.root_rules)?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
         let project = named_project(&tx, name)?.ok_or_else(|| unknown_project(name))?;
         bind_to(&tx, &binding, project.id)?;
@@ -208,7 +209,7 @@ impl Store {
     /// Returns an error if the path cannot be resolved or the Store cannot commit.
     pub fn unbind(&mut self, path: &Path) -> Result<Binding> {
         let (directory, missing) = unbind_directory(path)?;
-        let mut binding = Binding::from_directory(&directory)?;
+        let mut binding = Binding::from_directory(&directory, &self.root_rules)?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
         if missing {
             let mut stmt = tx.prepare("SELECT repo, path FROM bindings")?;
@@ -216,7 +217,7 @@ impl Store {
             let mut matched = None;
             for candidate in stored {
                 let candidate = candidate?;
-                if candidate.matches_missing(&directory) {
+                if candidate.matches_missing(&directory, path) {
                     if matched.is_some() {
                         return Err(Error::new(
                             ErrorCode::Invalid,
@@ -297,7 +298,7 @@ impl Store {
         explicit: Option<ProjectOverride<'_>>,
     ) -> Result<CurrentProject> {
         let tx = self.transaction(TransactionBehavior::Deferred)?;
-        resolve_project(&tx, cwd, explicit)
+        resolve_project(&tx, cwd, explicit, &self.root_rules)
     }
 
     /// Resolves the Project for an Issue operation.
@@ -318,6 +319,7 @@ pub(crate) fn resolve_project(
     conn: &Connection,
     cwd: &Path,
     explicit: Option<ProjectOverride<'_>>,
+    rules: &[RootRule],
 ) -> Result<CurrentProject> {
     if let Some(ProjectOverride { name, source }) = explicit {
         let project = named_project(conn, name)?.ok_or_else(|| unknown_project(name))?;
@@ -327,7 +329,7 @@ pub(crate) fn resolve_project(
             binding: None,
         });
     }
-    let here = Binding::from_directory(&canonical_directory(cwd)?)?;
+    let here = Binding::from_directory(&canonical_directory(cwd)?, rules)?;
     let mut lookup = conn.prepare(
         "SELECT p.id, p.name FROM bindings b JOIN projects p ON p.id = b.project_id
          WHERE b.repo = ?1 AND b.path = ?2",

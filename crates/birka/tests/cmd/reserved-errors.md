@@ -15,10 +15,6 @@ $ contract-error frontier_empty
 ? 9
 {[..]"code":"frontier_empty"[..]}
 
-$ contract-error config_invalid
-? 10
-{[..]"code":"config_invalid"[..]}
-
 $ contract-error sqlite_unsupported
 ? 11
 {[..]"code":"sqlite_unsupported"[..]}

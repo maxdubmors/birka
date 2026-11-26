@@ -22,7 +22,17 @@ pub struct Cli {
     #[arg(long, global = true, value_parser = NonEmptyStringValueParser::new())]
     pub actor: Option<String>,
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Invocation,
+}
+
+#[derive(Subcommand)]
+pub enum Invocation {
+    /// Show configuration files, effective values and diagnostics.
+    Config,
+    /// Print issue tracker instructions for agents.
+    Adapter,
+    #[command(flatten)]
+    Command(Command),
 }
 
 #[derive(Subcommand)]
@@ -77,6 +87,10 @@ pub enum ProjectCommand {
 #[derive(Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum Response {
+    Config(Box<birka_core::config::Config>),
+    Adapter {
+        adapter: &'static str,
+    },
     Version {
         birka_version: &'static str,
         sqlite_version: &'static str,

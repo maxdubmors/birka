@@ -5,6 +5,255 @@
     {
       "type": "object",
       "properties": {
+        "actor": {
+          "type": "object",
+          "properties": {
+            "fallback": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "value",
+                "source"
+              ]
+            },
+            "session": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "env": {
+                    "type": "object",
+                    "properties": {
+                      "source": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "value",
+                      "source"
+                    ]
+                  },
+                  "prefix": {
+                    "type": "object",
+                    "properties": {
+                      "source": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "value",
+                      "source"
+                    ]
+                  }
+                },
+                "required": [
+                  "env",
+                  "prefix"
+                ]
+              }
+            }
+          },
+          "required": [
+            "fallback",
+            "session"
+          ]
+        },
+        "directory": {
+          "description": "Like Store paths, configuration paths can contain arbitrary Unix bytes.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0
+              }
+            }
+          ]
+        },
+        "directory_source": {
+          "type": "string",
+          "enum": [
+            "env",
+            "xdg",
+            "default"
+          ]
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "description": "Like Store paths, configuration paths can contain arbitrary Unix bytes.",
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "format": "uint8",
+                      "maximum": 255,
+                      "minimum": 0
+                    }
+                  }
+                ]
+              },
+              "key": {
+                "type": "string"
+              },
+              "line": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "file",
+              "line",
+              "key",
+              "message"
+            ]
+          }
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "description": "Like Store paths, configuration paths can contain arbitrary Unix bytes.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0
+                }
+              }
+            ]
+          }
+        },
+        "root": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "marker": {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "value",
+                  "source"
+                ]
+              },
+              "repo": {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "value",
+                  "source"
+                ]
+              }
+            },
+            "required": [
+              "marker",
+              "repo"
+            ]
+          }
+        },
+        "serve": {
+          "type": "object",
+          "properties": {
+            "port": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "integer",
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "value",
+                "source"
+              ]
+            }
+          },
+          "required": [
+            "port"
+          ]
+        }
+      },
+      "required": [
+        "directory",
+        "directory_source",
+        "files",
+        "root",
+        "actor",
+        "serve",
+        "errors"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "adapter": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "adapter"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
         "birka_version": {
           "type": "string"
         },

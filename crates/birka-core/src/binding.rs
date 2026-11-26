@@ -10,7 +10,10 @@ use rusqlite::{Row, Transaction, params};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::{Error, ErrorCode, Result};
+use crate::{
+    Error, ErrorCode, Result,
+    config::{RootRule, marker_path},
+};
 
 /// A directory, or a subtree shared by all checkouts of one repository.
 // JSON and its published schema both take the shape of `BindingJson`.
@@ -62,7 +65,7 @@ fn invalid_unbind_path() -> Error {
 }
 
 impl Binding {
-    /// The Git common directory, or `None` for a plain directory.
+    /// The configured repository key or Git common directory, or `None` for a plain directory.
     #[must_use]
     pub fn repo_key(&self) -> Option<&Path> {
         self.repo_key.as_deref()
@@ -89,14 +92,15 @@ impl Binding {
     /// A stale binding can be addressed by its former directory or, for a
     /// separate Git directory, exactly as listed. A conventional checkout
     /// (`<root>/.git`) also has a known former path.
-    pub(crate) fn matches_missing(&self, path: &Path) -> bool {
+    pub(crate) fn matches_missing(&self, path: &Path, argument: &Path) -> bool {
         let Some(repo) = &self.repo_key else {
             return self.path == path;
         };
         let mut address = repo.as_os_str().to_owned();
         address.push(":");
         address.push(self.display_path());
-        Path::new(&address) == path
+        Path::new(&address) == argument
+            || Path::new(&address) == path
             || (repo.file_name() == Some(OsStr::new(".git"))
                 && repo
                     .parent()
@@ -104,42 +108,17 @@ impl Binding {
     }
 
     /// Discover the innermost repository of a canonical directory.
-    pub(crate) fn from_directory(dir: &Path) -> Result<Self> {
+    pub(crate) fn from_directory(dir: &Path, rules: &[RootRule]) -> Result<Self> {
         for root in dir.ancestors() {
-            let marker = root.join(".git");
-            let Some(metadata) = metadata_if_present(&marker)? else {
-                continue;
-            };
-            let git_dir = if metadata.is_dir() {
-                marker
-            } else if metadata.is_file() {
-                root.join(read_git_path(&marker, b"gitdir: ")?)
-            } else {
-                return Err(invalid_git());
-            };
-            let has_head = metadata_if_present(&git_dir.join("HEAD"))?.is_some();
-            let common_file = git_dir.join("commondir");
-            let common = match metadata_if_present(&common_file)? {
-                None => git_dir,
-                Some(_) => git_dir.join(read_git_path(&common_file, b"")?),
-            };
-            // A directory merely named .git (e.g. an empty test fixture)
-            // does not mark a repository. HEAD belongs to the checkout, while
-            // objects and refs belong to the common directory.
-            if !(has_head && common.join("objects").is_dir() && common.join("refs").is_dir()) {
-                if metadata.is_dir() {
-                    continue;
-                }
-                return Err(invalid_git());
+            if let Some(repo_key) = repository_at(root, rules)? {
+                return Ok(Self {
+                    repo_key: Some(repo_key),
+                    path: dir
+                        .strip_prefix(root)
+                        .map_err(|_| invalid_git())?
+                        .to_owned(),
+                });
             }
-            let common = common.canonicalize().map_err(|_| invalid_git())?;
-            return Ok(Self {
-                repo_key: Some(common),
-                path: dir
-                    .strip_prefix(root)
-                    .map_err(|_| invalid_git())?
-                    .to_owned(),
-            });
         }
         Ok(Self::directory(dir))
     }
@@ -175,7 +154,7 @@ impl Binding {
 /// so that the other worktrees share it. Worktrees bound to different Projects
 /// and checkouts that cannot be read now keep their directory: the user binds
 /// the shared subtree explicitly.
-pub(crate) fn migrate_v1(tx: &Transaction<'_>) -> Result<()> {
+pub(crate) fn migrate_v1(tx: &Transaction<'_>, rules: &[RootRule]) -> Result<()> {
     tx.execute_batch(
         "ALTER TABLE bindings RENAME TO bindings_v1;
          CREATE TABLE bindings (
@@ -194,7 +173,7 @@ pub(crate) fn migrate_v1(tx: &Transaction<'_>) -> Result<()> {
         for row in rows {
             let (dir, owner) = row?;
             let binding = canonical_directory(&dir)
-                .and_then(|dir| Binding::from_directory(&dir))
+                .and_then(|dir| Binding::from_directory(&dir, rules))
                 .unwrap_or_else(|_| Binding::directory(&dir));
             groups.entry(binding).or_default().push((dir, owner));
         }
@@ -245,6 +224,52 @@ fn invalid_git() -> Error {
         "Cannot read this checkout's Git metadata.",
     )
     .with_hint("Check the .git and commondir paths or select a Project with --project.")
+}
+
+fn repository_at(root: &Path, rules: &[RootRule]) -> Result<Option<PathBuf>> {
+    for rule in rules {
+        let marker = root.join(marker_path(&rule.marker.value));
+        match marker.try_exists() {
+            Ok(true) => return Ok(Some(PathBuf::from(&rule.repo.value))),
+            Ok(false) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotADirectory => (),
+            Err(e) => {
+                return Err(Error::library(
+                    ErrorCode::Invalid,
+                    "Cannot inspect a configured root marker.",
+                    e,
+                )
+                .with_hint("Check access to the marker configured in birka config."));
+            }
+        }
+    }
+    let marker = root.join(".git");
+    let Some(metadata) = metadata_if_present(&marker)? else {
+        return Ok(None);
+    };
+    let git_dir = if metadata.is_dir() {
+        marker
+    } else if metadata.is_file() {
+        root.join(read_git_path(&marker, b"gitdir: ")?)
+    } else {
+        return Err(invalid_git());
+    };
+    let has_head = metadata_if_present(&git_dir.join("HEAD"))?.is_some();
+    let common_file = git_dir.join("commondir");
+    let common = match metadata_if_present(&common_file)? {
+        None => git_dir,
+        Some(_) => git_dir.join(read_git_path(&common_file, b"")?),
+    };
+    // HEAD belongs to the checkout, objects and refs belong to the common
+    // directory. An empty directory named .git is not a repository.
+    if !(has_head && common.join("objects").is_dir() && common.join("refs").is_dir()) {
+        return if metadata.is_dir() {
+            Ok(None)
+        } else {
+            Err(invalid_git())
+        };
+    }
+    common.canonicalize().map(Some).map_err(|_| invalid_git())
 }
 
 /// Follows a symlink. A dangling one is unusable rather than absent, so that a
