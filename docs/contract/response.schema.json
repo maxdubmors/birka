@@ -45,7 +45,7 @@
           "bindings": {
             "type": "array",
             "items": {
-              "description": "The JSON shape of a [`Binding`], shared by its `Serialize` and its schema.",
+              "description": "A directory, or a subtree shared by all checkouts of one repository.",
               "type": "object",
               "properties": {
                 "path": {
@@ -83,7 +83,7 @@
       "type": "object",
       "properties": {
         "binding": {
-          "description": "The JSON shape of a [`Binding`], shared by its `Serialize` and its schema.",
+          "description": "A directory, or a subtree shared by all checkouts of one repository.",
           "type": [
             "object",
             "null"
@@ -128,7 +128,7 @@
       ]
     },
     {
-      "description": "The JSON shape of a [`Binding`], shared by its `Serialize` and its schema.",
+      "description": "A directory, or a subtree shared by all checkouts of one repository.",
       "type": "object",
       "properties": {
         "path": {
