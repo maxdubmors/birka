@@ -7,9 +7,18 @@ use crate::{Error, ErrorCode, Result};
 
 const LOCAL_STORE_HINT: &str = "Set BIRKA_DATA_DIR to a directory on a local filesystem.";
 
+/// Where a path lives, as far as the Store's safety is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Filesystem {
+    Local,
+    Network,
+    /// A FUSE mount whose driver does not reveal whether its data is local.
+    Unverified,
+}
+
 pub(super) fn prepare_store_path(
     dir: &Path,
-    is_network: impl Fn(&Path) -> io::Result<bool>,
+    classify: impl Fn(&Path) -> io::Result<Filesystem>,
 ) -> Result<PathBuf> {
     let filesystem_error = |cause: io::Error| {
         let mut error = Error::new(ErrorCode::Internal, "Cannot access the Store filesystem.")
@@ -17,22 +26,21 @@ pub(super) fn prepare_store_path(
         error.data.insert("reason".into(), cause.to_string().into());
         error
     };
-    let check = |path: &Path| match is_network(path) {
-        Ok(false) => Ok(()),
-        Ok(true) => Err(
-            Error::new(ErrorCode::Invalid, "The Store is on a network filesystem.")
-                .with_hint(LOCAL_STORE_HINT),
-        ),
-        Err(e) => Err(filesystem_error(e)),
+    let check = |path: &Path| {
+        let message = match classify(path).map_err(filesystem_error)? {
+            Filesystem::Local => return Ok(()),
+            Filesystem::Network => "The Store is on a network filesystem.",
+            Filesystem::Unverified => "Cannot verify that the Store filesystem is local.",
+        };
+        Err(Error::new(ErrorCode::Invalid, message).with_hint(LOCAL_STORE_HINT))
     };
 
+    // Check the nearest existing ancestor before creating directories on it.
     let dir = std::path::absolute(dir).map_err(filesystem_error)?;
-    let mut existing = dir.as_path();
-    while !existing.try_exists().map_err(filesystem_error)? {
-        existing = existing
-            .parent()
-            .ok_or_else(|| filesystem_error(io::Error::other("No existing Store ancestor.")))?;
-    }
+    let existing = dir
+        .ancestors()
+        .find(|path| path.try_exists().unwrap_or(true))
+        .unwrap_or(&dir);
     check(existing)?;
     if existing != dir {
         fs::create_dir_all(&dir).map_err(filesystem_error)?;
@@ -50,20 +58,20 @@ pub(super) fn prepare_store_path(
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn is_network(path: &Path) -> io::Result<bool> {
+pub(super) fn classify(path: &Path) -> io::Result<Filesystem> {
     let fs = rustix::fs::statfs(path)?;
     if fs.f_flags & libc::MNT_LOCAL.cast_unsigned() == 0 {
-        return Ok(true);
+        return Ok(Filesystem::Network);
     }
     let name = fs.f_fstypename.map(i8::cast_unsigned);
     let name = std::ffi::CStr::from_bytes_until_nul(&name).map_err(io::Error::other)?;
     let source = fs.f_mntfromname.map(i8::cast_unsigned);
     let source = std::ffi::CStr::from_bytes_until_nul(&source).map_err(io::Error::other)?;
-    classify_mount(name.to_bytes(), source.to_bytes())
+    Ok(classify_mount(name.to_bytes(), source.to_bytes()))
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn is_network(path: &Path) -> io::Result<bool> {
+pub(super) fn classify(path: &Path) -> io::Result<Filesystem> {
     use linux_raw_sys::general as magic;
     use rustix::fs::{major, minor, statfs};
     use std::os::unix::fs::MetadataExt;
@@ -79,13 +87,13 @@ pub(super) fn is_network(path: &Path) -> io::Result<bool> {
         | magic::CEPH_SUPER_MAGIC
         | magic::CODA_SUPER_MAGIC
         | magic::NCP_SUPER_MAGIC
-        | magic::V9FS_MAGIC => Ok(true),
+        | magic::V9FS_MAGIC => Ok(Filesystem::Network),
         magic::EXT4_SUPER_MAGIC
         | magic::BTRFS_SUPER_MAGIC
         | magic::XFS_SUPER_MAGIC
         | magic::TMPFS_MAGIC
         | magic::F2FS_SUPER_MAGIC
-        | magic::OVERLAYFS_SUPER_MAGIC => Ok(false),
+        | magic::OVERLAYFS_SUPER_MAGIC => Ok(Filesystem::Local),
         _ => {
             // FUSE drivers share a magic number. Out-of-tree drivers such as
             // Lustre also identify themselves by name in the mount table.
@@ -97,7 +105,7 @@ pub(super) fn is_network(path: &Path) -> io::Result<bool> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn classify_linux_mount(mounts: &[u8], device: &[u8]) -> io::Result<bool> {
+fn classify_linux_mount(mounts: &[u8], device: &[u8]) -> io::Result<Filesystem> {
     let (name, source) = mounts
         .split(|&b| b == b'\n')
         .find_map(|line| {
@@ -109,10 +117,10 @@ fn classify_linux_mount(mounts: &[u8], device: &[u8]) -> io::Result<bool> {
             Some((fields.next()?, fields.next()?))
         })
         .ok_or_else(|| io::Error::other("Cannot identify the Store mount."))?;
-    classify_mount(name, source)
+    Ok(classify_mount(name, source))
 }
 
-fn classify_mount(name: &[u8], source: &[u8]) -> io::Result<bool> {
+fn classify_mount(name: &[u8], source: &[u8]) -> Filesystem {
     const NETWORK_DRIVERS: &[&[u8]] = &[
         b"afpfs",
         b"afpfs-ng",
@@ -162,26 +170,23 @@ fn classify_mount(name: &[u8], source: &[u8]) -> io::Result<bool> {
         || NETWORK_DRIVERS.contains(&driver)
         || NETWORK_DRIVERS.contains(&source_driver)
     {
-        return Ok(true);
+        return Filesystem::Network;
     }
     let fuse =
         name.starts_with(b"fuse.") || matches!(name, b"fuse" | b"macfuse" | b"osxfuse" | b"fusefs");
     let device_backed = source.starts_with(b"/dev/") && source != b"/dev/fuse";
-    if fuse
-        && !device_backed
-        && !LOCAL_FUSE_DRIVERS.contains(&driver)
-        && !LOCAL_FUSE_DRIVERS.contains(&source_driver)
-    {
-        return Err(io::Error::other(
-            "Cannot verify that the FUSE mount is local.",
-        ));
+    let known_local =
+        LOCAL_FUSE_DRIVERS.contains(&driver) || LOCAL_FUSE_DRIVERS.contains(&source_driver);
+    if fuse && !device_backed && !known_local {
+        Filesystem::Unverified
+    } else {
+        Filesystem::Local
     }
-    Ok(false)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Filesystem::*, *};
 
     #[test]
     fn linux_mountinfo_distinguishes_remote_and_local_fuse_on_the_same_host() -> io::Result<()> {
@@ -189,10 +194,10 @@ mod tests {
                        22 1 0:48 / /work\\040files rw shared:2 - fuse.sshfs host:/work rw\n\
                        23 1 0:49 / /archive rw - fuse.afpfs server rw\n\
                        24 1 0:50 / /unknown rw - fuse source rw\n";
-        assert!(classify_linux_mount(mounts, b"0:48")?);
-        assert!(classify_linux_mount(mounts, b"0:49")?);
-        assert!(!classify_linux_mount(mounts, b"0:47")?);
-        assert!(classify_linux_mount(mounts, b"0:50").is_err());
+        assert_eq!(classify_linux_mount(mounts, b"0:48")?, Network);
+        assert_eq!(classify_linux_mount(mounts, b"0:49")?, Network);
+        assert_eq!(classify_linux_mount(mounts, b"0:47")?, Local);
+        assert_eq!(classify_linux_mount(mounts, b"0:50")?, Unverified);
         assert!(classify_linux_mount(mounts, b"0:99").is_err());
         Ok(())
     }
@@ -204,15 +209,18 @@ mod tests {
                        23 1 0:49 / /data rw - lustre server:/data rw\n\
                        24 1 0:50 / /remote rw - fuse.juicefs storage rw\n";
         for device in [b"0:47", b"0:48", b"0:49", b"0:50"] {
-            assert!(classify_linux_mount(mounts, device)?);
+            assert_eq!(classify_linux_mount(mounts, device)?, Network);
         }
         for name in [b"nfs4".as_slice(), b"smbfs", b"afpfs", b"fuse.sshfs"] {
-            assert!(classify_mount(name, b"store")?);
+            assert_eq!(classify_mount(name, b"store"), Network);
         }
-        assert!(classify_mount(b"macfuse", b"sshfs#user@host:/home")?);
-        assert!(classify_mount(b"macfuse", b"user@host:/home")?);
-        assert!(classify_mount(b"fuse.unknown", b"opaque").is_err());
-        assert!(!classify_mount(b"apfs", b"/dev/disk1s1")?);
+        assert_eq!(
+            classify_mount(b"macfuse", b"sshfs#user@host:/home"),
+            Network
+        );
+        assert_eq!(classify_mount(b"macfuse", b"user@host:/home"), Network);
+        assert_eq!(classify_mount(b"fuse.unknown", b"opaque"), Unverified);
+        assert_eq!(classify_mount(b"apfs", b"/dev/disk1s1"), Local);
         Ok(())
     }
 }

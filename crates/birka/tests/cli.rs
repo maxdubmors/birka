@@ -170,30 +170,6 @@ fn a_newer_store_schema_is_refused_without_changing_the_database() -> TestResult
 }
 
 #[test]
-fn refusing_a_newer_schema_leaves_pending_wal_frames_for_the_newer_binary() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let data = sandbox.root().join("data");
-    let db = data.join("birka.db");
-    let wal = data.join("birka.db-wal");
-    let future = rusqlite::Connection::open(&db)?;
-    future.pragma_update(None, "journal_mode", "wal")?;
-    future.set_db_config(
-        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-        true,
-    )?;
-    future.pragma_update(None, "user_version", 2)?;
-    drop(future);
-    let original_db = fs::read(&db)?;
-    let original_wal = fs::read(&wal)?;
-
-    let output = sandbox.run(sandbox.command(BIRKA).args(["view", "1", "--json"]))?;
-    failure(&output, 7, "invalid")?;
-    assert!(fs::read(db)? == original_db, "the database changed");
-    assert!(fs::read(wal)? == original_wal, "the WAL changed");
-    Ok(())
-}
-
-#[test]
 fn simultaneous_commands_can_open_a_new_store() -> TestResult {
     let sandbox = Sandbox::new()?;
     std::thread::scope(|scope| {

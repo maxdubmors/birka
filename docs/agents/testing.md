@@ -1,6 +1,6 @@
 # Тесты birka
 
-`cargo xtask check` проверяет форматирование и запускает тесты крейтов с локальными изменениями и крейтов, которые от них зависят: тесты CLI в `birka` покрывают и `birka-core`. При изменении общих файлов, чистом дереве или отсутствии Git проверяется весь workspace. Для одного файла интеграционных тестов запустите, например, `cargo test -p birka --test cli`. Команда `cargo xtask ci` повторяет PR-проверки Linux и macOS и требует `cargo-nextest`, Clippy и rustfmt.
+`cargo xtask check` проверяет форматирование и запускает тесты крейтов с локальными изменениями и крейтов, которые от них зависят: тесты CLI в `birka` покрывают и `birka-core`. При изменении общих файлов, чистом дереве или отсутствии Git проверяется весь workspace. Для одного файла интеграционных тестов запустите, например, `cargo test -p birka --test cli`. Команда `cargo xtask ci` повторяет PR-проверки Linux и macOS и требует `cargo-nextest`, Clippy и rustfmt. Код под `cfg(target_os = "linux")` на macOS проверяет `cargo xtask linux-check`.
 
 ## Уровни
 

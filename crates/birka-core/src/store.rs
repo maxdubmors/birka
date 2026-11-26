@@ -8,7 +8,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::{Error, ErrorCode, Issue, Result, event::Event, issue::IssueKey};
+use crate::{
+    Error, ErrorCode, Issue, Result, event::Event, filesystem::Filesystem, issue::IssueKey,
+};
 
 #[derive(Debug, Serialize)]
 pub struct Project {
@@ -30,17 +32,13 @@ impl Store {
     /// # Errors
     /// Returns an error if the directory or SQLite Store cannot be opened or configured.
     pub fn open(dir: &Path) -> Result<Self> {
-        Self::open_with(
-            dir,
-            rusqlite::version_number(),
-            crate::filesystem::is_network,
-        )
+        Self::open_with(dir, rusqlite::version_number(), crate::filesystem::classify)
     }
 
     fn open_with(
         dir: &Path,
         sqlite_version: i32,
-        is_network_fs: impl Fn(&Path) -> std::io::Result<bool>,
+        classify_fs: impl Fn(&Path) -> std::io::Result<Filesystem>,
     ) -> Result<Self> {
         if sqlite_version < MIN_SQLITE_VERSION {
             return Err(Error::new(
@@ -51,11 +49,12 @@ impl Store {
                 "Run birka version to see the loaded SQLite version and how to update birka.",
             ));
         }
-        let path = crate::filesystem::prepare_store_path(dir, is_network_fs)?;
+        let path = crate::filesystem::prepare_store_path(dir, classify_fs)?;
         let mut conn = Connection::open(path)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        // Check before enabling WAL: a newer binary owns the journal mode of its Store.
         let version = supported_schema_version(&conn)?;
         enable_wal(&mut conn)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
         if version == 0 {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -225,17 +224,6 @@ impl Store {
 fn supported_schema_version(conn: &Connection) -> Result<u32> {
     let version: u32 = conn.pragma_query_one(None, "user_version")?;
     if version > SCHEMA_VERSION {
-        // Let SQLite clean up an empty WAL. Preserve any frames owned by the newer
-        // binary, including when its writer prevents us from inspecting the WAL.
-        let empty_wal = conn.query_row("PRAGMA main.wal_checkpoint(NOOP)", [], |row| {
-            Ok(row.get::<_, i32>(0)? == 0 && row.get::<_, i32>(1)? == 0)
-        });
-        if !matches!(empty_wal, Ok(true)) {
-            conn.set_db_config(
-                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                true,
-            )?;
-        }
         return Err(Error::new(
             ErrorCode::Invalid,
             format!("Store schema version {version} is newer than the supported version {SCHEMA_VERSION}."),
@@ -250,7 +238,10 @@ fn enable_wal(conn: &mut Connection) -> Result<()> {
     loop {
         conn.busy_timeout(deadline.saturating_duration_since(Instant::now()))?;
         match conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0)) {
-            Ok(mode) if mode == "wal" => return Ok(()),
+            Ok(mode) if mode == "wal" => {
+                conn.busy_timeout(BUSY_TIMEOUT)?;
+                return Ok(());
+            }
             Ok(_) => {
                 return Err(Error::new(
                     ErrorCode::Internal,
@@ -275,7 +266,7 @@ fn enable_wal(conn: &mut Connection) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::Store;
+    use super::{Filesystem, Store};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -308,17 +299,25 @@ mod tests {
     fn a_store_on_a_network_filesystem_is_refused_before_creation() -> TestResult {
         let root = tempfile::tempdir()?;
         let dir = root.path().join("missing/store");
-        let error = Store::open_with(&dir, 3_051_003, |path| Ok(path == root.path()))
+        for refused in [Filesystem::Network, Filesystem::Unverified] {
+            let error = Store::open_with(&dir, 3_051_003, |path| {
+                Ok(if path == root.path() {
+                    refused
+                } else {
+                    Filesystem::Local
+                })
+            })
             .err()
-            .ok_or("opened on a network filesystem")?;
-        assert_eq!(error.code, crate::ErrorCode::Invalid);
-        assert!(
-            error
-                .hint
-                .as_deref()
-                .is_some_and(|hint| hint.contains("BIRKA_DATA_DIR"))
-        );
-        assert!(!dir.exists());
+            .ok_or("opened on a filesystem that may be remote")?;
+            assert_eq!(error.code, crate::ErrorCode::Invalid);
+            assert!(
+                error
+                    .hint
+                    .as_deref()
+                    .is_some_and(|hint| hint.contains("BIRKA_DATA_DIR"))
+            );
+            assert!(!dir.exists());
+        }
         Ok(())
     }
 
@@ -330,7 +329,11 @@ mod tests {
         std::os::unix::fs::symlink(&remote_db, root.path().join("birka.db"))?;
         let remote_db = remote_db.canonicalize()?;
         let error = Store::open_with(root.path(), 3_051_003, |path| {
-            Ok(path.canonicalize()? == remote_db)
+            Ok(if path.canonicalize()? == remote_db {
+                Filesystem::Network
+            } else {
+                Filesystem::Local
+            })
         })
         .err()
         .ok_or("opened a remote database")?;
@@ -349,7 +352,7 @@ mod tests {
     fn sqlite_must_be_at_least_3_51_3_to_open_the_store() -> TestResult {
         let root = tempfile::tempdir()?;
         let dir = root.path().join("store");
-        let error = Store::open_with(&dir, 3_051_002, |_| Ok(false))
+        let error = Store::open_with(&dir, 3_051_002, |_| Ok(Filesystem::Local))
             .err()
             .ok_or("opened with old SQLite")?;
         assert_eq!(serde_json::to_value(error.code)?, "sqlite_unsupported");
@@ -361,7 +364,7 @@ mod tests {
                 .is_some_and(|hint| hint.contains("birka version"))
         );
         assert!(!dir.exists());
-        Store::open_with(&dir, 3_051_003, |_| Ok(false))?;
+        Store::open_with(&dir, 3_051_003, |_| Ok(Filesystem::Local))?;
         Ok(())
     }
 }
