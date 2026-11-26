@@ -11,6 +11,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 birka-testkit.workspace = true
+rusqlite.workspace = true
 trycmd.workspace = true
 uuid.workspace = true
 chrono.workspace = true

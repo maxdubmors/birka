@@ -1,0 +1,218 @@
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use crate::{Error, ErrorCode, Result};
+
+const LOCAL_STORE_HINT: &str = "Set BIRKA_DATA_DIR to a directory on a local filesystem.";
+
+pub(super) fn prepare_store_path(
+    dir: &Path,
+    is_network: impl Fn(&Path) -> io::Result<bool>,
+) -> Result<PathBuf> {
+    let filesystem_error = |cause: io::Error| {
+        let mut error = Error::new(ErrorCode::Internal, "Cannot access the Store filesystem.")
+            .with_hint(LOCAL_STORE_HINT);
+        error.data.insert("reason".into(), cause.to_string().into());
+        error
+    };
+    let check = |path: &Path| match is_network(path) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(
+            Error::new(ErrorCode::Invalid, "The Store is on a network filesystem.")
+                .with_hint(LOCAL_STORE_HINT),
+        ),
+        Err(e) => Err(filesystem_error(e)),
+    };
+
+    let dir = std::path::absolute(dir).map_err(filesystem_error)?;
+    let mut existing = dir.as_path();
+    while !existing.try_exists().map_err(filesystem_error)? {
+        existing = existing
+            .parent()
+            .ok_or_else(|| filesystem_error(io::Error::other("No existing Store ancestor.")))?;
+    }
+    check(existing)?;
+    if existing != dir {
+        fs::create_dir_all(&dir).map_err(filesystem_error)?;
+        check(&dir)?;
+    }
+
+    // An existing database may be a symlink or a file mount on another filesystem.
+    let path = dir.join("birka.db");
+    match path.symlink_metadata() {
+        Ok(_) => check(&path)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(filesystem_error(e)),
+    }
+    Ok(path)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn is_network(path: &Path) -> io::Result<bool> {
+    let fs = rustix::fs::statfs(path)?;
+    if fs.f_flags & libc::MNT_LOCAL.cast_unsigned() == 0 {
+        return Ok(true);
+    }
+    let name = fs.f_fstypename.map(i8::cast_unsigned);
+    let name = std::ffi::CStr::from_bytes_until_nul(&name).map_err(io::Error::other)?;
+    let source = fs.f_mntfromname.map(i8::cast_unsigned);
+    let source = std::ffi::CStr::from_bytes_until_nul(&source).map_err(io::Error::other)?;
+    classify_mount(name.to_bytes(), source.to_bytes())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn is_network(path: &Path) -> io::Result<bool> {
+    use linux_raw_sys::general as magic;
+    use rustix::fs::{major, minor, statfs};
+    use std::os::unix::fs::MetadataExt;
+
+    let fs_type = u32::try_from(statfs(path)?.f_type).map_err(io::Error::other)?;
+    match fs_type {
+        magic::NFS_SUPER_MAGIC
+        | magic::CIFS_SUPER_MAGIC
+        | magic::SMB_SUPER_MAGIC
+        | magic::SMB2_SUPER_MAGIC
+        | magic::AFS_SUPER_MAGIC
+        | magic::AFS_FS_MAGIC
+        | magic::CEPH_SUPER_MAGIC
+        | magic::CODA_SUPER_MAGIC
+        | magic::NCP_SUPER_MAGIC
+        | magic::V9FS_MAGIC => Ok(true),
+        magic::EXT4_SUPER_MAGIC
+        | magic::BTRFS_SUPER_MAGIC
+        | magic::XFS_SUPER_MAGIC
+        | magic::TMPFS_MAGIC
+        | magic::F2FS_SUPER_MAGIC
+        | magic::OVERLAYFS_SUPER_MAGIC => Ok(false),
+        _ => {
+            // FUSE drivers share a magic number. Out-of-tree drivers such as
+            // Lustre also identify themselves by name in the mount table.
+            let dev = path.metadata()?.dev();
+            let device = format!("{}:{}", major(dev), minor(dev));
+            classify_linux_mount(&fs::read("/proc/self/mountinfo")?, device.as_bytes())
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn classify_linux_mount(mounts: &[u8], device: &[u8]) -> io::Result<bool> {
+    let (name, source) = mounts
+        .split(|&b| b == b'\n')
+        .find_map(|line| {
+            let mut fields = line.split(|&b| b == b' ');
+            if fields.nth(2)? != device {
+                return None;
+            }
+            fields.find(|&field| field == b"-")?;
+            Some((fields.next()?, fields.next()?))
+        })
+        .ok_or_else(|| io::Error::other("Cannot identify the Store mount."))?;
+    classify_mount(name, source)
+}
+
+fn classify_mount(name: &[u8], source: &[u8]) -> io::Result<bool> {
+    const NETWORK_DRIVERS: &[&[u8]] = &[
+        b"afpfs",
+        b"afpfs-ng",
+        b"beegfs",
+        b"ceph",
+        b"ceph-fuse",
+        b"cifs",
+        b"curlftpfs",
+        b"davfs",
+        b"gcsfuse",
+        b"glusterfs",
+        b"gpfs",
+        b"gvfsd-fuse",
+        b"juicefs",
+        b"lustre",
+        b"nfs",
+        b"nfs4",
+        b"orangefs",
+        b"rclone",
+        b"s3fs",
+        b"smbfs",
+        b"smbnetfs",
+        b"sshfs",
+        b"webdav",
+    ];
+    const LOCAL_FUSE_DRIVERS: &[&[u8]] = &[
+        b"apfs-fuse",
+        b"cryfs",
+        b"encfs",
+        b"exfat",
+        b"fuse-overlayfs",
+        b"gocryptfs",
+        b"ntfs-3g",
+        b"squashfuse",
+    ];
+
+    let driver = name.strip_prefix(b"fuse.").unwrap_or(name);
+    // macFUSE can advertise MNT_LOCAL even for SSHFS. Its source can identify
+    // the driver (sshfs#host:/path) or directly name the remote (host:/path).
+    let source_driver = source.split(|&b| b == b'#').next().unwrap_or_default();
+    let remote_source = source.starts_with(b"//")
+        || source
+            .split(|&b| b == b'/')
+            .next()
+            .is_some_and(|host| host.len() > 1 && host.ends_with(b":"));
+    if remote_source
+        || NETWORK_DRIVERS.contains(&driver)
+        || NETWORK_DRIVERS.contains(&source_driver)
+    {
+        return Ok(true);
+    }
+    let fuse =
+        name.starts_with(b"fuse.") || matches!(name, b"fuse" | b"macfuse" | b"osxfuse" | b"fusefs");
+    let device_backed = source.starts_with(b"/dev/") && source != b"/dev/fuse";
+    if fuse
+        && !device_backed
+        && !LOCAL_FUSE_DRIVERS.contains(&driver)
+        && !LOCAL_FUSE_DRIVERS.contains(&source_driver)
+    {
+        return Err(io::Error::other(
+            "Cannot verify that the FUSE mount is local.",
+        ));
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_mountinfo_distinguishes_remote_and_local_fuse_on_the_same_host() -> io::Result<()> {
+        let mounts = b"21 1 0:47 / /secret rw - fuse.gocryptfs cipher rw\n\
+                       22 1 0:48 / /work\\040files rw shared:2 - fuse.sshfs host:/work rw\n\
+                       23 1 0:49 / /archive rw - fuse.afpfs server rw\n\
+                       24 1 0:50 / /unknown rw - fuse source rw\n";
+        assert!(classify_linux_mount(mounts, b"0:48")?);
+        assert!(classify_linux_mount(mounts, b"0:49")?);
+        assert!(!classify_linux_mount(mounts, b"0:47")?);
+        assert!(classify_linux_mount(mounts, b"0:50").is_err());
+        assert!(classify_linux_mount(mounts, b"0:99").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn remote_drivers_and_sources_are_recognized_in_mount_records() -> io::Result<()> {
+        let mounts = b"21 1 0:47 / /ceph rw - fuse.ceph-fuse ceph-fuse rw\n\
+                       22 1 0:48 / /shares rw - fuse.gvfsd-fuse gvfsd-fuse rw\n\
+                       23 1 0:49 / /data rw - lustre server:/data rw\n\
+                       24 1 0:50 / /remote rw - fuse.juicefs storage rw\n";
+        for device in [b"0:47", b"0:48", b"0:49", b"0:50"] {
+            assert!(classify_linux_mount(mounts, device)?);
+        }
+        for name in [b"nfs4".as_slice(), b"smbfs", b"afpfs", b"fuse.sshfs"] {
+            assert!(classify_mount(name, b"store")?);
+        }
+        assert!(classify_mount(b"macfuse", b"sshfs#user@host:/home")?);
+        assert!(classify_mount(b"macfuse", b"user@host:/home")?);
+        assert!(classify_mount(b"fuse.unknown", b"opaque").is_err());
+        assert!(!classify_mount(b"apfs", b"/dev/disk1s1")?);
+        Ok(())
+    }
+}
