@@ -186,9 +186,9 @@ fn execute(cli: Cli) -> Result<Response> {
             let project = store.project(cwd, project)?;
             let actor = birka_core::actor(cli.actor.as_deref())?;
             let body = body::read_new(body)?;
-            Ok(Response::Issue(Box::new(store.create_with_labels(
-                project, &actor, title, body, &labels,
-            )?)))
+            Ok(Response::Issue(Box::new(
+                store.create(project, &actor, title, body, &labels)?,
+            )))
         }
         Command::Change(command) => {
             let actor = birka_core::actor(cli.actor.as_deref())?;

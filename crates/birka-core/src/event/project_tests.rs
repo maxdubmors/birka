@@ -169,6 +169,7 @@ fn run_sequence(
         "actor",
         "Kept through rename".into(),
         String::new(),
+        &[],
     )?;
     for step in steps {
         if let Some(seen) = seen {

@@ -14,10 +14,18 @@ $ birka --json label create BUG
 ? 7
 {[..]"code":"invalid"[..]}
 
-$ birka label edit bug
+$ birka --json label create ' bug '
+? 7
+{[..]"code":"invalid"[..]}
+
+$ birka --json label edit bug
+? 2
+{[..]"code":"usage"[..]}
+
+$ birka label edit bug --color '#d22'
 Bug (#d22) — Needs a fix
 
-$ birka --json label edit Bgu
+$ birka --json label edit Bgu --color '#d22'
 ? 7
 {[..]"code":"invalid"[..]"suggestions":["Bug"][..]}
 

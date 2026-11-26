@@ -391,7 +391,7 @@ fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate:
             ..
         } => {
             return store
-                .create_with_labels(
+                .create(
                     store.project(cwd, None)?,
                     actor,
                     title.clone(),
@@ -462,7 +462,7 @@ fn rejected_edits_and_retries_preserve_the_last_committed_issue()
     let cwd = sandbox.root().join("project");
     let mut store = Store::open(&sandbox.root().join("data"))?;
     let project = store.init(&cwd, Some("Demo"), "owner")?;
-    let original = store.create(project.id, "owner", "Original".into(), "Draft".into())?;
+    let original = store.create(project.id, "owner", "Original".into(), "Draft".into(), &[])?;
     let target = store.issue_target(&cwd, None, "Demo#1")?;
     let edit = |title: &str, body: &str, if_revision| IssueChange::Edit {
         title: Some(title.into()),
@@ -503,7 +503,7 @@ fn a_state_change_records_its_comment_only_when_it_takes_effect()
     let cwd = sandbox.root().join("project");
     let mut store = Store::open(&sandbox.root().join("data"))?;
     let project = store.init(&cwd, Some("Demo"), "owner")?;
-    store.create(project.id, "owner", "Original".into(), String::new())?;
+    store.create(project.id, "owner", "Original".into(), String::new(), &[])?;
     let target = store.issue_target(&cwd, None, "1")?;
     let close = |reason| IssueChange::Close {
         reason,

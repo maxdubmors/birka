@@ -218,25 +218,13 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Allocates the next number in this Project and records the Issue.
+    /// Allocates the next number in this Project and records the Issue with
+    /// Labels from the same Project.
     ///
     /// # Errors
-    /// Returns an error for an empty title, a title with control characters or if the Store cannot commit.
+    /// Returns an error for an empty title, a title with control characters, an
+    /// unknown Label or if the Store cannot commit.
     pub fn create(
-        &mut self,
-        project: Uuid,
-        actor: &str,
-        title: String,
-        body: String,
-    ) -> Result<Issue> {
-        self.create_with_labels(project, actor, title, body, &[])
-    }
-
-    /// Creates an Issue with Labels from the same Project in one transaction.
-    ///
-    /// # Errors
-    /// Returns an error for an invalid title, an unknown Label or a Store failure.
-    pub fn create_with_labels(
         &mut self,
         project: Uuid,
         actor: &str,
@@ -338,13 +326,13 @@ mod tests {
         let dir = root.path().join("store");
         let mut store = Store::open(&dir)?;
         let project = store.init(root.path(), Some("Test"), "actor")?;
-        store.create(project.id, "actor", "First".into(), String::new())?;
+        store.create(project.id, "actor", "First".into(), String::new(), &[])?;
         let newer = rusqlite::Connection::open(dir.join("birka.db"))?;
         newer.pragma_update(None, "user_version", 999)?;
 
         for error in [
             store
-                .create(project.id, "actor", "Late".into(), String::new())
+                .create(project.id, "actor", "Late".into(), String::new(), &[])
                 .err(),
             store.init(&dir, Some("Late"), "actor").err(),
             store.view(root.path(), None, "1").err(),

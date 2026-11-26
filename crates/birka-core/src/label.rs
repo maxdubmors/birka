@@ -61,9 +61,10 @@ impl LabelChanges {
     }
 }
 
-// SQLite's built-in NOCASE only folds ASCII. Keep the display spelling separately.
+// SQLite's built-in NOCASE only folds ASCII. Surrounding spaces would let two
+// Labels look identical. Keep the display spelling separately.
 fn name_key(name: &str) -> String {
-    UniCase::new(name).to_folded_case()
+    UniCase::new(name.trim()).to_folded_case()
 }
 
 impl Label {
@@ -132,6 +133,7 @@ impl Label {
             )
             .with_hint("Pass a nonblank Label name without control characters."));
         }
+        self.name = self.name.trim().to_owned();
         if self
             .color
             .as_ref()
@@ -211,6 +213,8 @@ pub(crate) fn update_issue_labels(
     Ok(())
 }
 
+/// Bumps `updated_at` on Issues whose visible Labels change: all of them on
+/// delete (`new_name` is `None`), none on a metadata-only edit.
 fn touch_labeled_issues(
     tx: &Transaction<'_>,
     project: Uuid,
@@ -240,21 +244,19 @@ fn occupied(name: &str) -> Error {
 
 fn unknown_label(conn: &Connection, project: Uuid, name: &str) -> Result<Error> {
     let key = name_key(name);
-    let length = key.chars().count();
-    let tolerance = (length / 3).clamp(1, 3);
-    let mut select =
-        conn.prepare("SELECT name_key, name FROM labels WHERE project_id = ?1 ORDER BY name_key")?;
-    let mut rows = select.query([project])?;
-    let mut matches = Vec::new();
-    while let Some(row) = rows.next()? {
-        let candidate: String = row.get(0)?;
-        if length.abs_diff(candidate.chars().count()) <= tolerance {
-            let distance = strsim::osa_distance(&key, &candidate);
-            if distance <= tolerance {
-                matches.push((distance, row.get::<_, String>(1)?));
-            }
-        }
-    }
+    let tolerance = (key.chars().count() / 3).clamp(1, 3);
+    let mut matches = conn
+        .prepare("SELECT name_key, name FROM labels WHERE project_id = ?1 ORDER BY name_key")?
+        .query_map([project], |row| {
+            let candidate: String = row.get(0)?;
+            Ok((
+                strsim::osa_distance(&key, &candidate),
+                row.get::<_, String>(1)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    matches.retain(|(distance, _)| *distance <= tolerance);
+    // A stable sort keeps equally close names in name order.
     matches.sort_by_key(|(distance, _)| *distance);
     let suggestions: Vec<_> = matches.into_iter().take(3).map(|(_, name)| name).collect();
     let mut hint =

@@ -31,11 +31,12 @@ fn invalid_vocabulary_edits_leave_both_labels_intact() -> TestResult {
     let project = store
         .init(&sandbox.root().join("project"), Some("Demo"), "owner")?
         .id;
-    for name in ["Straße", "Blocker"] {
+    for name in ["Straße", " Blocker "] {
         store.create_label(project, "owner", label(name))?;
     }
     for invalid in [
         label("STRASSE"),
+        label(" strasse "),
         label("   "),
         label("a\nb"),
         Label {
@@ -73,7 +74,7 @@ fn vocabulary_changes_preserve_the_other_project_and_only_retry_the_same_rename(
     };
     for project in [here, there] {
         store.create_label(project, "owner", street.clone())?;
-        let issue = store.create_with_labels(
+        let issue = store.create(
             project,
             "writer",
             "Repair".into(),
@@ -164,13 +165,13 @@ fn issue_label_edits_are_atomic_and_content_revision_only_tracks_text() -> TestR
         store.create_label(project, "owner", label(name))?;
     }
     let create = |store: &mut Store, labels: &[String]| {
-        store.create_with_labels(project, "writer", "Original".into(), String::new(), labels)
+        store.create(project, "writer", "Original".into(), String::new(), labels)
     };
     let typo = create(&mut store, &["Bug".into(), "Ug Rent".into()])
         .err()
         .ok_or("unknown Label was accepted")?;
     assert_eq!(typo.code, ErrorCode::Invalid);
-    let original = create(&mut store, &["bug".into(), "BUG".into()])?;
+    let original = create(&mut store, &["bug".into(), " BUG ".into()])?;
     assert_eq!(original.number, 1);
     assert_eq!(original.labels, ["Bug"]);
     let target = store.issue_target(&cwd, None, "1")?;

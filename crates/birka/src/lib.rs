@@ -152,10 +152,12 @@ pub enum LabelCommand {
     /// Rename a Label or change its metadata.
     Edit {
         label: String,
-        #[arg(long)]
+        #[arg(long, required_unless_present_any = ["color", "description"])]
         name: Option<String>,
+        /// Set the color; an empty value clears it.
         #[arg(long)]
         color: Option<String>,
+        /// Set the description; an empty value clears it.
         #[arg(long)]
         description: Option<String>,
     },
