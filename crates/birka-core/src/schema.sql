@@ -4,6 +4,7 @@ CREATE TABLE projects (
 );
 
 -- Bindings are local to this machine and are never replayed from events.
+-- New keys start with NUL, followed by a directory or Git common directory + NUL + subtree.
 CREATE TABLE bindings (
     path       BLOB PRIMARY KEY NOT NULL,
     project_id BLOB NOT NULL REFERENCES projects(id)

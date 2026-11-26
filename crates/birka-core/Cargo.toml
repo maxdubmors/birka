@@ -10,5 +10,10 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+birka-testkit.workspace = true
+proptest.workspace = true
+proptest-state-machine.workspace = true
+
 [lints]
 workspace = true

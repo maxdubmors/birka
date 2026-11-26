@@ -5,10 +5,17 @@ use uuid::Uuid;
 
 use crate::Result;
 
+#[cfg(test)]
+mod project_tests;
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Event {
     ProjectCreated {
+        name: String,
+    },
+    ProjectRenamed {
+        old_name: String,
         name: String,
     },
     IssueCreated {
@@ -40,6 +47,12 @@ impl Event {
             Self::ProjectCreated { name } => {
                 tx.execute(
                     "INSERT INTO projects (id, name) VALUES (?1, ?2)",
+                    params![project, name],
+                )?;
+            }
+            Self::ProjectRenamed { name, .. } => {
+                tx.execute(
+                    "UPDATE projects SET name = ?2 WHERE id = ?1",
                     params![project, name],
                 )?;
             }
