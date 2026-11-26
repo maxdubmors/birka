@@ -1,13 +1,16 @@
 use std::{
-    env, fs,
+    env,
+    fmt::Write as _,
+    fs,
     io::{self, IsTerminal, Write},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use birka_core::{
     Binding, CurrentProject, Error, ErrorCode, Issue, Project, ProjectOverride, ProjectSource,
-    ProjectWithBindings, Result, Store,
+    ProjectWithBindings, Result, Store, StoreInfo,
 };
 use clap::{Parser, Subcommand, builder::NonEmptyStringValueParser};
 use serde::Serialize;
@@ -49,6 +52,17 @@ enum Command {
     },
     /// Read an Issue by number, Project-qualified number or full UUID.
     View { reference: String },
+    /// Inspect and maintain the Store.
+    #[command(subcommand)]
+    Store(StoreCommand),
+}
+
+#[derive(Subcommand)]
+enum StoreCommand {
+    /// Show the database path, schema version and size.
+    Info,
+    /// Rebuild the projection from the event log.
+    Rebuild,
 }
 
 #[derive(Subcommand)]
@@ -79,6 +93,10 @@ enum Response {
     Current(CurrentProject),
     Unbound(Binding),
     Issue(Box<Issue>),
+    StoreInfo(StoreInfo),
+    Rebuilt {
+        events_replayed: u64,
+    },
 }
 
 fn read_body(body: Option<String>, file: Option<&Path>) -> Result<String> {
@@ -113,6 +131,10 @@ fn execute(cli: Cli) -> Result<Response> {
             birka_version: env!("CARGO_PKG_VERSION"),
             sqlite_version: birka_core::sqlite_version(),
             update_hint: "Update through the original installation channel. Run brew upgrade birka or cargo binstall birka, update the AUR package, or rerun the installer.",
+        }),
+        Command::Store(StoreCommand::Info) => Ok(Response::StoreInfo(open_store()?.info()?)),
+        Command::Store(StoreCommand::Rebuild) => Ok(Response::Rebuilt {
+            events_replayed: open_store()?.rebuild()?,
         }),
         Command::Init { name } => {
             let mut store = open_store()?;
@@ -160,6 +182,42 @@ fn execute(cli: Cli) -> Result<Response> {
     }
 }
 
+/// Prepares stored text for a human reader. Printable text stays as is, and
+/// other control characters and bytes outside UTF-8 are escaped, so the text
+/// cannot drive the terminal. Multiline text also keeps tabs and line breaks,
+/// including CRLF. JSON output keeps the exact text instead.
+fn terminal_text(bytes: &[u8], multiline: bool) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        let mut chars = chunk.valid().chars().peekable();
+        while let Some(c) = chars.next() {
+            let layout = matches!(c, '\n' | '\t') || c == '\r' && chars.peek() == Some(&'\n');
+            if !c.is_control() || multiline && layout {
+                text.push(c);
+            } else {
+                text.extend(c.escape_default());
+            }
+        }
+        for byte in chunk.invalid() {
+            let _ = write!(text, "\\x{byte:02x}");
+        }
+    }
+    text
+}
+
+/// A binding as `project list` shows it and `project unbind` accepts it:
+/// `<repo>:<subtree>` inside a repository, the directory otherwise.
+fn binding_text(binding: &Binding) -> String {
+    let path = terminal_text(binding.display_path().as_os_str().as_bytes(), false);
+    match binding.repo_key() {
+        Some(repo) => format!(
+            "{}:{path}",
+            terminal_text(repo.as_os_str().as_bytes(), false)
+        ),
+        None => path,
+    }
+}
+
 fn write_response(response: &Response, json: bool) -> io::Result<()> {
     let mut out = io::stdout().lock();
     if json {
@@ -184,16 +242,28 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                     "birka {birka_version}\nSQLite {sqlite_version}\n{update_hint}"
                 )?;
             }
+            Response::StoreInfo(info) => {
+                writeln!(
+                    out,
+                    "Path: {}",
+                    terminal_text(info.path.as_os_str().as_bytes(), false)
+                )?;
+                writeln!(out, "Schema version: {}", info.user_version)?;
+                writeln!(out, "Size: {} bytes", info.size_bytes)?;
+            }
+            Response::Rebuilt { events_replayed } => {
+                writeln!(out, "Events replayed: {events_replayed}")?;
+            }
             Response::Project(p) => writeln!(out, "Project {cyan}{}{reset}", p.name)?,
             Response::Projects(projects) => {
                 for entry in projects {
                     writeln!(out, "Project {cyan}{}{reset}", entry.project.name)?;
                     for binding in &entry.bindings {
-                        writeln!(out, "  {binding}")?;
+                        writeln!(out, "  {}", binding_text(binding))?;
                     }
                 }
             }
-            Response::Unbound(binding) => writeln!(out, "Unbound {binding}")?,
+            Response::Unbound(binding) => writeln!(out, "Unbound {}", binding_text(binding))?,
             Response::Current(current) => {
                 let source = match current.source {
                     ProjectSource::Flag => "flag --project",
@@ -206,13 +276,13 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                     current.project.name
                 )?;
                 if let Some(binding) = &current.binding {
-                    writeln!(out, "  {binding}")?;
+                    writeln!(out, "  {}", binding_text(binding))?;
                 }
             }
             Response::Issue(i) => {
                 writeln!(out, "{cyan}#{}{reset} {} [{}]", i.number, i.title, i.state)?;
                 if !i.body.is_empty() {
-                    writeln!(out, "{}", i.body)?;
+                    writeln!(out, "{}", terminal_text(i.body.as_bytes(), true))?;
                 }
             }
         }
@@ -225,7 +295,12 @@ fn report(error: &Error, json: bool) -> ExitCode {
     if json {
         let _ = writeln!(err, "{}", serde_json::json!({ "error": error }));
     } else {
-        let _ = writeln!(err, "{error}");
+        // A message may quote a name from the command line or BIRKA_PROJECT.
+        let _ = writeln!(err, "{}", terminal_text(error.message.as_bytes(), false));
+        // The library's own words still help a human to find the cause.
+        if let Some(detail) = error.data.get("detail").and_then(|d| d.as_str()) {
+            let _ = writeln!(err, "{}", terminal_text(detail.as_bytes(), false));
+        }
         if let Some(hint) = &error.hint {
             let _ = writeln!(err, "{hint}");
         }

@@ -47,6 +47,12 @@ impl Error {
         self.hint = Some(hint.into());
         self
     }
+
+    pub(crate) fn context(mut self, message: impl Into<String>) -> Self {
+        self.data.entry("detail").or_insert(self.message.into());
+        self.message = message.into();
+        self
+    }
 }
 
 impl fmt::Display for Error {
@@ -57,6 +63,18 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    /// Keeps a library's text out of the contract: the caller gets one fixed
+    /// sentence, and the library's text goes to `data.detail`.
+    pub(crate) fn library(code: ErrorCode, message: &str, detail: impl fmt::Display) -> Self {
+        let mut error = Self::new(code, message);
+        error
+            .data
+            .insert("detail".into(), detail.to_string().into());
+        error
+    }
+}
+
 impl From<rusqlite::Error> for Error {
     fn from(error: rusqlite::Error) -> Self {
         use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
@@ -64,23 +82,61 @@ impl From<rusqlite::Error> for Error {
             error.sqlite_error_code(),
             Some(DatabaseBusy | DatabaseLocked)
         ) {
-            Self::new(ErrorCode::Busy, error.to_string()).with_hint("Retry the command.")
+            Self::library(ErrorCode::Busy, "The Store is busy.", error)
+                .with_hint("Retry the command.")
         } else {
-            Self::new(ErrorCode::Internal, error.to_string())
+            Self::library(ErrorCode::Internal, "The Store operation failed.", error)
         }
     }
 }
 
 impl From<serde_json::Error> for Error {
     fn from(error: serde_json::Error) -> Self {
-        Self::new(ErrorCode::Internal, error.to_string())
+        Self::library(
+            ErrorCode::Internal,
+            "A Store event cannot be encoded or decoded.",
+            error,
+        )
     }
 }
 
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
-        Self::new(ErrorCode::Internal, error.to_string())
+        Self::library(
+            ErrorCode::Internal,
+            "A file system operation failed.",
+            error,
+        )
     }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_errors_keep_their_text_out_of_the_message() -> std::result::Result<(), String> {
+        let Err(json) = serde_json::from_str::<u8>("not json") else {
+            return Err("the JSON must be rejected".into());
+        };
+        let errors = [
+            (
+                rusqlite::Error::InvalidQuery.to_string(),
+                Error::from(rusqlite::Error::InvalidQuery),
+            ),
+            (json.to_string(), Error::from(json)),
+            (
+                "disk\nfull".into(),
+                Error::from(io::Error::other("disk\nfull")),
+            ),
+        ];
+        for (detail, error) in errors {
+            assert_eq!(error.data.get("detail"), Some(&Value::from(detail.clone())));
+            assert!(!error.message.contains(&detail), "{}", error.message);
+            assert!(error.message.ends_with('.') && !error.message.contains('\n'));
+        }
+        Ok(())
+    }
+}

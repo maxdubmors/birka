@@ -5,7 +5,10 @@ use uuid::Uuid;
 
 use crate::{Error, ErrorCode, Result};
 
-#[derive(Debug, Serialize)]
+pub(crate) const PROJECT_ISSUES: &str =
+    "SELECT id, number, title, body, author, created_at FROM issues WHERE project_id = ?1";
+
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Issue {
     pub id: Uuid,
     pub number: i64,
@@ -31,7 +34,7 @@ pub struct Issue {
 }
 
 impl Issue {
-    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+    pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         let created_at: String = row.get("created_at")?;
         Ok(Self {
             id: row.get("id")?,
@@ -92,9 +95,7 @@ impl IssueKey {
             Self::Id(id) => ("id", id),
             Self::Number(number) => ("number", number),
         };
-        let sql = format!(
-            "SELECT id, number, title, body, author, created_at FROM issues WHERE project_id = ?1 AND {column} = ?2"
-        );
+        let sql = format!("{PROJECT_ISSUES} AND {column} = ?2");
         conn.query_row(&sql, params![project, value], Issue::from_row)
             .optional()?
             .ok_or_else(|| Error::new(ErrorCode::NotFound, "Issue not found."))

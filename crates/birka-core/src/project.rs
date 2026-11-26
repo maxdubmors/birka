@@ -100,7 +100,7 @@ fn named_project(conn: &Connection, name: &str) -> Result<Option<Project>> {
 fn unknown_project(name: &str) -> Error {
     Error::new(
         ErrorCode::ProjectNotFound,
-        format!("Project '{}' not found.", name.escape_debug()),
+        format!("Project '{name}' not found."),
     )
     .with_hint("Check the name with birka project list or run birka init.")
 }

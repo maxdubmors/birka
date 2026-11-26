@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
-    fmt, fs, io,
+    fs, io,
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf},
 };
@@ -60,7 +60,15 @@ fn invalid_unbind_path() -> Error {
 }
 
 impl Binding {
-    fn display_path(&self) -> &Path {
+    /// The Git common directory, or `None` for a plain directory.
+    #[must_use]
+    pub fn repo_key(&self) -> Option<&Path> {
+        self.repo_key.as_deref()
+    }
+
+    /// The subtree inside the repository (`.` for its root), or the directory.
+    #[must_use]
+    pub fn display_path(&self) -> &Path {
         if self.path.as_os_str().is_empty() {
             Path::new(".")
         } else {
@@ -221,19 +229,6 @@ impl Serialize for Binding {
         )?;
         fields.serialize_field("path", &self.display_path().to_string_lossy())?;
         fields.end()
-    }
-}
-
-impl fmt::Display for Binding {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(repo_key) = &self.repo_key {
-            write!(f, "{}:", repo_key.to_string_lossy().escape_debug())?;
-        }
-        write!(
-            f,
-            "{}",
-            self.display_path().to_string_lossy().escape_debug()
-        )
     }
 }
 

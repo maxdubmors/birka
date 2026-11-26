@@ -5,6 +5,8 @@ mod event;
 mod filesystem;
 mod issue;
 mod project;
+#[cfg(test)]
+mod state_machine;
 mod store;
 
 pub use binding::Binding;
@@ -13,4 +15,4 @@ pub use error::{Error, ErrorCode, Result};
 pub use issue::Issue;
 pub use project::{CurrentProject, ProjectOverride, ProjectSource, ProjectWithBindings};
 pub use rusqlite::version as sqlite_version;
-pub use store::{Project, Store};
+pub use store::{Project, Store, StoreInfo};

@@ -376,3 +376,30 @@ fn an_ambiguous_former_checkout_requires_its_listed_binding() -> TestResult {
     assert_eq!(dir.get("repo_key"), Some(&Value::Null));
     Ok(())
 }
+
+#[test]
+fn an_unknown_project_name_is_escaped_only_for_a_human() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let name = "\x1b[31mRed";
+    let human =
+        sandbox.run(
+            sandbox
+                .command(BIRKA)
+                .args(["--project", name, "project", "current"]),
+        )?;
+    assert_eq!(human.status.code(), Some(3));
+    let stderr = String::from_utf8(human.stderr)?;
+    assert!(!stderr.contains('\x1b'), "{stderr:?}");
+    assert!(stderr.contains(r"\u{1b}[31mRed"), "{stderr:?}");
+    let json = failure(
+        &run(
+            &sandbox,
+            sandbox.root(),
+            &["--project", name, "project", "current"],
+        )?,
+        3,
+        "project_not_found",
+    )?;
+    assert!(common::text(&json, "message")?.contains(name));
+    Ok(())
+}

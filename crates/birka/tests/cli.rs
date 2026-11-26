@@ -20,6 +20,206 @@ fn init_binds_the_directory_outside_the_working_copy() -> TestResult {
 }
 
 #[test]
+fn store_info_reports_the_database_file_version_and_size_without_a_project() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let info = success(&sandbox.run(sandbox.command(BIRKA).args(["store", "info", "--json"]))?)?;
+    let path = sandbox.root().join("data/birka.db").canonicalize()?;
+    assert_eq!(std::path::Path::new(text(&info, "path")?), path);
+    assert_eq!(info.get("user_version"), Some(&Value::from(2)));
+    let bytes = fs::metadata(path)?.len();
+    assert!(bytes > 0);
+    assert_eq!(info.get("size_bytes"), Some(&Value::from(bytes)));
+    Ok(())
+}
+
+#[test]
+fn store_info_prints_the_path_as_written_except_control_characters() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let dir = sandbox.root().join("o'brien \"путь\"\t\u{1b}[2J");
+    let output = sandbox.run(
+        sandbox
+            .command(BIRKA)
+            .env("BIRKA_DATA_DIR", &dir)
+            .args(["store", "info"]),
+    )?;
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(
+        stdout.contains(r#"/o'brien "путь"\t\u{1b}[2J/birka.db"#),
+        "{stdout}"
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg(target_os = "linux")] // APFS rejects non-UTF-8 names.
+fn store_info_preserves_a_non_utf8_path() -> TestResult {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let sandbox = Sandbox::new()?;
+    let dir = sandbox.root().join(OsStr::from_bytes(b"store-\xff"));
+    let run = |args: &[&str]| {
+        sandbox.run(
+            sandbox
+                .command(BIRKA)
+                .env("BIRKA_DATA_DIR", &dir)
+                .args(args),
+        )
+    };
+    let info = success(&run(&["store", "info", "--json"])?)?;
+    let path = dir.join("birka.db").canonicalize()?;
+    assert_eq!(
+        info.get("path"),
+        Some(&serde_json::to_value(path.as_os_str().as_bytes())?)
+    );
+    let output = run(&["store", "info"])?;
+    assert!(output.status.success());
+    assert!(String::from_utf8(output.stdout)?.contains(r"store-\xff/birka.db"));
+    Ok(())
+}
+
+#[test]
+fn rebuild_restores_the_projection_and_keeps_directory_bindings() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let run = |args: &[&str]| sandbox.run(sandbox.command(BIRKA).arg("--json").args(args));
+    let other_dir = sandbox.root().join("home");
+    let other = |args: &[&str]| {
+        sandbox.run(
+            sandbox
+                .command(BIRKA)
+                .current_dir(&other_dir)
+                .arg("--json")
+                .args(args),
+        )
+    };
+    success(&run(&["init", "Demo"])?)?;
+    success(&other(&["init", "Other"])?)?;
+    let created = success(&run(&[
+        "create", "--title", "Original", "--body", "line\r\n",
+    ])?)?;
+    let other_issue = success(&other(&["create", "--title", "Other Issue number one"])?)?;
+
+    // Inject drift that cannot be introduced through the CLI.
+    let info = success(&run(&["store", "info"])?)?;
+    rusqlite::Connection::open(text(&info, "path")?)?.execute_batch(
+        "UPDATE projects SET name = 'old-' || name;
+         DELETE FROM issues;",
+    )?;
+    failure(&run(&["view", "1"])?, 4, "not_found")?;
+    for _ in 0..2 {
+        let rebuilt = success(
+            &sandbox.run(
+                sandbox
+                    .command(BIRKA)
+                    .current_dir(sandbox.root())
+                    .env_remove("USER")
+                    .env_remove("BIRKA_ACTOR")
+                    .args(["store", "rebuild", "--json"]),
+            )?,
+        )?;
+        assert_eq!(rebuilt.get("events_replayed"), Some(&Value::from(4)));
+        assert_eq!(success(&run(&["view", "1"])?)?, created);
+        assert_eq!(success(&run(&["view", "Demo#1"])?)?, created);
+        assert_eq!(success(&other(&["view", "1"])?)?, other_issue);
+        assert_eq!(success(&run(&["view", "Other#1"])?)?, other_issue);
+    }
+    let next = success(&run(&["create", "--title", "Next"])?)?;
+    assert_eq!(next.get("number"), Some(&Value::from(2)));
+    Ok(())
+}
+
+#[test]
+fn failed_rebuild_preserves_the_original_projection() -> TestResult {
+    for (payload, message) in [
+        ("bad payload", "Cannot replay Store event 3."),
+        // Valid event for a missing Project. Its deferred reference fails at commit.
+        (
+            r#"{"kind":"issue_created","id":"00000000-0000-7000-8000-000000000001","number":1,"title":"Orphan","body":""}"#,
+            "Cannot commit the rebuilt Store.",
+        ),
+    ] {
+        let sandbox = Sandbox::new()?;
+        let run = |args: &[&str]| sandbox.run(sandbox.command(BIRKA).arg("--json").args(args));
+        success(&run(&["init"])?)?;
+        success(&run(&["create", "--title", "From the log"])?)?;
+        let info = success(&run(&["store", "info"])?)?;
+        let conn = rusqlite::Connection::open(text(&info, "path")?)?;
+        conn.execute("UPDATE issues SET title = 'Before rebuild'", [])?;
+        conn.execute(
+            "INSERT INTO events (id, project_id, at, actor, payload)
+             SELECT randomblob(16), randomblob(16), at, actor, ?1 FROM events WHERE seq = 2",
+            [payload],
+        )?;
+        let before = success(&run(&["view", "1"])?)?;
+        let error = failure(&run(&["store", "rebuild"])?, 1, "internal")?;
+        assert_eq!(text(&error, "message")?, message);
+        assert!(error.pointer("/data/detail").is_some_and(Value::is_string));
+        assert_eq!(success(&run(&["view", "1"])?)?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn rebuild_reports_a_busy_store_and_can_be_retried() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let run = |args: &[&str]| sandbox.run(sandbox.command(BIRKA).arg("--json").args(args));
+    let info = success(&run(&["store", "info"])?)?;
+    let mut conn = rusqlite::Connection::open(text(&info, "path")?)?;
+    let writer = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let error = failure(
+        &sandbox.run(
+            sandbox
+                .command(BIRKA)
+                .env("BIRKA_TEST_BUSY_TIMEOUT_MS", "0")
+                .args(["--json", "store", "rebuild"]),
+        )?,
+        8,
+        "busy",
+    )?;
+    assert_eq!(text(&error, "message")?, "The Store is busy.");
+    assert_eq!(text(&error, "hint")?, "Retry the command.");
+    writer.rollback()?;
+    success(&run(&["store", "rebuild"])?)?;
+    Ok(())
+}
+
+#[test]
+fn concurrent_rebuilds_preserve_every_confirmed_create() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let run = |args: &[&str]| sandbox.run(sandbox.command(BIRKA).arg("--json").args(args));
+    success(&run(&["init"])?)?;
+    std::thread::scope(|scope| -> TestResult {
+        let workers: Vec<_> = (0..8)
+            .map(|i| {
+                let run = &run;
+                scope.spawn(move || {
+                    if i % 2 == 0 {
+                        run(&["create", "--title", &format!("Issue from process {i}")])
+                    } else {
+                        run(&["store", "rebuild"])
+                    }
+                })
+            })
+            .collect();
+        let mut confirmed = Vec::new();
+        for (i, worker) in workers.into_iter().enumerate() {
+            let response = success(&worker.join().map_err(|_| "command worker panicked")??)?;
+            if i % 2 == 0 {
+                confirmed.push(response);
+            }
+        }
+        for issue in confirmed {
+            assert_eq!(success(&run(&["view", text(&issue, "id")?])?)?, issue);
+        }
+        Ok(())
+    })?;
+    let info = success(&run(&["store", "info"])?)?;
+    let conn = rusqlite::Connection::open(text(&info, "path")?)?;
+    let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    assert_eq!(integrity, "ok");
+    Ok(())
+}
+
+#[test]
 fn data_directory_uses_the_override_then_xdg_then_home() -> TestResult {
     let sandbox = Sandbox::new()?;
     let relative = sandbox.run(
@@ -204,6 +404,55 @@ fn view_resolves_each_spelling_to_the_persisted_issue() -> TestResult {
     let prefix = id.get(..18).ok_or("short id")?;
     let rejected = run(&["view", prefix, "--json"])?;
     failure(&rejected, 2, "usage")?;
+    Ok(())
+}
+
+#[test]
+fn a_library_failure_keeps_its_text_out_of_the_message() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let file = sandbox.root().join("not-a-directory");
+    fs::write(&file, "")?;
+    let run = |json: &[&str]| {
+        sandbox.run(
+            sandbox
+                .command(BIRKA)
+                .env("BIRKA_DATA_DIR", &file)
+                .args(json)
+                .args(["store", "info"]),
+        )
+    };
+    let error = failure(&run(&["--json"])?, 1, "internal")?;
+    let message = text(&error, "message")?;
+    let detail = error
+        .pointer("/data/detail")
+        .and_then(Value::as_str)
+        .ok_or("missing detail")?;
+    assert!(!message.contains(detail), "{message}");
+    let human = String::from_utf8(run(&[])?.stderr)?;
+    assert!(
+        human.starts_with(&format!("{message}\n{detail}\n")),
+        "{human}"
+    );
+    Ok(())
+}
+
+#[test]
+fn view_keeps_the_body_layout_but_escapes_terminal_control() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let run = |args: &[&str]| sandbox.run(sandbox.command(BIRKA).args(args));
+    let body = "Line one\r\n\tindented\n\u{1b}[2Jcleared\rover\u{9b}31m";
+    success(&run(&["--json", "init"])?)?;
+    success(&run(&[
+        "--json", "create", "--title", "Raw", "--body", body,
+    ])?)?;
+    let human = run(&["view", "1"])?;
+    assert!(human.status.success());
+    assert_eq!(
+        String::from_utf8(human.stdout)?,
+        "#1 Raw [open]\nLine one\r\n\tindented\n\\u{1b}[2Jcleared\\rover\\u{9b}31m\n"
+    );
+    let json = success(&run(&["view", "1", "--json"])?)?;
+    assert_eq!(text(&json, "body")?, body);
     Ok(())
 }
 

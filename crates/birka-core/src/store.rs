@@ -1,32 +1,71 @@
 use std::{
+    ffi::OsStr,
     fs,
-    path::Path,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
     process,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use uuid::Uuid;
 
 use crate::{
-    Error, ErrorCode, Issue, ProjectOverride, Result, binding::migrate_v1, event::Event,
-    filesystem::Filesystem, issue::IssueKey, project::resolve_project,
+    Error, ErrorCode, Issue, ProjectOverride, Result,
+    binding::migrate_v1,
+    event::Event,
+    filesystem::Filesystem,
+    issue::{IssueKey, PROJECT_ISSUES},
+    project::resolve_project,
 };
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Project {
     pub id: Uuid,
     pub name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StoreInfo {
+    /// JSON uses a string for UTF-8 paths and an array of bytes for other Unix paths.
+    #[serde(serialize_with = "serialize_path")]
+    pub path: PathBuf,
+    pub user_version: u32,
+    /// Logical database size in bytes, including committed pages still in the WAL.
+    pub size_bytes: i64,
+}
+
+fn serialize_path<S: Serializer>(
+    path: &Path,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    match path.to_str() {
+        Some(text) => serializer.serialize_str(text),
+        None => serializer.serialize_bytes(path.as_os_str().as_bytes()),
+    }
 }
 
 pub struct Store {
     pub(crate) conn: Connection,
 }
 
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SCHEMA_VERSION: u32 = 2;
 const MIN_SQLITE_VERSION: i32 = 3_051_003;
+
+/// How long a command waits for another writer. Test builds accept
+/// `BIRKA_TEST_BUSY_TIMEOUT_MS`, so a `busy` scenario fails at once instead of
+/// spending its deadline on the wait.
+fn busy_timeout() -> Duration {
+    #[cfg(feature = "testing")]
+    if let Some(ms) = std::env::var("BIRKA_TEST_BUSY_TIMEOUT_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_secs(5)
+}
 
 impl Store {
     /// Opens a connection to the Store, initializing a new Store if necessary.
@@ -53,10 +92,11 @@ impl Store {
         }
         let path = crate::filesystem::prepare_store_path(dir, classify_fs)?;
         let mut conn = Connection::open(path)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
+        let timeout = busy_timeout();
+        conn.busy_timeout(timeout)?;
         // Check before enabling WAL: a newer binary owns the journal mode of its Store.
         let version = supported_schema_version(&conn)?;
-        enable_wal(&mut conn)?;
+        enable_wal(&mut conn, timeout)?;
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
         if version < SCHEMA_VERSION {
             if version > 0 {
@@ -80,6 +120,75 @@ impl Store {
         let tx = Transaction::new_unchecked(&self.conn, behavior)?;
         supported_schema_version(&tx)?;
         Ok(tx)
+    }
+
+    /// Describes the open Store as seen by SQLite.
+    ///
+    /// # Errors
+    /// Returns an error if SQLite cannot read the database metadata.
+    pub fn info(&self) -> Result<StoreInfo> {
+        Ok(self.conn.query_row(
+            "SELECT file, user_version, page_count * page_size
+             FROM pragma_database_list, pragma_user_version, pragma_page_count, pragma_page_size
+             WHERE name = 'main'",
+            [],
+            |row| {
+                Ok(StoreInfo {
+                    path: PathBuf::from(OsStr::from_bytes(row.get_ref(0)?.as_bytes()?)),
+                    user_version: row.get(1)?,
+                    size_bytes: row.get(2)?,
+                })
+            },
+        )?)
+    }
+
+    /// Rebuilds the projection from the event log and returns the number of events replayed.
+    ///
+    /// # Errors
+    /// Returns an error and rolls back if any event or restored reference is invalid.
+    pub fn rebuild(&mut self) -> Result<u64> {
+        let tx = self.transaction(TransactionBehavior::Immediate)?;
+        // Bindings keep their foreign keys while their target Projects are recreated.
+        tx.execute_batch(
+            "PRAGMA defer_foreign_keys = ON;
+             DELETE FROM issues;
+             DELETE FROM projects;",
+        )?;
+        let replayed = Event::replay(&tx)?;
+        tx.commit()
+            .map_err(|e| Error::from(e).context("Cannot commit the rebuilt Store."))?;
+        Ok(replayed)
+    }
+
+    /// Reads all projected Projects in name order.
+    ///
+    /// # Errors
+    /// Returns an error if the projection cannot be read.
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        let mut select = self
+            .conn
+            .prepare("SELECT id, name FROM projects ORDER BY name")?;
+        Ok(select
+            .query_map([], |row| {
+                Ok(Project {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Reads all projected Issues in a Project in number order.
+    ///
+    /// # Errors
+    /// Returns an error if the projection cannot be read.
+    pub fn issues(&self, project: Uuid) -> Result<Vec<Issue>> {
+        let mut select = self
+            .conn
+            .prepare(&format!("{PROJECT_ISSUES} ORDER BY number"))?;
+        Ok(select
+            .query_map([project], Issue::from_row)?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Allocates the next number in this Project and records the Issue.
@@ -166,13 +275,13 @@ fn supported_schema_version(conn: &Connection) -> Result<u32> {
     Ok(version)
 }
 
-fn enable_wal(conn: &mut Connection) -> Result<()> {
-    let deadline = Instant::now() + BUSY_TIMEOUT;
+fn enable_wal(conn: &mut Connection, timeout: Duration) -> Result<()> {
+    let deadline = Instant::now() + timeout;
     loop {
         conn.busy_timeout(deadline.saturating_duration_since(Instant::now()))?;
         match conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0)) {
             Ok(mode) if mode == "wal" => {
-                conn.busy_timeout(BUSY_TIMEOUT)?;
+                conn.busy_timeout(timeout)?;
                 return Ok(());
             }
             Ok(_) => {
@@ -220,6 +329,7 @@ mod tests {
             store.init(&dir, Some("Late"), "actor").err(),
             store.view(root.path(), None, "1").err(),
             store.project(root.path(), None).err(),
+            store.rebuild().err(),
         ] {
             let error = error.ok_or("an operation used the newer Store schema")?;
             assert_eq!(error.code, crate::ErrorCode::Invalid);
@@ -298,6 +408,15 @@ mod tests {
         );
         assert!(!dir.exists());
         Store::open_with(&dir, 3_051_003, |_| Ok(Filesystem::Local))?;
+        Ok(())
+    }
+
+    #[test]
+    fn open_switches_a_new_store_to_wal() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(&root.path().join("store"))?;
+        let mode: String = store.conn.pragma_query_one(None, "journal_mode")?;
+        assert_eq!(mode, "wal");
         Ok(())
     }
 }
