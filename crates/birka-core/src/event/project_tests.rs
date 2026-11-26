@@ -63,6 +63,8 @@ enum Step {
     Bind,
     Unbind,
     Rename(&'static str),
+    /// Repeats the latest rename, as a client does after a lost response.
+    Retry(&'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -91,26 +93,51 @@ impl ReferenceStateMachine for Model {
             Just(Step::Unbind),
             Just(Step::Rename("First")),
             Just(Step::Rename("Second")),
-            Just(Step::Rename("SECOND"))
+            Just(Step::Rename("SECOND")),
+            Just(Step::Retry("Second")),
+            Just(Step::Retry("SECOND"))
         ]
         .boxed()
     }
 
     fn apply(mut model: Self, step: &Step) -> Self {
-        match *step {
-            Step::Bind => model.extra_bound = true,
-            Step::Unbind => model.extra_bound = false,
-            Step::Rename(new) if new != model.name => {
-                model.renames.push((model.name, new));
-                model.name = new;
+        let renamed = match *step {
+            Step::Bind => {
+                model.extra_bound = true;
+                None
             }
-            Step::Rename(_) => (),
+            Step::Unbind => {
+                model.extra_bound = false;
+                None
+            }
+            Step::Rename(new) => Some(new),
+            // A source that still names the Project is an ordinary rename.
+            Step::Retry(new) => model
+                .retried_source()
+                .eq_ignore_ascii_case(model.name)
+                .then_some(new),
+        };
+        if let Some(new) = renamed.filter(|&new| new != model.name) {
+            model.renames.push((model.name, new));
+            model.name = new;
         }
         model
     }
 }
 
 impl Model {
+    /// The source name of the latest rename, or a name no Project ever had.
+    fn retried_source(&self) -> &'static str {
+        self.renames.last().map_or("Ghost", |&(old, _)| old)
+    }
+
+    /// A retry succeeds as an ordinary rename, or when the Project carries
+    /// exactly the requested name after a rename from the given source.
+    fn accepts_retry(&self, new: &str) -> bool {
+        self.retried_source().eq_ignore_ascii_case(self.name)
+            || !self.renames.is_empty() && self.name == new
+    }
+
     fn check(
         &self,
         store: &Store,
@@ -169,7 +196,6 @@ fn run_sequence(
         "actor",
         "Kept through rename".into(),
         String::new(),
-        &[],
     )?;
     for step in steps {
         if let Some(seen) = seen {
@@ -184,6 +210,19 @@ fn run_sequence(
             }
             Step::Rename(new) => {
                 store.rename_project(model.name, new, "renamer")?;
+            }
+            Step::Retry(new) => {
+                let result = store.rename_project(model.retried_source(), new, "renamer");
+                if model.accepts_retry(new) {
+                    result?;
+                } else {
+                    assert_eq!(
+                        result.err().map(|e| e.code),
+                        Some(ErrorCode::ProjectNotFound),
+                        "retry {step:?} after {:?}",
+                        model.renames
+                    );
+                }
             }
         }
         model = Model::apply(model, step);

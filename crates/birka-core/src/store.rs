@@ -14,7 +14,7 @@ use crate::{
     config::RootRule,
     event::Event,
     filesystem::Filesystem,
-    issue::{IssueKey, IssueTarget, PROJECT_ISSUES, validate_title},
+    issue::{IssueKey, IssueTarget, PROJECT_ISSUES, RelationEdit, validate_title},
     label::resolve_names,
 };
 
@@ -176,6 +176,7 @@ impl Store {
              DELETE FROM issue_labels;
              DELETE FROM labels;
              DELETE FROM comments;
+             DELETE FROM issue_blockers;
              DELETE FROM issues;
              DELETE FROM projects;",
         )?;
@@ -210,27 +211,42 @@ impl Store {
     pub fn issues(&self, project: Uuid) -> Result<Vec<Issue>> {
         let mut select = self
             .conn
-            .prepare(&format!("{PROJECT_ISSUES} ORDER BY number"))?;
+            .prepare(&format!("{PROJECT_ISSUES} ORDER BY i.number"))?;
         Ok(select
             .query_map([project], |row| {
-                Issue::from_row(row, &self.conn)?.with_comments(&self.conn)
+                Issue::from_row(row)?.with_details(&self.conn)
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Allocates the next number in this Project and records the Issue with
-    /// Labels from the same Project.
+    /// Allocates the next number in this Project and records the Issue.
     ///
     /// # Errors
-    /// Returns an error for an empty title, a title with control characters, an
-    /// unknown Label or if the Store cannot commit.
+    /// Returns an error for an empty title, a title with control characters or if the Store cannot commit.
     pub fn create(
         &mut self,
         project: Uuid,
         actor: &str,
         title: String,
         body: String,
+    ) -> Result<Issue> {
+        self.create_with(project, actor, title, body, &[], &RelationEdit::default())
+    }
+
+    /// Creates an Issue with Labels and relations from the same Project in one
+    /// transaction. Removing blockers from a new Issue has no effect.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid Issue, an unknown Label, an invalid
+    /// relation or a Store failure.
+    pub fn create_with(
+        &mut self,
+        project: Uuid,
+        actor: &str,
+        title: String,
+        body: String,
         labels: &[String],
+        relations: &RelationEdit,
     ) -> Result<Issue> {
         validate_title(&title)?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
@@ -249,7 +265,8 @@ impl Store {
             labels,
         }
         .record(&tx, project, actor)?;
-        let issue = IssueKey::Id(id).lookup(&tx, project)?;
+        relations.record(&tx, project, actor, id, None)?;
+        let issue = IssueKey::Id(id).lookup(&tx, project)?.with_details(&tx)?;
         tx.commit()?;
         Ok(issue)
     }
@@ -326,13 +343,13 @@ mod tests {
         let dir = root.path().join("store");
         let mut store = Store::open(&dir)?;
         let project = store.init(root.path(), Some("Test"), "actor")?;
-        store.create(project.id, "actor", "First".into(), String::new(), &[])?;
+        store.create(project.id, "actor", "First".into(), String::new())?;
         let newer = rusqlite::Connection::open(dir.join("birka.db"))?;
         newer.pragma_update(None, "user_version", 999)?;
 
         for error in [
             store
-                .create(project.id, "actor", "Late".into(), String::new(), &[])
+                .create(project.id, "actor", "Late".into(), String::new())
                 .err(),
             store.init(&dir, Some("Late"), "actor").err(),
             store.view(root.path(), None, "1").err(),

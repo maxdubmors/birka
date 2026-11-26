@@ -21,7 +21,7 @@ pub struct LabelEdit {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LabelChanges {
     pub add: Vec<String>,
     pub remove: Vec<String>,
@@ -95,10 +95,11 @@ impl Label {
         &self,
         tx: &Transaction<'_>,
         project: Uuid,
-        key: &str,
+        old_name: &str,
         at: &str,
     ) -> Result<()> {
-        touch_labeled_issues(tx, project, key, Some(&self.name), at)?;
+        let key = name_key(old_name);
+        touch_labeled_issues(tx, project, &key, Some(&self.name), at)?;
         tx.query_row(
             "UPDATE labels SET name_key = ?3, name = ?4, color = ?5, description = ?6
              WHERE project_id = ?1 AND name_key = ?2 RETURNING name",
@@ -115,8 +116,9 @@ impl Label {
         Ok(())
     }
 
-    pub(crate) fn delete(tx: &Transaction<'_>, project: Uuid, key: &str, at: &str) -> Result<()> {
-        touch_labeled_issues(tx, project, key, None, at)?;
+    pub(crate) fn delete(tx: &Transaction<'_>, project: Uuid, name: &str, at: &str) -> Result<()> {
+        let key = name_key(name);
+        touch_labeled_issues(tx, project, &key, None, at)?;
         tx.query_row(
             "DELETE FROM labels WHERE project_id = ?1 AND name_key = ?2 RETURNING name",
             params![project, key],
@@ -182,15 +184,6 @@ pub(crate) fn resolve_names(
             None => Err(unknown_label(conn, project, name)?),
         })
         .collect()
-}
-
-pub(crate) fn issue_labels(conn: &Connection, id: Uuid) -> rusqlite::Result<Vec<String>> {
-    conn.prepare_cached(
-        "SELECT l.name FROM issue_labels i JOIN labels l USING (project_id, name_key)
-         WHERE i.issue_id = ?1 ORDER BY i.name_key",
-    )?
-    .query_map([id], |row| row.get(0))?
-    .collect()
 }
 
 pub(crate) fn update_issue_labels(
@@ -270,28 +263,27 @@ fn unknown_label(conn: &Connection, project: Uuid, name: &str) -> Result<Error> 
     Ok(error)
 }
 
-// Renames and deletes vacate a natural key. Metadata or case-only edits leave
-// its owner in place and must not hide a committed rename from a retry.
-fn last_vacated_label(
-    conn: &Connection,
-    project: Uuid,
-    key: &str,
-    other: Option<&str>,
-) -> Result<Option<Event>> {
-    let mut select = conn.prepare(
-        "SELECT payload FROM events WHERE project_id = ?1
-         AND payload ->> 'kind' IN ('label_edited', 'label_deleted')
-         AND payload ->> 'key' IN (?2, ?3) ORDER BY seq DESC",
-    )?;
-    let mut rows = select.query(params![project, key, other])?;
+/// The latest rename or delete that vacated one of `keys`. Metadata or
+/// case-only edits leave the owner in place and must not hide a committed
+/// rename from a retry.
+fn last_vacated_label(conn: &Connection, project: Uuid, keys: &[&str]) -> Result<Option<Event>> {
+    let mut select =
+        conn.prepare("SELECT payload FROM events WHERE project_id = ?1 ORDER BY seq DESC")?;
+    let mut rows = select.query([project])?;
     while let Some(row) = rows.next()? {
-        let event = serde_json::from_str(&row.get::<_, String>(0)?)?;
-        if let Event::LabelEdited { key, label } = &event
-            && *key == name_key(&label.name)
-        {
-            continue;
+        let event: Event = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        let vacated = match &event {
+            Event::LabelEdited { old_name, label }
+                if name_key(old_name) != name_key(&label.name) =>
+            {
+                name_key(old_name)
+            }
+            Event::LabelDeleted { name } => name_key(name),
+            _ => continue,
+        };
+        if keys.contains(&vacated.as_str()) {
+            return Ok(Some(event));
         }
-        return Ok(Some(event));
     }
     Ok(None)
 }
@@ -346,7 +338,7 @@ impl Store {
         let Some(current) = find_label(&tx, project, name)? else {
             if let Some(new) = &edit.name
                 && let Some(Event::LabelEdited { label: renamed, .. }) =
-                    last_vacated_label(&tx, project, &key, Some(&name_key(new)))?
+                    last_vacated_label(&tx, project, &[&key, &name_key(new)])?
                 && name_key(&renamed.name) == name_key(new)
                 && let Some(label) = find_label(&tx, project, new)?
                 && edit.apply(label.clone())? == label
@@ -363,7 +355,7 @@ impl Store {
             return Err(occupied(&label.name));
         }
         Event::LabelEdited {
-            key,
+            old_name: current.name,
             label: label.clone(),
         }
         .record(&tx, project, actor)?;
@@ -377,17 +369,16 @@ impl Store {
     /// Returns an error for an unknown Label or a Store failure.
     pub fn delete_label(&mut self, project: Uuid, actor: &str, name: &str) -> Result<()> {
         let tx = self.transaction(TransactionBehavior::Immediate)?;
-        let key = name_key(name);
-        if find_label(&tx, project, name)?.is_none() {
+        let Some(label) = find_label(&tx, project, name)? else {
             if matches!(
-                last_vacated_label(&tx, project, &key, None)?,
+                last_vacated_label(&tx, project, &[&name_key(name)])?,
                 Some(Event::LabelDeleted { .. })
             ) {
                 return Ok(());
             }
             return Err(unknown_label(&tx, project, name)?);
-        }
-        Event::LabelDeleted { key }.record(&tx, project, actor)?;
+        };
+        Event::LabelDeleted { name: label.name }.record(&tx, project, actor)?;
         tx.commit()?;
         Ok(())
     }

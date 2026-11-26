@@ -6,8 +6,8 @@ use std::{
 };
 
 use birka_core::{
-    Binding, CloseReason, CurrentProject, Error, Issue, Label, Project, ProjectWithBindings,
-    StoreInfo,
+    Binding, CloseReason, CurrentProject, Error, ErrorCode, HistoryEvent, HistoryQuery, Issue,
+    Label, Project, ProjectWithBindings, StoreInfo,
 };
 use clap::{Args, Parser, Subcommand, builder::NonEmptyStringValueParser};
 use serde::Serialize;
@@ -35,7 +35,7 @@ pub enum Invocation {
     /// Print issue tracker instructions for agents.
     Adapter,
     #[command(flatten)]
-    Command(Command),
+    Command(Box<Command>),
 }
 
 #[derive(Subcommand)]
@@ -59,22 +59,66 @@ pub enum Command {
         labels: Vec<String>,
         #[command(flatten)]
         body: BodyArgs,
+        /// Append the new Issue to this parent's children.
+        #[arg(long)]
+        parent: Option<String>,
+        /// An Issue that blocks the new Issue (repeat for multiple blockers).
+        #[arg(long)]
+        blocked_by: Vec<String>,
     },
     #[command(flatten)]
     Change(ChangeCommand),
     /// Read an Issue by number, Project-qualified number or full UUID.
     View { reference: String },
+    /// Show an Issue's history or read the event feed after a cursor.
+    History(HistoryArgs),
     /// Inspect and maintain the Store.
     #[command(subcommand)]
     Store(StoreCommand),
 }
 
+#[derive(Args)]
+pub struct HistoryArgs {
+    #[arg(required_unless_present = "since", conflicts_with = "since")]
+    reference: Option<String>,
+    /// With --json, return events after this Store sequence number (0 reads from the start).
+    #[arg(long, value_name = "SEQ", value_parser = clap::value_parser!(i64).range(0..))]
+    since: Option<i64>,
+    /// Include every Project in the feed.
+    // `requires` alone lets `history 1 --all-projects` through.
+    #[arg(long, requires = "since", conflicts_with = "reference")]
+    all_projects: bool,
+}
+
+impl HistoryArgs {
+    /// # Errors
+    /// Returns a usage error for a feed without JSON output.
+    pub fn query(&self, json: bool) -> birka_core::Result<HistoryQuery<'_>> {
+        if let Some(reference) = &self.reference {
+            return Ok(HistoryQuery::Issue(reference));
+        }
+        // Without a reference clap requires the cursor, but it checks
+        // subcommand requirements before propagating global flags like --json.
+        let (Some(seq), true) = (self.since, json) else {
+            return Err(
+                Error::new(ErrorCode::Usage, "The event feed requires JSON output.")
+                    .with_hint("Pass --json with birka history --since <seq>."),
+            );
+        };
+        Ok(if self.all_projects {
+            HistoryQuery::StoreSince(seq)
+        } else {
+            HistoryQuery::ProjectSince(seq)
+        })
+    }
+}
+
 #[derive(Subcommand)]
 pub enum ChangeCommand {
-    /// Change an Issue's title, body or Labels.
+    /// Change an Issue's content, Labels or relations.
     Edit {
         reference: String,
-        #[arg(long, required_unless_present_any = ["BodyArgs", "add_label", "remove_label"])]
+        #[arg(long, required_unless_present_any = ["BodyArgs", "add_label", "remove_label", "parent", "no_parent", "add_blocked_by", "remove_blocked_by"])]
         title: Option<String>,
         #[command(flatten)]
         body: BodyArgs,
@@ -87,6 +131,24 @@ pub enum ChangeCommand {
         /// Apply the edit only at this content revision.
         #[arg(long)]
         if_revision: Option<u64>,
+        /// Append this Issue to another parent's children.
+        #[arg(long, conflicts_with = "no_parent")]
+        parent: Option<String>,
+        /// Detach this Issue from its parent.
+        #[arg(long)]
+        no_parent: bool,
+        /// Add a blocker (repeat for multiple blockers).
+        #[arg(long)]
+        add_blocked_by: Vec<String>,
+        /// Remove a blocker (repeat for multiple blockers).
+        #[arg(long)]
+        remove_blocked_by: Vec<String>,
+    },
+    /// Reorder a child among its siblings.
+    Move {
+        reference: String,
+        #[command(flatten)]
+        to: MoveArgs,
     },
     /// Close an Issue, optionally recording an explanation.
     Close {
@@ -113,6 +175,33 @@ pub enum ChangeCommand {
         #[command(flatten)]
         body: BodyArgs,
     },
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+pub struct MoveArgs {
+    #[arg(long, value_name = "SIBLING")]
+    before: Option<String>,
+    #[arg(long, value_name = "SIBLING")]
+    after: Option<String>,
+    #[arg(long)]
+    first: bool,
+    #[arg(long)]
+    last: bool,
+}
+
+impl From<MoveArgs> for birka_core::MoveTo {
+    fn from(args: MoveArgs) -> Self {
+        if let Some(reference) = args.before {
+            Self::Before(reference)
+        } else if let Some(reference) = args.after {
+            Self::After(reference)
+        } else if args.first {
+            Self::First
+        } else {
+            Self::Last
+        }
+    }
 }
 
 #[derive(Args)]
@@ -207,6 +296,7 @@ pub enum Response {
     Current(CurrentProject),
     Unbound(Binding),
     Issue(Box<Issue>),
+    History(Vec<HistoryEvent>),
     StoreInfo(StoreInfo),
     Rebuilt {
         events_replayed: u64,

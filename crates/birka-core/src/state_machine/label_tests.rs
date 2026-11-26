@@ -1,7 +1,7 @@
 use birka_testkit::Sandbox;
 use serde_json::json;
 
-use crate::{ErrorCode, IssueChange, Label, LabelChanges, LabelEdit, Store};
+use crate::{ErrorCode, IssueChange, Label, LabelChanges, LabelEdit, RelationEdit, Store};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -74,12 +74,13 @@ fn vocabulary_changes_preserve_the_other_project_and_only_retry_the_same_rename(
     };
     for project in [here, there] {
         store.create_label(project, "owner", street.clone())?;
-        let issue = store.create(
+        let issue = store.create_with(
             project,
             "writer",
             "Repair".into(),
             String::new(),
             &["STRASSE".into()],
+            &RelationEdit::default(),
         )?;
         assert_eq!(issue.labels, ["Straße"]);
     }
@@ -165,7 +166,14 @@ fn issue_label_edits_are_atomic_and_content_revision_only_tracks_text() -> TestR
         store.create_label(project, "owner", label(name))?;
     }
     let create = |store: &mut Store, labels: &[String]| {
-        store.create(project, "writer", "Original".into(), String::new(), labels)
+        store.create_with(
+            project,
+            "writer",
+            "Original".into(),
+            String::new(),
+            labels,
+            &RelationEdit::default(),
+        )
     };
     let typo = create(&mut store, &["Bug".into(), "Ug Rent".into()])
         .err()
@@ -183,6 +191,7 @@ fn issue_label_edits_are_atomic_and_content_revision_only_tracks_text() -> TestR
             add: vec![add.into()],
             remove: vec![remove.into()],
         },
+        relations: RelationEdit::default(),
     };
     for rejected in [edit("urgent", "Bgu", 1), edit("BUG", "bug", 1)] {
         assert_code(
@@ -213,6 +222,7 @@ fn issue_label_edits_are_atomic_and_content_revision_only_tracks_text() -> TestR
         body: None,
         if_revision: None,
         labels: LabelChanges { add, remove },
+        relations: RelationEdit::default(),
     };
     let remove = change(vec![], vec!["BUG".into()]);
     let cleared = store.change_issue(&target, "writer", remove.clone())?;
@@ -257,5 +267,24 @@ fn unknown_labels_suggest_nearby_project_names_in_order() -> TestResult {
         assert!(hint.contains("birka label list"));
         assert_eq!(hint.contains("Similar Labels"), suggestions != json!([]));
     }
+    Ok(())
+}
+
+#[test]
+fn a_rename_retry_ignores_a_case_edit_of_an_unrelated_label() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut store = Store::open(&sandbox.root().join("data"))?;
+    let project = store
+        .init(&sandbox.root().join("project"), Some("Demo"), "owner")?
+        .id;
+    store.create_label(project, "owner", label("Old"))?;
+    store.delete_label(project, "owner", "Old")?;
+    store.create_label(project, "owner", label("New"))?;
+    store.edit_label(project, "owner", "new", rename("NEW"))?;
+    assert_code(
+        store.edit_label(project, "owner", "Old", rename("NEW")),
+        ErrorCode::Invalid,
+    );
+    assert_eq!(store.labels(project)?, [label("NEW")]);
     Ok(())
 }

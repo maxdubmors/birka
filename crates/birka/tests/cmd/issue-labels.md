@@ -53,6 +53,14 @@ $ birka edit 1 --remove-label Urgent
 #1 First [open]
 Labels: Defect
 
+$ birka history 1
+[..]  test-actor  #1 created: First
+Labels: Bug
+[..]  test-actor  #1 edited
+Added labels: Urgent
+[..]  test-actor  #1 edited
+Removed labels: Urgent
+
 $ birka label delete defect --yes
 Deleted label defect
 

@@ -52,6 +52,9 @@ Deleted label DEFECT
 $ birka label delete DEFECT --yes
 Deleted label DEFECT
 
+$ birka --json history --since 2
+[{"seq":3,[..]"kind":"label_edited","issue":null,"old_name":"Bug","label":{"name":"Defect","color":"#f00","description":"Needs a fix"}},{"seq":4,[..]"kind":"label_deleted","issue":null,"name":"Defect"}]
+
 $ birka store rebuild
 Events replayed: 4
 

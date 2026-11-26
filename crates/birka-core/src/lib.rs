@@ -4,6 +4,7 @@ mod context;
 mod error;
 mod event;
 mod filesystem;
+mod history;
 mod issue;
 mod label;
 mod project;
@@ -14,9 +15,10 @@ mod store;
 pub use binding::Binding;
 pub use context::{actor, data_dir};
 pub use error::{Error, ErrorCode, Result};
+pub use history::{HistoryEvent, HistoryKind, HistoryQuery};
 pub use issue::{
     Blocker, ChildIssue, CloseReason, Comment, ExternalRef, Issue, IssueChange, IssueRef,
-    IssueTarget,
+    IssueTarget, MoveTo, ParentChange, RelationEdit,
 };
 pub use label::{Label, LabelChanges, LabelEdit};
 pub use project::{CurrentProject, ProjectOverride, ProjectSource, ProjectWithBindings};

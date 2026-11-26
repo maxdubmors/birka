@@ -8,11 +8,35 @@ use uuid::Uuid;
 
 use crate::{
     Error, ErrorCode, LabelChanges, ProjectOverride, Result, Store, config::RootRule, event::Event,
-    label::issue_labels, project::resolve_project,
+    project::resolve_project,
 };
 
-pub(crate) const PROJECT_ISSUES: &str = "SELECT id, number, title, body, author, created_at,
-    updated_at, revision, close_reason, closed_at, assignee, claimed_at FROM issues WHERE project_id = ?1";
+pub(crate) mod relations;
+pub use relations::{MoveTo, ParentChange, RelationEdit};
+
+pub(crate) const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number,
+    (SELECT json_group_array(l.name ORDER BY l.name_key) FROM issue_labels il
+     JOIN labels l USING (project_id, name_key) WHERE il.issue_id = i.id) AS labels
+    FROM issues i LEFT JOIN issues p ON p.id = i.parent_id WHERE i.project_id = ?1";
+
+fn json_column<T: serde::de::DeserializeOwned>(row: &Row<'_>, name: &str) -> rusqlite::Result<T> {
+    let text: String = row.get(name)?;
+    serde_json::from_str(&text).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(
+            row.as_ref().column_index(name).unwrap_or_default(),
+            rusqlite::types::Type::Text,
+            e.into(),
+        )
+    })
+}
+
+fn issue_state(open: bool) -> &'static str {
+    if open { "open" } else { "closed" }
+}
+
+fn not_found() -> Error {
+    Error::new(ErrorCode::NotFound, "Issue not found.")
+}
 
 pub(crate) fn validate_title(title: &str) -> Result<()> {
     if title.trim().is_empty() || title.contains(char::is_control) {
@@ -89,7 +113,9 @@ pub struct Issue {
 }
 
 impl Issue {
-    pub(crate) fn with_comments(mut self, conn: &Connection) -> rusqlite::Result<Self> {
+    pub(crate) fn with_details(mut self, conn: &Connection) -> rusqlite::Result<Self> {
+        self.children = relations::children(conn, self.id)?;
+        (self.blocked_by, self.open_blockers) = relations::blockers(conn, self.id)?;
         let mut select = conn.prepare_cached(
             "SELECT id, author, at, body FROM comments WHERE issue_id = ?1 ORDER BY position",
         )?;
@@ -106,30 +132,32 @@ impl Issue {
         Ok(self)
     }
 
-    pub(crate) fn from_row(row: &Row<'_>, conn: &Connection) -> rusqlite::Result<Self> {
+    pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         let close_reason: Option<String> = row.get("close_reason")?;
-        let id = row.get("id")?;
+        let parent = match row.get("parent_id")? {
+            Some(id) => Some(IssueRef {
+                id,
+                number: row.get("parent_number")?,
+            }),
+            None => None,
+        };
         Ok(Self {
-            id,
+            id: row.get("id")?,
             number: row.get("number")?,
             title: row.get("title")?,
             body: row.get("body")?,
             author: row.get("author")?,
             updated_at: row.get("updated_at")?,
             created_at: row.get("created_at")?,
-            state: if close_reason.is_some() {
-                "closed"
-            } else {
-                "open"
-            },
+            state: issue_state(close_reason.is_none()),
             revision: row.get("revision")?,
             close_reason,
             closed_at: row.get("closed_at")?,
             assignee: row.get("assignee")?,
             claimed_at: row.get("claimed_at")?,
-            labels: issue_labels(conn, id)?,
-            parent: None,
-            position: None,
+            labels: json_column(row, "labels")?,
+            parent,
+            position: row.get("position")?,
             blocked_by: vec![],
             open_blockers: 0,
             external_refs: vec![],
@@ -146,7 +174,7 @@ pub(crate) enum IssueKey {
 
 /// An Issue reference scoped to a particular Project, even if its binding changes.
 pub struct IssueTarget {
-    project: Uuid,
+    pub(crate) project: Uuid,
     key: IssueKey,
 }
 
@@ -167,7 +195,11 @@ impl IssueTarget {
     }
 
     pub(crate) fn lookup(&self, conn: &Connection) -> Result<Issue> {
-        Ok(self.key.lookup(conn, self.project)?.with_comments(conn)?)
+        Ok(self.key.lookup(conn, self.project)?.with_details(conn)?)
+    }
+
+    pub(crate) fn id(&self, conn: &Connection) -> Result<Uuid> {
+        Ok(self.key.lookup(conn, self.project)?.id)
     }
 
     /// # Errors
@@ -199,7 +231,9 @@ impl IssueKey {
             ErrorCode::Usage,
             "Use an Issue number, #number, Project#number or full UUID.",
         )
-        .with_hint("For example, run birka view 1 or birka view 'Demo#1'."))
+        .with_hint(
+            "Replace the Issue reference in your command with a value such as 1 or 'Demo#1'.",
+        ))
     }
 
     pub(crate) fn lookup(&self, conn: &Connection, project: Uuid) -> Result<Issue> {
@@ -207,16 +241,14 @@ impl IssueKey {
             Self::Id(id) => ("id", id),
             Self::Number(number) => ("number", number),
         };
-        let sql = format!("{PROJECT_ISSUES} AND {column} = ?2");
-        conn.query_row(&sql, params![project, value], |row| {
-            Issue::from_row(row, conn)
-        })
-        .optional()?
-        .ok_or_else(|| Error::new(ErrorCode::NotFound, "Issue not found."))
+        let sql = format!("{PROJECT_ISSUES} AND i.{column} = ?2");
+        conn.query_row(&sql, params![project, value], Issue::from_row)
+            .optional()?
+            .ok_or_else(not_found)
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CloseReason {
     Completed,
@@ -224,7 +256,8 @@ pub enum CloseReason {
 }
 
 impl CloseReason {
-    pub(crate) fn as_str(self) -> &'static str {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Completed => "completed",
             Self::NotPlanned => "not_planned",
@@ -247,7 +280,9 @@ pub enum IssueChange {
         body: Option<String>,
         if_revision: Option<u64>,
         labels: LabelChanges,
+        relations: RelationEdit,
     },
+    Move(MoveTo),
     Close {
         reason: CloseReason,
         comment: Option<String>,
@@ -286,6 +321,7 @@ impl IssueChange {
                 body,
                 if_revision,
                 labels,
+                relations,
             } => {
                 if if_revision.is_some_and(|expected| expected != issue.revision) {
                     let mut error = Error::new(
@@ -313,8 +349,11 @@ impl IssueChange {
                     }
                     .record(tx, project, actor)?;
                 }
+                let parent = issue.parent.as_ref().map(|p| p.id);
+                relations.record(tx, project, actor, id, parent)?;
                 None
             }
+            Self::Move(to) => return relations::move_child(tx, project, actor, issue, &to),
             Self::Close { reason, comment } => {
                 if issue.close_reason.is_some() {
                     return Ok(());

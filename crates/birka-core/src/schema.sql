@@ -36,9 +36,25 @@ CREATE TABLE issues (
     closed_at    TEXT,
     assignee     TEXT,
     claimed_at   TEXT,
+    parent_id    BLOB REFERENCES issues(id),
+    position     INTEGER,
+    CHECK ((parent_id IS NULL) = (position IS NULL)),
+    CHECK (position > 0),
     UNIQUE (project_id, number),
     UNIQUE (project_id, id)
 );
+CREATE INDEX children_by_position ON issues(parent_id, position);
+
+CREATE TABLE issue_blockers (
+    issue_id   BLOB NOT NULL REFERENCES issues(id),
+    blocker_id BLOB NOT NULL REFERENCES issues(id),
+    PRIMARY KEY (issue_id, blocker_id),
+    CHECK (issue_id != blocker_id)
+);
+
+CREATE VIEW blocker_states AS
+    SELECT edge.issue_id, b.id, b.number, b.close_reason IS NULL AS is_open
+    FROM issue_blockers edge JOIN issues b ON b.id = edge.blocker_id;
 
 CREATE TABLE issue_labels (
     project_id BLOB NOT NULL,
@@ -70,6 +86,8 @@ CREATE TABLE events (
     actor      TEXT NOT NULL,
     payload    TEXT NOT NULL
 );
+-- Within each Project the index is ordered by rowid (the Store sequence).
+CREATE INDEX events_by_project ON events(project_id);
 CREATE TRIGGER events_no_update BEFORE UPDATE ON events
 BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events

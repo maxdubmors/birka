@@ -106,6 +106,10 @@ fn unknown_project(name: &str) -> Error {
     .with_hint("Check the name with birka project list or run birka init.")
 }
 
+pub(crate) fn project_by_name(conn: &Connection, name: &str) -> Result<Project> {
+    named_project(conn, name)?.ok_or_else(|| unknown_project(name))
+}
+
 fn bind_to(tx: &Transaction<'_>, binding: &Binding, project: Uuid) -> Result<()> {
     let [repo, path] = binding.key();
     let owner: Option<Uuid> = tx
@@ -197,7 +201,7 @@ impl Store {
     pub fn bind(&mut self, name: &str, path: &Path) -> Result<Project> {
         let binding = Binding::from_directory(&canonical_directory(path)?, &self.root_rules)?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
-        let project = named_project(&tx, name)?.ok_or_else(|| unknown_project(name))?;
+        let project = project_by_name(&tx, name)?;
         bind_to(&tx, &binding, project.id)?;
         tx.commit()?;
         Ok(project)
@@ -253,18 +257,14 @@ impl Store {
         let Some(project) = named_project(&tx, old)? else {
             // A retry after a committed rename must not accidentally succeed for
             // an unrelated Project which happens to have the requested new name.
-            return tx
-                .query_row(
-                    "SELECT p.id, p.name FROM projects p WHERE p.name = ?1 COLLATE BINARY AND (
-                    SELECT payload ->> 'old_name' FROM events
-                    WHERE project_id = p.id AND payload ->> 'kind' = 'project_renamed'
-                    ORDER BY seq DESC LIMIT 1
-                 ) = ?2 COLLATE NOCASE",
-                    params![name, normalize_name(old)],
-                    Project::from_row,
-                )
-                .optional()?
-                .ok_or_else(|| unknown_project(old));
+            let retried = match named_project(&tx, &name)? {
+                Some(project) if project.name == name => Event::previous_name(&tx, project.id)?
+                    // SQLite's NOCASE folds only ASCII, like the comparison here.
+                    .is_some_and(|previous| previous.eq_ignore_ascii_case(&normalize_name(old)))
+                    .then_some(project),
+                _ => None,
+            };
+            return retried.ok_or_else(|| unknown_project(old));
         };
         if project.name == name {
             return Ok(project);
@@ -322,7 +322,7 @@ pub(crate) fn resolve_project(
     rules: &[RootRule],
 ) -> Result<CurrentProject> {
     if let Some(ProjectOverride { name, source }) = explicit {
-        let project = named_project(conn, name)?.ok_or_else(|| unknown_project(name))?;
+        let project = project_by_name(conn, name)?;
         return Ok(CurrentProject {
             project,
             source,
