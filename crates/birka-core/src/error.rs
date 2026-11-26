@@ -47,6 +47,12 @@ impl Error {
         self.hint = Some(hint.into());
         self
     }
+
+    pub(crate) fn context(mut self, message: impl Into<String>) -> Self {
+        self.data.entry("detail").or_insert(self.message.into());
+        self.message = message.into();
+        self
+    }
 }
 
 impl fmt::Display for Error {
@@ -60,14 +66,18 @@ impl std::error::Error for Error {}
 impl From<rusqlite::Error> for Error {
     fn from(error: rusqlite::Error) -> Self {
         use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
-        if matches!(
+        let mut result = if matches!(
             error.sqlite_error_code(),
             Some(DatabaseBusy | DatabaseLocked)
         ) {
-            Self::new(ErrorCode::Busy, error.to_string()).with_hint("Retry the command.")
+            Self::new(ErrorCode::Busy, "The Store is busy.").with_hint("Retry the command.")
         } else {
-            Self::new(ErrorCode::Internal, error.to_string())
-        }
+            Self::new(ErrorCode::Internal, "The Store operation failed.")
+        };
+        result
+            .data
+            .insert("detail".into(), error.to_string().into());
+        result
     }
 }
 

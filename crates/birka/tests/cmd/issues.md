@@ -6,6 +6,9 @@ $ birka view 1
 No Project is bound to this directory.
 Run birka init or select a Project with --project.
 
+$ birka store rebuild
+Events replayed: 0
+
 $ birka init Demo
 Project Demo
 
@@ -24,6 +27,18 @@ Issue not found.
 $ birka create --title ''
 ? 7
 An Issue title must be a nonempty, single line without control characters.
+
+$ birka store info
+Path: [..]/birka.db
+Schema version: 1
+Size: [..] bytes
+
+$ birka store rebuild
+Events replayed: 2
+
+$ birka view 1
+#1 First Issue [open]
+Keep the Markdown.
 
 ```
 

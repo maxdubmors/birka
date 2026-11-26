@@ -1,11 +1,12 @@
 use std::{
     env, fs,
     io::{self, IsTerminal, Write},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
-use birka_core::{Error, ErrorCode, Issue, Project, Result, Store};
+use birka_core::{Error, ErrorCode, Issue, Project, Result, Store, StoreInfo};
 use clap::{Parser, Subcommand, builder::NonEmptyStringValueParser};
 use serde::Serialize;
 
@@ -43,6 +44,17 @@ enum Command {
     },
     /// Read an Issue by number, Project-qualified number or full UUID.
     View { reference: String },
+    /// Inspect and maintain the Store.
+    #[command(subcommand)]
+    Store(StoreCommand),
+}
+
+#[derive(Subcommand)]
+enum StoreCommand {
+    /// Show the database path, schema version and size.
+    Info,
+    /// Rebuild the projection from the event log.
+    Rebuild,
 }
 
 #[derive(Serialize)]
@@ -55,6 +67,10 @@ enum Response {
     },
     Project(Project),
     Issue(Box<Issue>),
+    StoreInfo(StoreInfo),
+    Rebuilt {
+        events_replayed: u64,
+    },
 }
 
 fn read_body(body: Option<String>, file: Option<&Path>) -> Result<String> {
@@ -88,6 +104,10 @@ fn execute(cli: Cli) -> Result<Response> {
             birka_version: env!("CARGO_PKG_VERSION"),
             sqlite_version: birka_core::sqlite_version(),
             update_hint: "Update through the original installation channel. Run brew upgrade birka or cargo binstall birka, update the AUR package, or rerun the installer.",
+        }),
+        Command::Store(StoreCommand::Info) => Ok(Response::StoreInfo(open_store()?.info()?)),
+        Command::Store(StoreCommand::Rebuild) => Ok(Response::Rebuilt {
+            events_replayed: open_store()?.rebuild()?,
         }),
         Command::Init { name } => {
             let mut store = open_store()?;
@@ -142,6 +162,21 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                     out,
                     "birka {birka_version}\nSQLite {sqlite_version}\n{update_hint}"
                 )?;
+            }
+            Response::StoreInfo(info) => {
+                match info.path.to_str() {
+                    Some(path) => writeln!(out, "Path: {}", path.escape_debug())?,
+                    None => writeln!(
+                        out,
+                        "Path: {}",
+                        info.path.as_os_str().as_bytes().escape_ascii()
+                    )?,
+                }
+                writeln!(out, "Schema version: {}", info.user_version)?;
+                writeln!(out, "Size: {} bytes", info.size_bytes)?;
+            }
+            Response::Rebuilt { events_replayed } => {
+                writeln!(out, "Events replayed: {events_replayed}")?;
             }
             Response::Project(p) => writeln!(out, "Project {cyan}{}{reset}", p.name)?,
             Response::Issue(i) => {
