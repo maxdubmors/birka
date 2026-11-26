@@ -49,6 +49,8 @@ CREATE TABLE events (
     actor      TEXT NOT NULL,
     payload    TEXT NOT NULL
 );
+-- Within each Project the index is ordered by rowid (the Store sequence).
+CREATE INDEX events_by_project ON events(project_id);
 CREATE TRIGGER events_no_update BEFORE UPDATE ON events
 BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events

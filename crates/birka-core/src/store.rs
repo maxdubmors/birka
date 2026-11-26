@@ -14,7 +14,7 @@ use crate::{
     config::RootRule,
     event::Event,
     filesystem::Filesystem,
-    issue::{IssueKey, IssueTarget, PROJECT_ISSUES, validate_title},
+    issue::{IssueKey, IssueTarget, SELECT_ISSUE, validate_title},
 };
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
@@ -205,9 +205,9 @@ impl Store {
     /// # Errors
     /// Returns an error if the projection cannot be read.
     pub fn issues(&self, project: Uuid) -> Result<Vec<Issue>> {
-        let mut select = self
-            .conn
-            .prepare(&format!("{PROJECT_ISSUES} ORDER BY number"))?;
+        let mut select = self.conn.prepare(&format!(
+            "{SELECT_ISSUE} WHERE project_id = ?1 ORDER BY number"
+        ))?;
         Ok(select
             .query_map([project], |row| {
                 Issue::from_row(row)?.with_comments(&self.conn)

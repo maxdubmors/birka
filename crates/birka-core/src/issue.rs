@@ -11,8 +11,8 @@ use crate::{
     project::resolve_project,
 };
 
-pub(crate) const PROJECT_ISSUES: &str = "SELECT id, number, title, body, author, created_at,
-    updated_at, revision, close_reason, closed_at, assignee, claimed_at FROM issues WHERE project_id = ?1";
+pub(crate) const SELECT_ISSUE: &str = "SELECT id, number, title, body, author, created_at,
+    updated_at, revision, close_reason, closed_at, assignee, claimed_at FROM issues";
 
 pub(crate) fn validate_title(title: &str) -> Result<()> {
     if title.trim().is_empty() || title.contains(char::is_control) {
@@ -145,7 +145,7 @@ pub(crate) enum IssueKey {
 
 /// An Issue reference scoped to a particular Project, even if its binding changes.
 pub struct IssueTarget {
-    project: Uuid,
+    pub(crate) project: Uuid,
     key: IssueKey,
 }
 
@@ -167,6 +167,13 @@ impl IssueTarget {
 
     pub(crate) fn lookup(&self, conn: &Connection) -> Result<Issue> {
         Ok(self.key.lookup(conn, self.project)?.with_comments(conn)?)
+    }
+
+    pub(crate) fn id(&self, conn: &Connection) -> Result<Uuid> {
+        self.key
+            .query_row(conn, self.project, "SELECT id FROM issues", |row| {
+                row.get(0)
+            })
     }
 
     /// # Errors
@@ -198,22 +205,34 @@ impl IssueKey {
             ErrorCode::Usage,
             "Use an Issue number, #number, Project#number or full UUID.",
         )
-        .with_hint("For example, run birka view 1 or birka view 'Demo#1'."))
+        .with_hint(
+            "Replace the Issue reference in your command with a value such as 1 or 'Demo#1'.",
+        ))
     }
 
     pub(crate) fn lookup(&self, conn: &Connection, project: Uuid) -> Result<Issue> {
+        self.query_row(conn, project, SELECT_ISSUE, Issue::from_row)
+    }
+
+    fn query_row<T>(
+        &self,
+        conn: &Connection,
+        project: Uuid,
+        select: &str,
+        read: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<T> {
         let (column, value): (_, &dyn ToSql) = match self {
             Self::Id(id) => ("id", id),
             Self::Number(number) => ("number", number),
         };
-        let sql = format!("{PROJECT_ISSUES} AND {column} = ?2");
-        conn.query_row(&sql, params![project, value], Issue::from_row)
+        let sql = format!("{select} WHERE project_id = ?1 AND {column} = ?2");
+        conn.query_row(&sql, params![project, value], read)
             .optional()?
             .ok_or_else(|| Error::new(ErrorCode::NotFound, "Issue not found."))
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CloseReason {
     Completed,
@@ -221,7 +240,8 @@ pub enum CloseReason {
 }
 
 impl CloseReason {
-    pub(crate) fn as_str(self) -> &'static str {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Completed => "completed",
             Self::NotPlanned => "not_planned",

@@ -634,6 +634,271 @@
       ]
     },
     {
+      "type": "array",
+      "items": {
+        "description": "An entry in the public history, ordered by its Store-local cursor.",
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          },
+          "project": {
+            "description": "The Project UUID stays the same across renames.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "string",
+                "const": "project_created"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "name"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "string",
+                "const": "project_renamed"
+              },
+              "name": {
+                "type": "string"
+              },
+              "old_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "old_name",
+              "name"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "issue_created"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "title",
+              "body"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "body": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "issue_edited"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "title",
+              "body"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "issue_closed"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "completed",
+                  "not_planned"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "issue_reopened"
+              }
+            },
+            "required": [
+              "kind",
+              "issue"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "comment_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "comment_added"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "comment_id",
+              "body"
+            ]
+          }
+        ],
+        "required": [
+          "seq",
+          "at",
+          "actor",
+          "project"
+        ]
+      }
+    },
+    {
       "type": "object",
       "properties": {
         "path": {

@@ -6,7 +6,8 @@ use std::{
 };
 
 use birka_core::{
-    Binding, CloseReason, CurrentProject, Error, Issue, Project, ProjectWithBindings, StoreInfo,
+    Binding, CloseReason, CurrentProject, Error, ErrorCode, HistoryEvent, HistoryQuery, Issue,
+    Project, ProjectWithBindings, StoreInfo,
 };
 use clap::{Args, Parser, Subcommand, builder::NonEmptyStringValueParser};
 use serde::Serialize;
@@ -57,9 +58,57 @@ pub enum Command {
     Change(ChangeCommand),
     /// Read an Issue by number, Project-qualified number or full UUID.
     View { reference: String },
+    /// Show an Issue's history or read the event feed after a cursor.
+    History(HistoryArgs),
     /// Inspect and maintain the Store.
     #[command(subcommand)]
     Store(StoreCommand),
+}
+
+#[derive(Args)]
+pub struct HistoryArgs {
+    #[arg(required_unless_present = "since", conflicts_with = "since")]
+    reference: Option<String>,
+    /// With --json, return events after this Store sequence number (0 reads from the start).
+    #[arg(long, value_name = "SEQ", allow_negative_numbers = true)]
+    since: Option<String>,
+    /// Include every Project in the feed.
+    #[arg(long, requires = "since", conflicts_with = "reference")]
+    all_projects: bool,
+}
+
+impl HistoryArgs {
+    /// # Errors
+    /// Returns a usage error for an invalid cursor or a feed without JSON output.
+    pub fn query(&self, json: bool) -> birka_core::Result<HistoryQuery<'_>> {
+        if let Some(reference) = self.reference.as_deref() {
+            return Ok(HistoryQuery::Issue(reference));
+        }
+        let seq = self
+            .since
+            .as_deref()
+            .and_then(|text| text.parse::<i64>().ok())
+            .filter(|&n| n >= 0)
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::Usage,
+                    "The event cursor must be an integer from 0 to 9223372036854775807.",
+                )
+                .with_hint("Pass --since 0 to start, or use the seq of the last processed event.")
+            })?;
+        // clap checks subcommand requirements before propagating global flags.
+        if !json {
+            return Err(
+                Error::new(ErrorCode::Usage, "The event feed requires JSON output.")
+                    .with_hint("Pass --json with birka history --since <seq>."),
+            );
+        }
+        Ok(if self.all_projects {
+            HistoryQuery::StoreSince(seq)
+        } else {
+            HistoryQuery::ProjectSince(seq)
+        })
+    }
 }
 
 #[derive(Subcommand)]
@@ -156,6 +205,7 @@ pub enum Response {
     Current(CurrentProject),
     Unbound(Binding),
     Issue(Box<Issue>),
+    History(Vec<HistoryEvent>),
     StoreInfo(StoreInfo),
     Rebuilt {
         events_replayed: u64,
