@@ -7,10 +7,6 @@ $ contract-error claim_conflict
 ? 5
 {[..]"code":"claim_conflict"[..]}
 
-$ contract-error revision_conflict
-? 6
-{[..]"code":"revision_conflict"[..]}
-
 $ contract-error frontier_empty
 ? 9
 {[..]"code":"frontier_empty"[..]}

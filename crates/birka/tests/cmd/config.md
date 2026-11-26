@@ -24,6 +24,10 @@ $ sh -c 'cd ../home && birka create --title Shared'
 $ birka view 1
 #1 Shared [open]
 
+$ sh -c 'cd ../home && birka close 1'
+#1 Shared [closed: completed]
+...
+
 $ birka project current
 Project Tools (binding)
   mono:.

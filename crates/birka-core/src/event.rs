@@ -3,7 +3,7 @@ use rusqlite::{Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::Result;
+use crate::{CloseReason, Error, ErrorCode, Result};
 
 #[cfg(test)]
 mod project_tests;
@@ -23,6 +23,24 @@ pub(crate) enum Event {
         number: i64,
         title: String,
         body: String,
+    },
+    IssueEdited {
+        id: Uuid,
+        title: Option<String>,
+        body: Option<String>,
+    },
+    IssueClosed {
+        id: Uuid,
+        reason: CloseReason,
+    },
+    IssueReopened {
+        id: Uuid,
+    },
+    CommentAdded {
+        issue_id: Uuid,
+        id: Uuid,
+        body: String,
+        standalone: bool,
     },
 }
 
@@ -52,6 +70,13 @@ impl Event {
     }
 
     pub(crate) fn record(&self, tx: &Transaction<'_>, project: Uuid, actor: &str) -> Result<()> {
+        if actor.is_empty() || actor.contains(char::is_control) {
+            return Err(Error::new(
+                ErrorCode::Invalid,
+                "An Actor must be nonempty and contain no control characters.",
+            )
+            .with_hint("Pass a single-line name with --actor or set BIRKA_ACTOR."));
+        }
         let at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         tx.execute(
             "INSERT INTO events (id, project_id, at, actor, payload) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -87,9 +112,50 @@ impl Event {
                 body,
             } => {
                 tx.execute(
-                    "INSERT INTO issues (id, project_id, number, title, body, author, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT INTO issues (id, project_id, number, title, body, author, created_at, updated_at, revision)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 1)",
                     params![id, project, number, title, body, actor, at],
+                )?;
+            }
+            Self::IssueEdited { id, title, body } => {
+                tx.query_row(
+                    "UPDATE issues SET title = COALESCE(?3, title), body = COALESCE(?4, body),
+                     updated_at = ?5, revision = revision + 1 WHERE project_id = ?1 AND id = ?2 RETURNING id",
+                    params![project, id, title, body, at],
+                    |_| Ok(()),
+                )?;
+            }
+            Self::IssueClosed { id, reason } => {
+                tx.query_row(
+                    "UPDATE issues SET close_reason = ?3, closed_at = ?4, updated_at = ?4
+                     WHERE project_id = ?1 AND id = ?2 RETURNING id",
+                    params![project, id, reason.as_str(), at],
+                    |_| Ok(()),
+                )?;
+            }
+            Self::IssueReopened { id } => {
+                tx.query_row(
+                    "UPDATE issues SET close_reason = NULL, closed_at = NULL, assignee = NULL,
+                     claimed_at = NULL, updated_at = ?3 WHERE project_id = ?1 AND id = ?2 RETURNING id",
+                    params![project, id, at],
+                    |_| Ok(()),
+                )?;
+            }
+            Self::CommentAdded {
+                issue_id,
+                id,
+                body,
+                standalone,
+            } => {
+                tx.query_row(
+                    "UPDATE issues SET updated_at = ?3 WHERE project_id = ?1 AND id = ?2 RETURNING id",
+                    params![project, issue_id, at],
+                    |_| Ok(()),
+                )?;
+                tx.execute(
+                    "INSERT INTO comments (id, issue_id, author, at, body, standalone)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![id, issue_id, actor, at, body, standalone],
                 )?;
             }
         }

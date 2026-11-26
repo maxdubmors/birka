@@ -16,11 +16,12 @@ libtest-mimic = "0.8"
 linux-raw-sys = "0.12"
 proptest = "1"
 proptest-state-machine = "0.9"
-rusqlite = { version = "0.43", features = ["bundled", "uuid"] }
+rusqlite = { version = "0.43", features = ["bundled", "fallible_uint", "uuid"] }
 rustix = { version = "1", features = ["process"] }
 schemars = { version = "1", features = ["uuid1"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+shlex = "2"
 tempfile = "3"
 toml = { version = "1.1", default-features = false, features = ["parse", "std"] }
 toml_parser = "1.1"

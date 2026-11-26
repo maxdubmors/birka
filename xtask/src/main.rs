@@ -4,7 +4,8 @@ use std::{
     collections::BTreeSet,
     env,
     ffi::OsStr,
-    fs, io,
+    fs,
+    io::{self, Write},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
@@ -214,16 +215,68 @@ fn git(root: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     }
 }
 
+fn merge_base(root: &Path, base: &str) -> io::Result<String> {
+    let commit = git(root, &["merge-base", base, "HEAD"])?;
+    Ok(String::from_utf8_lossy(&commit).trim().to_owned())
+}
+
+/// Builds `birka` at the merge base with `base` and prints its path, so a test
+/// for a fix can run against the binary without it (docs/agents/testing.md).
+/// The checkout is reused, and its own target directory keeps builds incremental.
+fn base_bin(root: &Path, base: &str) -> io::Result<()> {
+    let commit = merge_base(root, base)?;
+    let dir = root.join("target/base");
+    let src = dir.join("src");
+    let utf8 = |path: &Path| {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| io::Error::other(format!("non-UTF-8 path {}", path.display())))
+    };
+    git(root, &["worktree", "prune"])?;
+    if src.is_dir() {
+        git(
+            &src,
+            &["checkout", "--quiet", "--detach", "--force", &commit],
+        )?;
+    } else {
+        git(
+            root,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                &utf8(&src)?,
+                &commit,
+            ],
+        )?;
+    }
+    // Integration tests build the binary with the core's test hooks, so the base does too.
+    run_with(
+        &src,
+        &[
+            "build",
+            "--locked",
+            "--package",
+            "birka",
+            "--bin",
+            "birka",
+            "--features",
+            "birka-core/testing",
+        ],
+        &[("CARGO_TARGET_DIR", &utf8(&dir.join("target"))?)],
+    )?;
+    writeln!(io::stdout(), "{}", dir.join("target/debug/birka").display())
+}
+
 /// Mutates the lines of `birka-core` changed since the merge base with `base`,
 /// uncommitted edits included, and runs the core's own unit and state machine
 /// tests (ADR 0014). Untracked files are not in the diff until `git add`.
 fn mutants(root: &Path, base: &str) -> io::Result<()> {
     require(root, "mutants")?;
-    let merge_base = git(root, &["merge-base", base, "HEAD"])?;
-    let merge_base = String::from_utf8_lossy(&merge_base);
     let diff = git(
         root,
-        &["diff", merge_base.trim(), "--", "crates/birka-core"],
+        &["diff", &merge_base(root, base)?, "--", "crates/birka-core"],
     )?;
     if diff.is_empty() {
         eprintln!("birka-core has no changes since {base}: nothing to mutate.");
@@ -267,9 +320,11 @@ fn main() -> ExitCode {
         ["linux-check"] => linux_check(&root),
         ["mutants"] => mutants(&root, "origin/main"),
         ["mutants", base] => mutants(&root, base),
+        ["base-bin"] => base_bin(&root, "origin/main"),
+        ["base-bin", base] => base_bin(&root, base),
         _ => {
             eprintln!(
-                "Usage: cargo xtask <check|ci|schema|check-contract BASE|linux-check|mutants [base]>"
+                "Usage: cargo xtask <check|ci|schema|check-contract BASE|linux-check|mutants [base]|base-bin [base]>"
             );
             return ExitCode::from(2);
         }

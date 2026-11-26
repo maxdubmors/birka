@@ -13,12 +13,12 @@ fn config_preserves_non_utf8_filenames_and_identifies_them_in_human_output() -> 
     fs::create_dir(&dir)?;
     let file = dir.join(OsStr::from_bytes(b"plug-\xff.toml"));
     fs::write(&file, "serve.port = 4000\n")?;
-    let report = success(&sandbox.run(sandbox.command(BIRKA).args(["config", "--json"]))?)?;
+    let report = success(&sandbox.run(sandbox.command(&*BIRKA).args(["config", "--json"]))?)?;
     assert_eq!(
         report.pointer("/files/0"),
         Some(&json!(file.as_os_str().as_bytes()))
     );
-    let human = sandbox.run(sandbox.command(BIRKA).arg("config"))?;
+    let human = sandbox.run(sandbox.command(&*BIRKA).arg("config"))?;
     assert!(human.status.success());
     assert!(String::from_utf8(human.stdout)?.contains(r"plug-\xff.toml:1"));
     Ok(())
@@ -33,7 +33,7 @@ fn invalid_config_blocks_commands_before_opening_the_store_and_config_explains_e
         &file,
         "[serve]\nport=4040\nporrt=4041\n[actor]\nsessions=true\n",
     )?;
-    let run = |args: &[&str]| sandbox.run(sandbox.command(BIRKA).args(args));
+    let run = |args: &[&str]| sandbox.run(sandbox.command(&*BIRKA).args(args));
     for args in [
         &["init", "Demo", "--json"][..],
         &["version", "--json"],
@@ -94,7 +94,7 @@ fn an_empty_config_reports_defaults_and_the_selected_directory_without_opening_a
         (false, true, xdg.join("birka"), "xdg"),
         (false, false, home.join(".config/birka"), "default"),
     ] {
-        let mut cmd = sandbox.command(BIRKA);
+        let mut cmd = sandbox.command(&*BIRKA);
         if !explicit {
             cmd.env_remove("BIRKA_CONFIG_DIR");
         }

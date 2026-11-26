@@ -32,10 +32,11 @@ Issue not found.
 $ birka create --title ''
 ? 7
 An Issue title must be a nonempty, single line without control characters.
+Pass a nonempty, single-line title with --title.
 
 $ birka store info
 Path: [..]/birka.db
-Schema version: 2
+Schema version: 3
 Size: [..] bytes
 
 $ birka store rebuild

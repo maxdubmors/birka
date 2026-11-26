@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 fn run(sandbox: &Sandbox, cwd: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
     sandbox.run(
         sandbox
-            .command(BIRKA)
+            .command(&*BIRKA)
             .current_dir(cwd)
             .arg("--json")
             .args(args),
@@ -48,7 +48,7 @@ fn current_explains_the_winning_override_or_subtree() -> TestResult {
     )?;
     fs::write(child.join(".git/commondir"), "bad-path\n")?;
     for (flag, source, project) in [(None, "env", &outer), (Some("api"), "flag", &inner)] {
-        let mut command = sandbox.command(BIRKA);
+        let mut command = sandbox.command(&*BIRKA);
         command
             .current_dir(&alias)
             .env("BIRKA_PROJECT", "mono")
@@ -317,7 +317,7 @@ fn moved_repository_bindings_can_be_removed_without_recreating_the_old_checkout(
     for path in [old.clone(), old.join(".git:service")] {
         let result = sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .current_dir(&moved)
                 .args(["--json", "project", "unbind"])
                 .arg(path),
@@ -347,7 +347,7 @@ fn listing_a_newer_store_cannot_rewrite_its_bindings() -> TestResult {
     let db = rusqlite::Connection::open(sandbox.root().join("data/birka.db"))?;
     let original = dir.as_os_str().as_bytes();
     db.execute("UPDATE bindings SET path = ?1", [original])?;
-    db.pragma_update(None, "user_version", 3)?;
+    db.pragma_update(None, "user_version", 999)?;
     let error = failure(&run(&sandbox, &dir, &["project", "list"])?, 7, "invalid")?;
     assert!(common::text(&error, "hint")?.contains("Update birka"));
     assert_eq!(
@@ -384,7 +384,7 @@ fn an_unknown_project_name_is_escaped_only_for_a_human() -> TestResult {
     let human =
         sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .args(["--project", name, "project", "current"]),
         )?;
     assert_eq!(human.status.code(), Some(3));

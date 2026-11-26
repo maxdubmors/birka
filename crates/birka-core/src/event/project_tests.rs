@@ -42,6 +42,7 @@ fn replay(store: &mut Store, model: &Model) -> Result<(), Box<dyn Error>> {
                     assert_eq!(row.get_ref(1)?.as_str()?, "renamer");
                     renames.push((old_name, name));
                 }
+                _ => return Err("Project operation changed an Issue".into()),
             }
         }
     }

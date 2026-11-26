@@ -1,5 +1,8 @@
+mod body;
+mod config_output;
+
 use std::{
-    env, fs,
+    env,
     io::{self, IsTerminal, Write},
     os::unix::ffi::OsStrExt,
     path::Path,
@@ -7,33 +10,57 @@ use std::{
 };
 
 use birka::{
-    Cli, Command, Invocation, ProjectCommand, Response, StoreCommand, report, terminal_text,
+    ChangeCommand, Cli, Command, Invocation, ProjectCommand, Response, StoreCommand, report,
+    terminal_text,
 };
 use birka_core::{
-    Binding, Error, ErrorCode, ProjectOverride, ProjectSource, Result, Store, config::Config,
+    Binding, Error, ErrorCode, Issue, IssueChange, ProjectOverride, ProjectSource, Result, Store,
+    config::Config,
 };
 use clap::Parser;
 
-mod config_output;
-
-fn read_body(body: Option<String>, file: Option<&Path>) -> Result<String> {
-    match file {
-        None => Ok(body.unwrap_or_default()),
-        Some(path) if path == Path::new("-") => {
-            io::read_to_string(io::stdin().lock()).map_err(|e| {
-                Error::new(
-                    ErrorCode::Invalid,
-                    format!("Cannot read standard input: {e}"),
-                )
-            })
-        }
-        Some(path) => fs::read_to_string(path).map_err(|e| {
-            Error::new(
-                ErrorCode::Invalid,
-                format!("Cannot read {}: {e}", path.display()),
+fn change_issue(
+    store: &mut Store,
+    cwd: &Path,
+    project: Option<&str>,
+    actor: &str,
+    command: ChangeCommand,
+) -> Result<Issue> {
+    let resolve = |reference: &str| store.issue_target(cwd, project, reference);
+    let (target, change) = match command {
+        ChangeCommand::Edit {
+            reference,
+            title,
+            body,
+            if_revision,
+        } => {
+            let target = resolve(&reference)?;
+            let body = body::read(body, || Ok(target.read(store)?.body))?;
+            (
+                target,
+                IssueChange::Edit {
+                    title,
+                    body,
+                    if_revision,
+                },
             )
-        }),
-    }
+        }
+        ChangeCommand::Close {
+            reference,
+            reason,
+            comment,
+        } => (resolve(&reference)?, IssueChange::Close { reason, comment }),
+        ChangeCommand::Reopen { reference, comment } => {
+            (resolve(&reference)?, IssueChange::Reopen { comment })
+        }
+        ChangeCommand::Comment { reference, body } => (
+            resolve(&reference)?,
+            IssueChange::Comment {
+                body: body::read_new(body)?,
+            },
+        ),
+    };
+    store.change_issue(&target, actor, change)
 }
 
 fn execute(cli: Cli) -> Result<Response> {
@@ -91,18 +118,24 @@ fn execute(cli: Cli) -> Result<Response> {
                 open_store()?.rename_project(&old, &new, &actor)?,
             ))
         }
-        Command::Create {
-            title,
-            body,
-            body_file,
-        } => {
+        Command::Create { title, body } => {
             let mut store = open_store()?;
             let project = store.project(cwd, project)?;
             let actor = birka_core::actor(cli.actor.as_deref())?;
-            let body = read_body(body, body_file.as_deref())?;
+            let body = body::read_new(body)?;
             Ok(Response::Issue(Box::new(
                 store.create(project, &actor, title, body)?,
             )))
+        }
+        Command::Change(command) => {
+            let actor = birka_core::actor(cli.actor.as_deref())?;
+            Ok(Response::Issue(Box::new(change_issue(
+                &mut open_store()?,
+                cwd,
+                project,
+                &actor,
+                command,
+            )?)))
         }
         Command::View { reference } => Ok(Response::Issue(Box::new(
             open_store()?.view(cwd, project, &reference)?,
@@ -187,9 +220,22 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                 }
             }
             Response::Issue(i) => {
-                writeln!(out, "{cyan}#{}{reset} {} [{}]", i.number, i.title, i.state)?;
+                write!(out, "{cyan}#{}{reset} {} [{}", i.number, i.title, i.state)?;
+                if let Some(reason) = &i.close_reason {
+                    write!(out, ": {reason}")?;
+                }
+                writeln!(out, "]")?;
                 if !i.body.is_empty() {
                     writeln!(out, "{}", terminal_text(i.body.as_bytes(), true))?;
+                }
+                for comment in &i.comments {
+                    writeln!(
+                        out,
+                        "\n{} ({})",
+                        terminal_text(comment.author.as_bytes(), false),
+                        comment.at
+                    )?;
+                    writeln!(out, "{}", terminal_text(comment.body.as_bytes(), true))?;
                 }
             }
         }

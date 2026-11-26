@@ -27,7 +27,7 @@ fn required_fields<T: schemars::JsonSchema>(response: &Value) -> TestResult {
 #[test]
 fn init_binds_the_directory_outside_the_working_copy() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let project = success(&sandbox.run(sandbox.command(BIRKA).args(["init", "--json"]))?)?;
+    let project = success(&sandbox.run(sandbox.command(&*BIRKA).args(["init", "--json"]))?)?;
     required_fields::<birka_core::Project>(&project)?;
     assert_eq!(text(&project, "name")?, "project");
     assert_eq!(
@@ -41,10 +41,10 @@ fn init_binds_the_directory_outside_the_working_copy() -> TestResult {
 #[test]
 fn store_info_reports_the_database_file_version_and_size_without_a_project() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let info = success(&sandbox.run(sandbox.command(BIRKA).args(["store", "info", "--json"]))?)?;
+    let info = success(&sandbox.run(sandbox.command(&*BIRKA).args(["store", "info", "--json"]))?)?;
     let path = sandbox.root().join("data/birka.db").canonicalize()?;
     assert_eq!(std::path::Path::new(text(&info, "path")?), path);
-    assert_eq!(info.get("user_version"), Some(&Value::from(2)));
+    assert_eq!(info.get("user_version"), Some(&Value::from(3)));
     let bytes = fs::metadata(path)?.len();
     assert!(bytes > 0);
     assert_eq!(info.get("size_bytes"), Some(&Value::from(bytes)));
@@ -57,7 +57,7 @@ fn store_info_prints_the_path_as_written_except_control_characters() -> TestResu
     let dir = sandbox.root().join("o'brien \"путь\"\t\u{1b}[2J");
     let output = sandbox.run(
         sandbox
-            .command(BIRKA)
+            .command(&*BIRKA)
             .env("BIRKA_DATA_DIR", &dir)
             .args(["store", "info"]),
     )?;
@@ -79,7 +79,7 @@ fn store_info_preserves_a_non_utf8_path() -> TestResult {
     let run = |args: &[&str]| {
         sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .env("BIRKA_DATA_DIR", &dir)
                 .args(args),
         )
@@ -99,12 +99,12 @@ fn store_info_preserves_a_non_utf8_path() -> TestResult {
 #[test]
 fn rebuild_restores_the_projection_and_keeps_directory_bindings() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let run = |args: &[&str]| sandbox.run(sandbox.command(BIRKA).arg("--json").args(args));
+    let run = |args: &[&str]| sandbox.run(sandbox.command(&*BIRKA).arg("--json").args(args));
     let other_dir = sandbox.root().join("home");
     let other = |args: &[&str]| {
         sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .current_dir(&other_dir)
                 .arg("--json")
                 .args(args),
@@ -128,7 +128,7 @@ fn rebuild_restores_the_projection_and_keeps_directory_bindings() -> TestResult 
         let rebuilt = success(
             &sandbox.run(
                 sandbox
-                    .command(BIRKA)
+                    .command(&*BIRKA)
                     .current_dir(sandbox.root())
                     .env_remove("USER")
                     .env_remove("BIRKA_ACTOR")
@@ -157,7 +157,7 @@ fn failed_rebuild_preserves_the_original_projection() -> TestResult {
         ),
     ] {
         let sandbox = Sandbox::new()?;
-        let run = |args: &[&str]| sandbox.run(sandbox.command(BIRKA).arg("--json").args(args));
+        let run = |args: &[&str]| sandbox.run(sandbox.command(&*BIRKA).arg("--json").args(args));
         success(&run(&["init"])?)?;
         success(&run(&["create", "--title", "From the log"])?)?;
         let info = success(&run(&["store", "info"])?)?;
@@ -180,14 +180,14 @@ fn failed_rebuild_preserves_the_original_projection() -> TestResult {
 #[test]
 fn rebuild_reports_a_busy_store_and_can_be_retried() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let run = |args: &[&str]| sandbox.run(sandbox.command(BIRKA).arg("--json").args(args));
+    let run = |args: &[&str]| sandbox.run(sandbox.command(&*BIRKA).arg("--json").args(args));
     let info = success(&run(&["store", "info"])?)?;
     let mut conn = rusqlite::Connection::open(text(&info, "path")?)?;
     let writer = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let error = failure(
         &sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .env("BIRKA_TEST_BUSY_TIMEOUT_MS", "0")
                 .args(["--json", "store", "rebuild"]),
         )?,
@@ -204,7 +204,7 @@ fn rebuild_reports_a_busy_store_and_can_be_retried() -> TestResult {
 #[test]
 fn concurrent_rebuilds_preserve_every_confirmed_create() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let run = |args: &[&str]| sandbox.run(sandbox.command(BIRKA).arg("--json").args(args));
+    let run = |args: &[&str]| sandbox.run(sandbox.command(&*BIRKA).arg("--json").args(args));
     success(&run(&["init"])?)?;
     std::thread::scope(|scope| -> TestResult {
         let workers: Vec<_> = (0..8)
@@ -243,7 +243,7 @@ fn data_directory_uses_the_override_then_xdg_then_home() -> TestResult {
     let sandbox = Sandbox::new()?;
     let relative = sandbox.run(
         sandbox
-            .command(BIRKA)
+            .command(&*BIRKA)
             .env("BIRKA_DATA_DIR", "relative-store")
             .args(["init", "--json"]),
     )?;
@@ -256,7 +256,7 @@ fn data_directory_uses_the_override_then_xdg_then_home() -> TestResult {
         (None, false, sandbox.root().join("home/.local/share/birka")),
     ];
     for (xdg, use_override, expected) in locations {
-        let mut init = sandbox.command(BIRKA);
+        let mut init = sandbox.command(&*BIRKA);
         if let Some(xdg) = xdg {
             init.env("XDG_DATA_HOME", xdg);
         }
@@ -267,7 +267,7 @@ fn data_directory_uses_the_override_then_xdg_then_home() -> TestResult {
         let created = success(
             &sandbox.run(
                 sandbox
-                    .command(BIRKA)
+                    .command(&*BIRKA)
                     .env("BIRKA_DATA_DIR", expected)
                     .args(["--json", "create", "--title", "Same Store"]),
             )?,
@@ -284,7 +284,7 @@ fn an_unusable_store_path_explains_how_to_select_a_directory() -> TestResult {
     fs::write(&file, [])?;
     let output = sandbox.run(
         sandbox
-            .command(BIRKA)
+            .command(&*BIRKA)
             .env("BIRKA_DATA_DIR", file)
             .args(["init", "--json"]),
     )?;
@@ -302,7 +302,7 @@ fn version_reports_the_loaded_sqlite_even_without_a_usable_store() -> TestResult
     let sandbox = Sandbox::new()?;
     let output = sandbox.run(
         sandbox
-            .command(BIRKA)
+            .command(&*BIRKA)
             .env("BIRKA_DATA_DIR", "relative")
             .args(["version", "--json"]),
     )?;
@@ -316,7 +316,7 @@ fn version_reports_the_loaded_sqlite_even_without_a_usable_store() -> TestResult
 #[test]
 fn store_commands_enforce_the_packaged_sqlite_version() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let output = sandbox.run(sandbox.command(BIRKA).args(["init", "--json"]))?;
+    let output = sandbox.run(sandbox.command(&*BIRKA).args(["init", "--json"]))?;
     // Also run this contract against packager builds linked to a system SQLite.
     if rusqlite::version_number() < 3_051_003 {
         let error = failure(&output, 11, "sqlite_unsupported")?;
@@ -331,22 +331,22 @@ fn store_commands_enforce_the_packaged_sqlite_version() -> TestResult {
 #[test]
 fn a_newer_store_schema_is_refused_without_changing_the_database() -> TestResult {
     let sandbox = Sandbox::new()?;
-    success(&sandbox.run(sandbox.command(BIRKA).args(["init", "--json"]))?)?;
+    success(&sandbox.run(sandbox.command(&*BIRKA).args(["init", "--json"]))?)?;
     let path = sandbox.root().join("data/birka.db");
     for mode in ["delete", "wal"] {
         let future = rusqlite::Connection::open(&path)?;
         future.pragma_update(None, "journal_mode", mode)?;
-        future.pragma_update(None, "user_version", 3)?;
+        future.pragma_update(None, "user_version", 999)?;
         drop(future);
         let original = fs::read(&path)?;
 
         let output = sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .args(["create", "--title", "Too new", "--json"]),
         )?;
         let error = failure(&output, 7, "invalid")?;
-        assert!(text(&error, "message")?.contains("schema version 3"));
+        assert!(text(&error, "message")?.contains("schema version 999"));
         assert!(text(&error, "hint")?.contains("birka version"));
         assert!(fs::read(&path)? == original, "the database changed");
         assert_eq!(sandbox.root().join("data").read_dir()?.count(), 1, "{mode}");
@@ -360,7 +360,7 @@ fn simultaneous_commands_can_open_a_new_store() -> TestResult {
     std::thread::scope(|scope| {
         let commands: Vec<_> = (0..12)
             .map(|_| {
-                scope.spawn(|| sandbox.run(sandbox.command(BIRKA).args(["view", "1", "--json"])))
+                scope.spawn(|| sandbox.run(sandbox.command(&*BIRKA).args(["view", "1", "--json"])))
             })
             .collect();
         for command in commands {
@@ -374,8 +374,8 @@ fn simultaneous_commands_can_open_a_new_store() -> TestResult {
 #[test]
 fn create_returns_the_complete_new_issue() -> TestResult {
     let sandbox = Sandbox::new()?;
-    success(&sandbox.run(sandbox.command(BIRKA).args(["--json", "init", "demo"]))?)?;
-    let issue = success(&sandbox.run(sandbox.command(BIRKA).args([
+    success(&sandbox.run(sandbox.command(&*BIRKA).args(["--json", "init", "demo"]))?)?;
+    let issue = success(&sandbox.run(sandbox.command(&*BIRKA).args([
         "create",
         "--title",
         "First Issue",
@@ -410,7 +410,7 @@ fn create_returns_the_complete_new_issue() -> TestResult {
 #[test]
 fn view_resolves_each_spelling_to_the_persisted_issue() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let run = |args: &[&str]| sandbox.run(sandbox.command(BIRKA).args(args));
+    let run = |args: &[&str]| sandbox.run(sandbox.command(&*BIRKA).args(args));
     success(&run(&["--json", "init", "Demo"])?)?;
     let created = success(&run(&["--json", "create", "--title", "Stored"])?)?;
     let id = text(&created, "id")?;
@@ -436,7 +436,7 @@ fn a_library_failure_keeps_its_text_out_of_the_message() -> TestResult {
     let run = |json: &[&str]| {
         sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .env("BIRKA_DATA_DIR", &file)
                 .args(json)
                 .args(["store", "info"]),
@@ -460,7 +460,7 @@ fn a_library_failure_keeps_its_text_out_of_the_message() -> TestResult {
 #[test]
 fn view_keeps_the_body_layout_but_escapes_terminal_control() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let run = |args: &[&str]| sandbox.run(sandbox.command(BIRKA).args(args));
+    let run = |args: &[&str]| sandbox.run(sandbox.command(&*BIRKA).args(args));
     let body = "Line one\r\n\tindented\n\u{1b}[2Jcleared\rover\u{9b}31m";
     success(&run(&["--json", "init"])?)?;
     success(&run(&[
@@ -480,7 +480,7 @@ fn view_keeps_the_body_layout_but_escapes_terminal_control() -> TestResult {
 #[test]
 fn missing_project_and_parse_errors_use_stderr_and_the_documented_status() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let run = |args: &[&str]| sandbox.run(sandbox.command(BIRKA).args(args));
+    let run = |args: &[&str]| sandbox.run(sandbox.command(&*BIRKA).args(args));
     let error = failure(&run(&["--json", "view", "1"])?, 3, "project_not_found")?;
     assert!(text(&error, "hint")?.contains("birka init"));
     for args in [
@@ -521,7 +521,7 @@ fn init_without_a_usable_directory_name_asks_for_one() -> TestResult {
     fs::create_dir(&unnamed)?;
     let output = sandbox.run(
         sandbox
-            .command(BIRKA)
+            .command(&*BIRKA)
             .current_dir(&unnamed)
             .args(["init", "--json"]),
     )?;
@@ -533,11 +533,11 @@ fn init_without_a_usable_directory_name_asks_for_one() -> TestResult {
 #[test]
 fn a_reader_that_closes_early_is_not_an_error() -> TestResult {
     let sandbox = Sandbox::new()?;
-    success(&sandbox.run(sandbox.command(BIRKA).args(["init", "--json"]))?)?;
+    success(&sandbox.run(sandbox.command(&*BIRKA).args(["init", "--json"]))?)?;
     let body = "line\n".repeat(100_000);
     let file = sandbox.root().join("body.md");
     fs::write(&file, &body)?;
-    let mut create = sandbox.command(BIRKA);
+    let mut create = sandbox.command(&*BIRKA);
     create.args(["--json", "create", "--title", "Long", "--body-file"]);
     success(&sandbox.run(create.arg(&file))?)?;
     // The shell closes the pipe after one byte while birka is still writing.
@@ -549,7 +549,7 @@ fn a_reader_that_closes_early_is_not_an_error() -> TestResult {
                 "status=$({ { \"$0\" view 1; echo $? >&3; } | head -c 1 >/dev/null; } 3>&1);",
                 "exit \"$status\"",
             ))
-            .arg(BIRKA),
+            .arg(&*BIRKA),
     )?;
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
     assert!(output.status.success());
@@ -559,14 +559,14 @@ fn a_reader_that_closes_early_is_not_an_error() -> TestResult {
 #[test]
 fn body_files_and_stdin_preserve_markdown_and_actor_precedence() -> TestResult {
     let sandbox = Sandbox::new()?;
-    success(&sandbox.run(sandbox.command(BIRKA).args(["init", "--json"]))?)?;
+    success(&sandbox.run(sandbox.command(&*BIRKA).args(["init", "--json"]))?)?;
     let markdown = "Привет\r\n\r\n**без перевода строки**";
     let file = sandbox.root().join("body.md");
     fs::write(&file, markdown)?;
     let issue = success(
         &sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .args([
                     "--actor",
                     "writer",
@@ -584,7 +584,7 @@ fn body_files_and_stdin_preserve_markdown_and_actor_precedence() -> TestResult {
     let issue = success(
         &sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .env("BIRKA_ACTOR", "")
                 .args(["--json", "create", "--title", "Stdin", "--body-file", "-"])
                 .stdin(fs::File::open(file)?),
@@ -599,13 +599,13 @@ fn body_files_and_stdin_preserve_markdown_and_actor_precedence() -> TestResult {
 #[test]
 fn invalid_markdown_encoding_is_reported_for_both_body_sources() -> TestResult {
     let sandbox = Sandbox::new()?;
-    success(&sandbox.run(sandbox.command(BIRKA).args(["init", "--json"]))?)?;
+    success(&sandbox.run(sandbox.command(&*BIRKA).args(["init", "--json"]))?)?;
     let file = sandbox.root().join("body.md");
     fs::write(&file, [0xff])?;
     for source in [file.as_path(), std::path::Path::new("-")] {
         let output = sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .args(["create", "--json", "--title", "Body", "--body-file"])
                 .arg(source)
                 .stdin(fs::File::open(&file)?),
@@ -624,7 +624,7 @@ fn project_selection_and_numbers_are_scoped_to_each_project() -> TestResult {
     let run = |cwd: &std::path::Path, args: &[&str]| {
         sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .current_dir(cwd)
                 .arg("--json")
                 .args(args),
@@ -650,7 +650,7 @@ fn project_selection_and_numbers_are_scoped_to_each_project() -> TestResult {
     let selected = |args: &[&str]| {
         sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .current_dir(&unbound)
                 .env("BIRKA_PROJECT", "Inner")
                 .arg("--json")

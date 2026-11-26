@@ -5,8 +5,10 @@ use std::{
     process::ExitCode,
 };
 
-use birka_core::{Binding, CurrentProject, Error, Issue, Project, ProjectWithBindings, StoreInfo};
-use clap::{Parser, Subcommand, builder::NonEmptyStringValueParser};
+use birka_core::{
+    Binding, CloseReason, CurrentProject, Error, Issue, Project, ProjectWithBindings, StoreInfo,
+};
+use clap::{Args, Parser, Subcommand, builder::NonEmptyStringValueParser};
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -48,17 +50,70 @@ pub enum Command {
     Create {
         #[arg(long)]
         title: String,
-        #[arg(long, conflicts_with = "body_file")]
-        body: Option<String>,
-        /// Read Markdown from a file or from standard input (-).
-        #[arg(long)]
-        body_file: Option<PathBuf>,
+        #[command(flatten)]
+        body: BodyArgs,
     },
+    #[command(flatten)]
+    Change(ChangeCommand),
     /// Read an Issue by number, Project-qualified number or full UUID.
     View { reference: String },
     /// Inspect and maintain the Store.
     #[command(subcommand)]
     Store(StoreCommand),
+}
+
+#[derive(Subcommand)]
+pub enum ChangeCommand {
+    /// Change an Issue's title or body.
+    Edit {
+        reference: String,
+        #[arg(long, required_unless_present = "BodyArgs")]
+        title: Option<String>,
+        #[command(flatten)]
+        body: BodyArgs,
+        /// Apply the edit only at this content revision.
+        #[arg(long)]
+        if_revision: Option<u64>,
+    },
+    /// Close an Issue, optionally recording an explanation.
+    Close {
+        reference: String,
+        #[arg(
+            long,
+            default_value = "completed",
+            value_name = "completed|not_planned"
+        )]
+        reason: CloseReason,
+        #[arg(long)]
+        comment: Option<String>,
+    },
+    /// Reopen a closed Issue, optionally recording an explanation.
+    Reopen {
+        reference: String,
+        #[arg(long)]
+        comment: Option<String>,
+    },
+    /// Add a Markdown comment to an Issue.
+    Comment {
+        #[arg(requires = "BodyArgs")]
+        reference: String,
+        #[command(flatten)]
+        body: BodyArgs,
+    },
+}
+
+#[derive(Args)]
+#[group(multiple = false)]
+pub struct BodyArgs {
+    /// Use this Markdown text.
+    #[arg(long)]
+    pub body: Option<String>,
+    /// Read Markdown from a file or from piped standard input (-).
+    #[arg(long)]
+    pub body_file: Option<PathBuf>,
+    /// Open $EDITOR to compose the Markdown body.
+    #[arg(short = 'e', long)]
+    pub editor: bool,
 }
 
 #[derive(Subcommand)]
