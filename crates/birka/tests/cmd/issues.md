@@ -1,6 +1,11 @@
 # Working with an Issue in a directory
 
 ```console
+$ birka help view
+...
+Usage: birka view [OPTIONS] <REFERENCE>
+...
+
 $ birka view 1
 ? 3
 No Project is bound to this directory.

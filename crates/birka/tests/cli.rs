@@ -6,10 +6,29 @@ use birka_testkit::Sandbox;
 use common::{BIRKA, TestResult, failure, success, text};
 use serde_json::Value;
 
+// Validate the promised response of this command even when another command
+// still emits the full type and both would fit the combined response schema.
+fn required_fields<T: schemars::JsonSchema>(response: &Value) -> TestResult {
+    let schema = schemars::generate::SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<T>();
+    let required = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .ok_or("expected required object fields")?;
+    for field in required {
+        let name = field.as_str().ok_or("expected field name")?;
+        assert!(response.get(name).is_some(), "missing {name} in {response}");
+    }
+    Ok(())
+}
+
 #[test]
 fn init_binds_the_directory_outside_the_working_copy() -> TestResult {
     let sandbox = Sandbox::new()?;
     let project = success(&sandbox.run(sandbox.command(BIRKA).args(["init", "--json"]))?)?;
+    required_fields::<birka_core::Project>(&project)?;
     assert_eq!(text(&project, "name")?, "project");
     assert_eq!(
         uuid::Uuid::parse_str(text(&project, "id")?)?.get_version_num(),
@@ -365,6 +384,7 @@ fn create_returns_the_complete_new_issue() -> TestResult {
         "--json",
     ]))?)?;
     let id = text(&issue, "id")?;
+    required_fields::<birka_core::Issue>(&issue)?;
     assert_eq!(uuid::Uuid::parse_str(id)?.get_version_num(), 7);
     let at = text(&issue, "created_at")?;
     let timestamp = chrono::DateTime::parse_from_rfc3339(at)?;
@@ -396,6 +416,7 @@ fn view_resolves_each_spelling_to_the_persisted_issue() -> TestResult {
     let id = text(&created, "id")?;
     for reference in ["1", "#1", "demo#1", id] {
         let view = success(&run(&["view", reference, "--json"])?)?;
+        required_fields::<birka_core::Issue>(&view)?;
         assert_eq!(text(&view, "id")?, id);
         assert_eq!(text(&view, "title")?, "Stored");
         assert_eq!(view.get("children"), Some(&serde_json::json!([])));

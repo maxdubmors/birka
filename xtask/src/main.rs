@@ -1,3 +1,5 @@
+mod contract;
+
 use std::{
     collections::BTreeSet,
     env,
@@ -32,17 +34,20 @@ fn cargo(dir: &Path) -> Command {
 }
 
 fn run(dir: &Path, steps: &[&[&str]]) -> io::Result<()> {
-    for &step in steps {
-        eprintln!("{}: cargo {}", dir.display(), step.join(" "));
-        let status = cargo(dir).args(step).status()?;
-        if !status.success() {
-            return Err(io::Error::other(format!(
-                "cargo {} exited with {status}",
-                step.join(" ")
-            )));
-        }
+    steps.iter().try_for_each(|step| run_with(dir, step, &[]))
+}
+
+fn run_with(dir: &Path, step: &[&str], envs: &[(&str, &str)]) -> io::Result<()> {
+    eprintln!("{}: cargo {}", dir.display(), step.join(" "));
+    let status = cargo(dir).args(step).envs(envs.iter().copied()).status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "cargo {} exited with {status}",
+            step.join(" ")
+        )))
     }
-    Ok(())
 }
 
 struct Package {
@@ -252,14 +257,18 @@ fn main() -> ExitCode {
     let args: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
     let result = match args.as_deref().unwrap_or_default() {
         ["check"] => check(&root),
-        ["ci"] => {
-            require(&root, "nextest").and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST]))
-        }
+        ["ci"] => require(&root, "nextest")
+            .and_then(|()| contract::check_ci(&root))
+            .and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST])),
+        ["schema"] => contract::write_schemas(&root),
+        ["check-contract", base] => contract::check(&root, base),
         ["linux-check"] => linux_check(&root),
         ["mutants"] => mutants(&root, "origin/main"),
         ["mutants", base] => mutants(&root, base),
         _ => {
-            eprintln!("Usage: cargo xtask <check|ci|linux-check|mutants [base]>");
+            eprintln!(
+                "Usage: cargo xtask <check|ci|schema|check-contract BASE|linux-check|mutants [base]>"
+            );
             return ExitCode::from(2);
         }
     };
@@ -275,6 +284,56 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    /// Dependency lines that do not inherit from `[workspace.dependencies]`.
+    fn local_dependencies(manifest: &str) -> Vec<&str> {
+        let mut in_dependencies = false;
+        let mut local = Vec::new();
+        for line in manifest.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_dependencies = line.trim_end_matches(']').ends_with("dependencies");
+            } else if in_dependencies
+                && !line.is_empty()
+                && !line.starts_with('#')
+                && !line.contains("workspace = true")
+            {
+                local.push(line);
+            }
+        }
+        local
+    }
+
+    #[test]
+    fn a_version_in_a_member_manifest_is_reported() {
+        let manifest = "[dependencies]\nclap.workspace = true\n\n\
+                        [target.'cfg(unix)'.dev-dependencies]\nlibtest-mimic = \"0.8\"\n\n\
+                        [[test]]\nname = \"transcript\"\n";
+        assert_eq!(local_dependencies(manifest), ["libtest-mimic = \"0.8\""]);
+    }
+
+    #[test]
+    fn members_inherit_dependencies_and_xtask_does_not_build_the_product() -> io::Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let packages = packages(&root).ok_or_else(|| io::Error::other("cargo metadata failed"))?;
+        for package in &packages {
+            let manifest = fs::read_to_string(package.dir.join("Cargo.toml"))?;
+            let local = local_dependencies(&manifest);
+            assert!(
+                local.is_empty(),
+                "{}: move {local:?} to [workspace.dependencies]",
+                package.name
+            );
+        }
+        // A product crate here makes every cargo xtask call build SQLite first.
+        let xtask = packages.iter().find(|p| p.name == "xtask");
+        let deps: BTreeSet<_> = xtask.into_iter().flat_map(|p| &p.deps).collect();
+        assert_eq!(
+            deps,
+            BTreeSet::from([&"birka-testkit".into(), &"serde_json".into()])
+        );
+        Ok(())
+    }
 
     fn package(name: &str, dir: &str, deps: &[&str]) -> Package {
         Package {

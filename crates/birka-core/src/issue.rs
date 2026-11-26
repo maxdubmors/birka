@@ -1,6 +1,5 @@
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use serde::Serialize;
-use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{Error, ErrorCode, Result};
@@ -8,7 +7,44 @@ use crate::{Error, ErrorCode, Result};
 pub(crate) const PROJECT_ISSUES: &str =
     "SELECT id, number, title, body, author, created_at FROM issues WHERE project_id = ?1";
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
+pub struct IssueRef {
+    pub id: Uuid,
+    pub number: i64,
+}
+
+#[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
+pub struct Blocker {
+    #[serde(flatten)]
+    pub issue: IssueRef,
+    pub state: String,
+}
+
+#[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
+pub struct ChildIssue {
+    #[serde(flatten)]
+    pub issue: IssueRef,
+    pub title: String,
+    pub state: String,
+    pub assignee: Option<String>,
+    pub open_blockers: u64,
+}
+
+#[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
+pub struct Comment {
+    pub author: String,
+    pub at: String,
+    pub body: String,
+}
+
+#[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
+pub struct ExternalRef {
+    pub system: String,
+    pub key: String,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Issue {
     pub id: Uuid,
     pub number: i64,
@@ -24,13 +60,13 @@ pub struct Issue {
     pub assignee: Option<String>,
     pub claimed_at: Option<String>,
     pub labels: Vec<String>,
-    pub parent: Option<Value>,
+    pub parent: Option<IssueRef>,
     pub position: Option<i64>,
-    pub blocked_by: Vec<Value>,
+    pub blocked_by: Vec<Blocker>,
     pub open_blockers: u64,
-    pub external_refs: Vec<Value>,
-    pub comments: Vec<Value>,
-    pub children: Vec<Value>,
+    pub external_refs: Vec<ExternalRef>,
+    pub comments: Vec<Comment>,
+    pub children: Vec<ChildIssue>,
 }
 
 impl Issue {

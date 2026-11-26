@@ -1,2 +1,11 @@
 [profile.default]
 retries = 0
+# Sandbox kills a scenario after 10 s. SLOW marks a test close to that limit;
+# the transcripts already spend 5 s waiting on a locked Store.
+slow-timeout = { period = "7s" }
+
+# Property tests in the core library open a fresh Sandbox for every case, so
+# their total time is not bound by one Sandbox deadline.
+[[profile.default.overrides]]
+filter = "package(birka-core) & kind(lib)"
+slow-timeout = "60s"

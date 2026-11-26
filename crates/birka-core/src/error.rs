@@ -3,12 +3,22 @@ use std::{fmt, io};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-/// The CLI contract from ADR 0006. The variant determines both the JSON code
-/// (snake case) and the exit status (its discriminant).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[repr(u8)]
-pub enum ErrorCode {
+macro_rules! error_codes {
+    ($($code:ident = $status:literal),+ $(,)?) => {
+        /// The CLI contract from ADR 0006. The variant determines both the JSON code
+        /// (snake case) and the exit status (its discriminant).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize, schemars::JsonSchema)]
+        #[serde(rename_all = "snake_case")]
+        #[repr(u8)]
+        pub enum ErrorCode { $($code = $status),+ }
+
+        impl ErrorCode {
+            pub const ALL: &[Self] = &[$(Self::$code),+];
+        }
+    };
+}
+
+error_codes! {
     Internal = 1,
     Usage = 2,
     ProjectNotFound = 3,
@@ -24,7 +34,7 @@ pub enum ErrorCode {
     ImportConflict = 13,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct Error {
     pub code: ErrorCode,
     pub message: String,

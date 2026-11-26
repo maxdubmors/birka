@@ -1,0 +1,433 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Response",
+  "anyOf": [
+    {
+      "type": "object",
+      "properties": {
+        "birka_version": {
+          "type": "string"
+        },
+        "sqlite_version": {
+          "type": "string"
+        },
+        "update_hint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "birka_version",
+        "sqlite_version",
+        "update_hint"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ]
+    },
+    {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "bindings": {
+            "type": "array",
+            "items": {
+              "description": "A directory, or a subtree shared by all checkouts of one repository.",
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "repo_key": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "repo_key",
+                "path"
+              ]
+            }
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "bindings"
+        ]
+      }
+    },
+    {
+      "type": "object",
+      "properties": {
+        "binding": {
+          "description": "A directory, or a subtree shared by all checkouts of one repository.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "repo_key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "repo_key",
+            "path"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "flag",
+            "env",
+            "binding"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "source",
+        "binding"
+      ]
+    },
+    {
+      "description": "A directory, or a subtree shared by all checkouts of one repository.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "repo_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "repo_key",
+        "path"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "assignee": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "author": {
+          "type": "string"
+        },
+        "blocked_by": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "number": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "number",
+              "state"
+            ]
+          }
+        },
+        "body": {
+          "type": "string"
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "assignee": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "number": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "open_blockers": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "state": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "number",
+              "title",
+              "state",
+              "assignee",
+              "open_blockers"
+            ]
+          }
+        },
+        "claimed_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "close_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "closed_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "at": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "body": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "author",
+              "at",
+              "body"
+            ]
+          }
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "external_refs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "system": {
+                "type": "string"
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "system",
+              "key",
+              "url"
+            ]
+          }
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "number": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "open_blockers": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "parent": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "number": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "required": [
+            "id",
+            "number"
+          ]
+        },
+        "position": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "number",
+        "title",
+        "body",
+        "author",
+        "created_at",
+        "updated_at",
+        "state",
+        "revision",
+        "close_reason",
+        "closed_at",
+        "assignee",
+        "claimed_at",
+        "labels",
+        "parent",
+        "position",
+        "blocked_by",
+        "open_blockers",
+        "external_refs",
+        "comments",
+        "children"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "JSON uses a string for UTF-8 paths and an array of bytes for other Unix paths.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0
+              }
+            }
+          ]
+        },
+        "size_bytes": {
+          "description": "Logical database size in bytes, including committed pages still in the WAL.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "user_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "path",
+        "user_version",
+        "size_bytes"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "events_replayed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "events_replayed"
+      ]
+    }
+  ]
+}

@@ -7,13 +7,15 @@ use std::{
 };
 
 use rusqlite::{Row, Transaction, params};
-use serde::{Serialize, Serializer, ser::SerializeStruct};
+use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{Error, ErrorCode, Result};
 
 /// A directory, or a subtree shared by all checkouts of one repository.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+// JSON and its published schema both take the shape of `BindingJson`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, schemars::JsonSchema)]
+#[serde(into = "BindingJson")]
 pub struct Binding {
     repo_key: Option<PathBuf>,
     pub(crate) path: PathBuf,
@@ -221,15 +223,19 @@ pub(crate) fn migrate_v1(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-impl Serialize for Binding {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let mut fields = serializer.serialize_struct("Binding", 2)?;
-        fields.serialize_field(
-            "repo_key",
-            &self.repo_key.as_ref().map(|p| p.to_string_lossy()),
-        )?;
-        fields.serialize_field("path", &self.display_path().to_string_lossy())?;
-        fields.end()
+// Paths as text, with `.` for the root of a repository.
+#[derive(Serialize, schemars::JsonSchema)]
+struct BindingJson {
+    repo_key: Option<String>,
+    path: String,
+}
+
+impl From<Binding> for BindingJson {
+    fn from(binding: Binding) -> Self {
+        Self {
+            path: binding.display_path().to_string_lossy().into_owned(),
+            repo_key: binding.repo_key.map(|p| p.to_string_lossy().into_owned()),
+        }
     }
 }
 

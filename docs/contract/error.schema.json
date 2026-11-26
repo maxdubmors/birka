@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ErrorResponse",
+  "type": "object",
+  "properties": {
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The CLI contract from ADR 0006. The variant determines both the JSON code\n(snake case) and the exit status (its discriminant).",
+          "type": "string",
+          "enum": [
+            "internal",
+            "usage",
+            "project_not_found",
+            "not_found",
+            "claim_conflict",
+            "revision_conflict",
+            "invalid",
+            "busy",
+            "frontier_empty",
+            "config_invalid",
+            "sqlite_unsupported",
+            "source_unavailable",
+            "import_conflict"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "hint",
+        "data"
+      ]
+    }
+  },
+  "required": [
+    "error"
+  ]
+}

@@ -12,7 +12,7 @@ mod store;
 pub use binding::Binding;
 pub use context::{actor, data_dir};
 pub use error::{Error, ErrorCode, Result};
-pub use issue::Issue;
+pub use issue::{Blocker, ChildIssue, Comment, ExternalRef, Issue, IssueRef};
 pub use project::{CurrentProject, ProjectOverride, ProjectSource, ProjectWithBindings};
 pub use rusqlite::version as sqlite_version;
 pub use store::{Project, Store, StoreInfo};
