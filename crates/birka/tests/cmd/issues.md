@@ -30,7 +30,7 @@ An Issue title must be a nonempty, single line without control characters.
 
 $ birka store info
 Path: [..]/birka.db
-Schema version: 1
+Schema version: 2
 Size: [..] bytes
 
 $ birka store rebuild

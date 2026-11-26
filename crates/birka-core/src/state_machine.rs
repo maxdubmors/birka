@@ -37,17 +37,24 @@ impl ReferenceStateMachine for Model {
     }
 
     fn transitions(model: &Self) -> BoxedStrategy<Self::Transition> {
-        let event = if model.project.is_some() {
+        let event = if let Some(old_name) = model.project.clone() {
             let number = model.next_number();
-            ("[a-zA-Z0-9]{1,24}", "(?s).{0,32}")
-                .prop_map(move |(title, body)| Event::IssueCreated {
-                    // The Store allocates the id, and the model ignores it.
-                    id: Uuid::nil(),
-                    number,
-                    title,
-                    body,
-                })
-                .boxed()
+            prop_oneof![
+                ("[a-zA-Z0-9]{1,24}", "(?s).{0,32}").prop_map(move |(title, body)| {
+                    Event::IssueCreated {
+                        // The Store allocates the id, and the model ignores it.
+                        id: Uuid::nil(),
+                        number,
+                        title,
+                        body,
+                    }
+                }),
+                "[A-Za-z]{1,12}".prop_map(move |name| Event::ProjectRenamed {
+                    old_name: old_name.clone(),
+                    name,
+                }),
+            ]
+            .boxed()
         } else {
             "[A-Za-z]{1,12}"
                 .prop_map(|name| Event::ProjectCreated { name })
@@ -62,12 +69,18 @@ impl ReferenceStateMachine for Model {
             Event::IssueCreated { number, .. } => {
                 model.project.is_some() && *number == model.next_number()
             }
+            // Renaming to the same name records nothing, so it is not a step.
+            Event::ProjectRenamed { old_name, name } => {
+                model.project.as_ref() == Some(old_name) && name != old_name
+            }
         }
     }
 
     fn apply(mut model: Self, (actor, event): &Self::Transition) -> Self {
         match event {
-            Event::ProjectCreated { name } => model.project = Some(name.clone()),
+            Event::ProjectCreated { name } | Event::ProjectRenamed { name, .. } => {
+                model.project = Some(name.clone());
+            }
             Event::IssueCreated {
                 id: _,
                 number,
@@ -129,6 +142,9 @@ fn check_sequence(
             Event::IssueCreated { title, body, .. } => {
                 let project = store.project(&cwd, None)?;
                 store.create(project, actor, title.clone(), body.clone())?;
+            }
+            Event::ProjectRenamed { old_name, name } => {
+                store.rename_project(old_name, name, actor)?;
             }
         }
         model = Model::apply(model, &step);

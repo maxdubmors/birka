@@ -1,0 +1,405 @@
+mod common;
+
+use std::{fs, os::unix::fs::symlink, path::Path};
+
+use birka_testkit::Sandbox;
+use common::{BIRKA, TestResult, failure, success};
+use serde_json::{Value, json};
+
+fn run(sandbox: &Sandbox, cwd: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+    sandbox.run(
+        sandbox
+            .command(BIRKA)
+            .current_dir(cwd)
+            .arg("--json")
+            .args(args),
+    )
+}
+
+#[test]
+fn current_explains_the_winning_override_or_subtree() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.root().join("project").canonicalize()?;
+    let service = root.join("service");
+    let child = service.join("src");
+    let sibling = root.join("service-tools");
+    sandbox.git(&root, &["init", "-q"])?;
+    fs::create_dir_all(&child)?;
+    fs::create_dir(&sibling)?;
+    let alias = sandbox.root().join("alias");
+    symlink(&child, &alias)?;
+    let outer = success(&run(&sandbox, &root, &["init", "Mono"])?)?;
+    let inner = success(&run(&sandbox, &service, &["init", "API"])?)?;
+    for (dir, project, path) in [(&alias, &inner, "service"), (&sibling, &outer, ".")] {
+        let current = success(&run(&sandbox, dir, &["project", "current"])?)?;
+        assert_eq!(current.get("id"), project.get("id"));
+        assert_eq!(current.get("source"), Some(&json!("binding")));
+        assert_eq!(
+            current.get("binding"),
+            Some(&json!({"repo_key": root.join(".git"), "path": path}))
+        );
+    }
+    // An inner repository is a new namespace. Explicit choices bypass discovery.
+    sandbox.git(&child, &["init", "-q"])?;
+    failure(
+        &run(&sandbox, &alias, &["project", "current"])?,
+        3,
+        "project_not_found",
+    )?;
+    fs::write(child.join(".git/commondir"), "bad-path\n")?;
+    for (flag, source, project) in [(None, "env", &outer), (Some("api"), "flag", &inner)] {
+        let mut command = sandbox.command(BIRKA);
+        command
+            .current_dir(&alias)
+            .env("BIRKA_PROJECT", "mono")
+            .args(["project", "current", "--json"]);
+        if let Some(name) = flag {
+            command.args(["--project", name]);
+        }
+        let current = success(&sandbox.run(&mut command)?)?;
+        assert_eq!(current.get("id"), project.get("id"));
+        assert_eq!(current.get("source"), Some(&json!(source)));
+        assert_eq!(current.get("binding"), Some(&Value::Null));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_existing_project_can_bind_another_directory_without_taking_an_occupied_binding() -> TestResult
+{
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.root().join("project");
+    let extra = sandbox.root().join("home");
+    let child = extra.join("child");
+    fs::create_dir(&child)?;
+    let project = success(&run(&sandbox, &root, &["init", "Alpha One"])?)?;
+    let other = success(&run(&sandbox, &child, &["init", "Other"])?)?;
+    for dir in [&root, &extra] {
+        let args = if dir == &root {
+            vec!["project", "bind", "ALPHA-ONE", "../home"]
+        } else {
+            vec!["project", "bind", "alpha one"]
+        };
+        success(&run(&sandbox, dir, &args)?)?;
+    }
+    let conflict = failure(
+        &run(&sandbox, &extra, &["project", "bind", "Other"])?,
+        7,
+        "invalid",
+    )?;
+    assert!(common::text(&conflict, "hint")?.contains("unbind"));
+    for (dir, expected) in [(&extra, &project), (&child, &other)] {
+        let current = success(&run(&sandbox, dir, &["project", "current"])?)?;
+        assert_eq!(current.get("id"), expected.get("id"));
+    }
+    let missing = run(&sandbox, &root, &["project", "bind", "absent"])?;
+    failure(&missing, 3, "project_not_found")?;
+    Ok(())
+}
+
+#[test]
+fn project_list_includes_every_binding_and_projects_without_bindings() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.root().join("project").canonicalize()?;
+    let extra = sandbox.root().join("home").canonicalize()?;
+    let empty = sandbox.root().join("config");
+    sandbox.git(&root, &["init", "-q"])?;
+    let listed = || run(&sandbox, &empty, &["project", "list"]);
+    assert_eq!(success(&listed()?)?, json!([]));
+    let zoo = success(&run(&sandbox, &root, &["init", "Zoo"])?)?;
+    let api = success(&run(&sandbox, &empty, &["init", "api"])?)?;
+    success(&run(&sandbox, &extra, &["project", "bind", "Zoo"])?)?;
+    success(&run(&sandbox, &empty, &["project", "unbind"])?)?;
+    let projects = success(&listed()?)?;
+    let rows = projects.as_array().ok_or("expected a list")?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows.first(),
+        Some(&json!({"id": api.get("id"), "name": "api", "bindings": []}))
+    );
+    let row = rows.last().ok_or("missing bound Project")?;
+    assert_eq!(row.get("id"), zoo.get("id"));
+    assert_eq!(row.get("name"), Some(&json!("Zoo")));
+    let bindings = row
+        .get("bindings")
+        .and_then(Value::as_array)
+        .ok_or("missing bindings")?;
+    assert_eq!(bindings.len(), 2);
+    assert!(bindings.contains(&json!({"repo_key": root.join(".git"), "path": "."})));
+    assert!(bindings.contains(&json!({"repo_key": null, "path": extra})));
+    Ok(())
+}
+
+#[test]
+fn rename_preserves_issues_and_bindings_and_is_safe_to_retry() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.root().join("project");
+    let other = sandbox.root().join("home");
+    let cmd = |args: &[&str]| run(&sandbox, &root, args);
+    let project = success(&cmd(&["init", "Original"])?)?;
+    let issue = success(&cmd(&["create", "--title", "Keep me"])?)?;
+    success(&run(&sandbox, &other, &["init", "Other"])?)?;
+    for name in ["otHER", "Bad#Name", "bad\nname", "", &"x".repeat(65)] {
+        let error = failure(
+            &cmd(&["project", "rename", "original", name])?,
+            7,
+            "invalid",
+        )?;
+        assert!(common::text(&error, "hint")?.contains("birka project"));
+    }
+    for (old, new) in [
+        ("ORIGINAL", "New Name"),
+        ("Original", "New Name"),
+        ("new-name", "NEW-NAME"),
+    ] {
+        let renamed = success(&cmd(&["project", "rename", old, new])?)?;
+        assert_eq!(renamed.get("id"), project.get("id"));
+        assert_eq!(renamed.get("name"), Some(&json!(new.replace(' ', "-"))));
+    }
+    let current = success(&cmd(&["project", "current"])?)?;
+    assert_eq!(current.get("name"), Some(&json!("NEW-NAME")));
+    assert_eq!(success(&cmd(&["view", "1"])?)?, issue);
+    assert_eq!(
+        success(&run(&sandbox, &other, &["view", "new-name#1"])?)?,
+        issue
+    );
+    failure(&cmd(&["view", "Original#1"])?, 3, "project_not_found")?;
+    failure(
+        &cmd(&["project", "rename", "unknown", "NEW-NAME"])?,
+        3,
+        "project_not_found",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn competing_processes_agree_on_the_binding_owner_and_renamed_project() -> TestResult {
+    use std::{error::Error, process::Output, sync::Barrier, thread};
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.root().join("project");
+    let shared = sandbox.root().join("config");
+    let alpha = success(&run(&sandbox, &root, &["init", "Alpha"])?)?;
+    let beta = success(&run(
+        &sandbox,
+        &sandbox.root().join("home"),
+        &["init", "Beta"],
+    )?)?;
+    let race = |commands: &[&[&str]]| -> Result<Vec<Output>, Box<dyn Error>> {
+        let start = Barrier::new(commands.len());
+        thread::scope(|scope| {
+            let workers: Vec<_> = commands
+                .iter()
+                .map(|args| {
+                    scope.spawn(|| {
+                        start.wait();
+                        run(&sandbox, &shared, args)
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| Ok(worker.join().map_err(|_| "CLI worker panicked")??))
+                .collect()
+        })
+    };
+    for (a, b, lookup) in [
+        (
+            &["project", "bind", "Alpha"][..],
+            &["project", "bind", "Beta"][..],
+            &["project", "current"][..],
+        ),
+        (
+            &["project", "rename", "Alpha", "Chosen"],
+            &["project", "rename", "Beta", "Chosen"],
+            &["--project", "Chosen", "project", "current"],
+        ),
+    ] {
+        let mut wins = Vec::new();
+        for (result, owner) in race(&[a, b])?.iter().zip([&alpha, &beta]) {
+            if result.status.success() {
+                assert_eq!(success(result)?.get("id"), owner.get("id"));
+                wins.push(owner);
+            } else {
+                failure(result, 7, "invalid")?;
+            }
+        }
+        assert_eq!(wins.len(), 1);
+        let selected = run(&sandbox, &shared, lookup)?;
+        assert_eq!(
+            success(&selected)?.get("id"),
+            wins.first().and_then(|p| p.get("id"))
+        );
+    }
+    for result in race(&[&["project", "unbind"][..]; 4])? {
+        success(&result)?;
+    }
+    failure(
+        &run(&sandbox, &shared, &["project", "current"])?,
+        3,
+        "project_not_found",
+    )?;
+    let db = rusqlite::Connection::open(sandbox.root().join("data/birka.db"))?;
+    assert_eq!(
+        db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?,
+        "ok"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unusable_git_marker_never_selects_a_binding_in_the_parent_directory() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.root().join("project");
+    let nested = root.join("nested");
+    fs::create_dir(&nested)?;
+    success(&run(&sandbox, &root, &["init", "Outside"])?)?;
+    symlink("missing-git-dir", nested.join(".git"))?;
+    let error = failure(
+        &run(&sandbox, &nested, &["project", "current"])?,
+        7,
+        "invalid",
+    )?;
+    assert!(common::text(&error, "hint")?.contains(".git"));
+    fs::remove_file(nested.join(".git"))?;
+    fs::create_dir(nested.join(".git"))?;
+    let inherited = success(&run(&sandbox, &nested, &["project", "current"])?)?;
+    assert_eq!(inherited.get("name"), Some(&json!("Outside")));
+    sandbox.git(&nested, &["init", "-q"])?;
+    failure(
+        &run(&sandbox, &nested, &["project", "current"])?,
+        3,
+        "project_not_found",
+    )?;
+    fs::write(nested.join("file"), "")?;
+    for path in ["file", "missing"] {
+        failure(
+            &run(&sandbox, &nested, &["project", "bind", "Outside", path])?,
+            7,
+            "invalid",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn unbind_removes_only_the_selected_namespace_even_on_retry() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.root().join("project");
+    success(&run(&sandbox, &root, &["init", "Directory"])?)?;
+    failure(
+        &run(&sandbox, &root, &["project", "unbind", "missing/.."])?,
+        7,
+        "invalid",
+    )?;
+    sandbox.git(&root, &["init", "-q"])?;
+    success(&run(&sandbox, &root, &["init", "Repository"])?)?;
+    for _ in 0..2 {
+        success(&run(&sandbox, &root, &["project", "unbind"])?)?;
+    }
+    fs::rename(root.join(".git"), sandbox.root().join("moved-git"))?;
+    let current = success(&run(&sandbox, &root, &["project", "current"])?)?;
+    assert_eq!(current.get("name"), Some(&json!("Directory")));
+    Ok(())
+}
+
+#[test]
+fn moved_repository_bindings_can_be_removed_without_recreating_the_old_checkout() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let old = sandbox.root().join("project").canonicalize()?;
+    let moved = sandbox.root().join("moved");
+    sandbox.git(&old, &["init", "-q"])?;
+    let service = old.join("service");
+    fs::create_dir(&service)?;
+    success(&run(&sandbox, &old, &["init", "Root"])?)?;
+    success(&run(&sandbox, &service, &["init", "Service"])?)?;
+    fs::rename(&old, &moved)?;
+    success(&run(&sandbox, &moved, &["project", "bind", "Root"])?)?;
+    for path in [old.clone(), old.join(".git:service")] {
+        let result = sandbox.run(
+            sandbox
+                .command(BIRKA)
+                .current_dir(&moved)
+                .args(["--json", "project", "unbind"])
+                .arg(path),
+        )?;
+        let removed = success(&result)?;
+        assert_eq!(removed.get("repo_key"), Some(&json!(old.join(".git"))));
+    }
+    let projects = success(&run(&sandbox, &moved, &["project", "list"])?)?;
+    let rows = projects.as_array().ok_or("missing Projects")?;
+    assert_eq!(
+        rows.first().and_then(|p| p.get("bindings")),
+        Some(&json!([{"repo_key": moved.canonicalize()?.join(".git"), "path": "."}]))
+    );
+    assert_eq!(
+        rows.last().and_then(|p| p.get("bindings")),
+        Some(&json!([]))
+    );
+    Ok(())
+}
+
+#[test]
+fn listing_a_newer_store_cannot_rewrite_its_bindings() -> TestResult {
+    use std::os::unix::ffi::OsStrExt;
+    let sandbox = Sandbox::new()?;
+    let dir = sandbox.root().join("project").canonicalize()?;
+    success(&run(&sandbox, &dir, &["init", "Future"])?)?;
+    let db = rusqlite::Connection::open(sandbox.root().join("data/birka.db"))?;
+    let original = dir.as_os_str().as_bytes();
+    db.execute("UPDATE bindings SET path = ?1", [original])?;
+    db.pragma_update(None, "user_version", 3)?;
+    let error = failure(&run(&sandbox, &dir, &["project", "list"])?, 7, "invalid")?;
+    assert!(common::text(&error, "hint")?.contains("Update birka"));
+    assert_eq!(
+        db.query_row("SELECT path FROM bindings", [], |row| row
+            .get::<_, Vec<u8>>(0))?,
+        original
+    );
+    Ok(())
+}
+
+#[test]
+fn an_ambiguous_former_checkout_requires_its_listed_binding() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.root().join("project");
+    let moved = sandbox.root().join("moved");
+    success(&run(&sandbox, &root, &["init", "Dir"])?)?;
+    sandbox.git(&root, &["init", "-q"])?;
+    success(&run(&sandbox, &root, &["init", "Git"])?)?;
+    fs::rename(&root, &moved)?;
+    let unbind = |path| run(&sandbox, &moved, &["project", "unbind", path]);
+    let error = failure(&unbind("../project")?, 7, "invalid")?;
+    assert!(common::text(&error, "hint")?.contains("birka project list"));
+    let git = success(&unbind("../project/.git:.")?)?;
+    assert_eq!(git.get("path"), Some(&json!(".")));
+    let dir = success(&unbind("../project")?)?;
+    assert_eq!(dir.get("repo_key"), Some(&Value::Null));
+    Ok(())
+}
+
+#[test]
+fn an_unknown_project_name_is_escaped_only_for_a_human() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let name = "\x1b[31mRed";
+    let human =
+        sandbox.run(
+            sandbox
+                .command(BIRKA)
+                .args(["--project", name, "project", "current"]),
+        )?;
+    assert_eq!(human.status.code(), Some(3));
+    let stderr = String::from_utf8(human.stderr)?;
+    assert!(!stderr.contains('\x1b'), "{stderr:?}");
+    assert!(stderr.contains(r"\u{1b}[31mRed"), "{stderr:?}");
+    let json = failure(
+        &run(
+            &sandbox,
+            sandbox.root(),
+            &["--project", name, "project", "current"],
+        )?,
+        3,
+        "project_not_found",
+    )?;
+    assert!(common::text(&json, "message")?.contains(name));
+    Ok(())
+}

@@ -4,9 +4,13 @@ CREATE TABLE projects (
 );
 
 -- Bindings are local to this machine and are never replayed from events.
+-- `repo` is the Git common directory and `path` the subtree inside it ('' for
+-- the root). Outside a repository, `repo` is empty and `path` is absolute.
 CREATE TABLE bindings (
-    path       BLOB PRIMARY KEY NOT NULL,
-    project_id BLOB NOT NULL REFERENCES projects(id)
+    repo       BLOB NOT NULL,
+    path       BLOB NOT NULL,
+    project_id BLOB NOT NULL REFERENCES projects(id),
+    PRIMARY KEY (repo, path)
 );
 
 CREATE TABLE issues (

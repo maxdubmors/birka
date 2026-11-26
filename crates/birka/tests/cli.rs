@@ -1,44 +1,10 @@
-use std::{error::Error, fs, process::Output};
+mod common;
+
+use std::fs;
 
 use birka_testkit::Sandbox;
+use common::{BIRKA, TestResult, failure, success, text};
 use serde_json::Value;
-
-const BIRKA: &str = env!("CARGO_BIN_EXE_birka");
-type TestResult = Result<(), Box<dyn Error>>;
-
-fn success(output: &Output) -> Result<Value, Box<dyn Error>> {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
-    Ok(serde_json::from_slice(&output.stdout)?)
-}
-
-fn failure(output: &Output, status: i32, code: &str) -> Result<Value, Box<dyn Error>> {
-    assert_eq!(output.status.code(), Some(status));
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
-    let envelope: Value = serde_json::from_slice(&output.stderr)?;
-    let error = envelope.get("error").ok_or("missing error")?;
-    assert_eq!(text(error, "code")?, code);
-    // The message is one sentence for the caller. Usage text belongs in the hint.
-    let message = text(error, "message")?;
-    assert!(
-        !message.is_empty() && !message.contains('\n') && !message.starts_with("error:"),
-        "message must be a single line without a prefix: {message:?}"
-    );
-    assert!(error.get("hint").is_some());
-    assert!(error.get("data").is_some_and(Value::is_object));
-    Ok(error.clone())
-}
-
-fn text<'a>(object: &'a Value, field: &str) -> Result<&'a str, String> {
-    object
-        .get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("Missing text field {field} in {object}"))
-}
 
 #[test]
 fn init_binds_the_directory_outside_the_working_copy() -> TestResult {
@@ -59,7 +25,7 @@ fn store_info_reports_the_database_file_version_and_size_without_a_project() -> 
     let info = success(&sandbox.run(sandbox.command(BIRKA).args(["store", "info", "--json"]))?)?;
     let path = sandbox.root().join("data/birka.db").canonicalize()?;
     assert_eq!(std::path::Path::new(text(&info, "path")?), path);
-    assert_eq!(info.get("user_version"), Some(&Value::from(1)));
+    assert_eq!(info.get("user_version"), Some(&Value::from(2)));
     let bytes = fs::metadata(path)?.len();
     assert!(bytes > 0);
     assert_eq!(info.get("size_bytes"), Some(&Value::from(bytes)));
@@ -351,7 +317,7 @@ fn a_newer_store_schema_is_refused_without_changing_the_database() -> TestResult
     for mode in ["delete", "wal"] {
         let future = rusqlite::Connection::open(&path)?;
         future.pragma_update(None, "journal_mode", mode)?;
-        future.pragma_update(None, "user_version", 2)?;
+        future.pragma_update(None, "user_version", 3)?;
         drop(future);
         let original = fs::read(&path)?;
 
@@ -361,7 +327,7 @@ fn a_newer_store_schema_is_refused_without_changing_the_database() -> TestResult
                 .args(["create", "--title", "Too new", "--json"]),
         )?;
         let error = failure(&output, 7, "invalid")?;
-        assert!(text(&error, "message")?.contains("schema version 2"));
+        assert!(text(&error, "message")?.contains("schema version 3"));
         assert!(text(&error, "hint")?.contains("birka version"));
         assert!(fs::read(&path)? == original, "the database changed");
         assert_eq!(sandbox.root().join("data").read_dir()?.count(), 1, "{mode}");

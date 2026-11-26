@@ -36,6 +36,21 @@ impl Sandbox {
         self.root.path()
     }
 
+    /// Sets up a real Git fixture under the same isolation and process deadline.
+    ///
+    /// # Errors
+    /// Returns an error if Git fails or the command exceeds the deadline.
+    pub fn git(&self, dir: &Path, args: &[&str]) -> io::Result<()> {
+        let output = self.run(self.command("git").current_dir(dir).args(args))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            ))
+        }
+    }
+
     /// Builds a command without inheriting the developer's environment.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut cmd = Command::new(program);

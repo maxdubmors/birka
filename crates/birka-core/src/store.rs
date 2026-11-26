@@ -1,19 +1,23 @@
 use std::{
     ffi::OsStr,
+    fs,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    process,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde::{Serialize, Serializer};
 use uuid::Uuid;
 
 use crate::{
-    Error, ErrorCode, Issue, Result,
+    Error, ErrorCode, Issue, ProjectOverride, Result,
+    binding::migrate_v1,
     event::Event,
     filesystem::Filesystem,
     issue::{IssueKey, PROJECT_ISSUES},
+    project::resolve_project,
 };
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -43,10 +47,10 @@ fn serialize_path<S: Serializer>(
 }
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const MIN_SQLITE_VERSION: i32 = 3_051_003;
 
 /// How long a command waits for another writer. Test builds accept
@@ -94,19 +98,24 @@ impl Store {
         let version = supported_schema_version(&conn)?;
         enable_wal(&mut conn, timeout)?;
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
-        if version == 0 {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            // Another process may have initialized the Store while we waited for the lock.
-            if supported_schema_version(&tx)? == 0 {
-                tx.execute_batch(include_str!("schema.sql"))?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        if version < SCHEMA_VERSION {
+            if version > 0 {
+                backup(&conn, dir, version)?;
             }
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Another process may have migrated the Store while we waited for the lock.
+            match supported_schema_version(&tx)? {
+                0 => tx.execute_batch(include_str!("schema.sql"))?,
+                1 => migrate_v1(&tx)?,
+                _ => (),
+            }
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
         Ok(Self { conn })
     }
 
-    fn transaction(&self, behavior: TransactionBehavior) -> Result<Transaction<'_>> {
+    pub(crate) fn transaction(&self, behavior: TransactionBehavior) -> Result<Transaction<'_>> {
         // Pin the schema check to the same snapshot or write lock as the operation.
         let tx = Transaction::new_unchecked(&self.conn, behavior)?;
         supported_schema_version(&tx)?;
@@ -149,103 +158,6 @@ impl Store {
         tx.commit()
             .map_err(|e| Error::from(e).context("Cannot commit the rebuilt Store."))?;
         Ok(replayed)
-    }
-
-    /// Creates a Project and binds it to the directory.
-    ///
-    /// # Errors
-    /// Returns an error for an invalid or occupied name, an existing binding or a Store error.
-    pub fn init(&mut self, cwd: &Path, name: Option<&str>, actor: &str) -> Result<Project> {
-        let cwd = cwd.canonicalize()?;
-        let name = name
-            .or_else(|| cwd.file_name()?.to_str())
-            .unwrap_or_default()
-            .replace(' ', "-");
-        if !(1..=64).contains(&name.len())
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        {
-            return Err(Error::new(
-                ErrorCode::Invalid,
-                "Project names must be 1–64 characters from A–Z, a–z, 0–9, dot, underscore or hyphen.",
-            )
-            .with_hint("Pass a valid name: birka init <name>."));
-        }
-        let tx = self.transaction(TransactionBehavior::Immediate)?;
-        if tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM projects WHERE name = ?1)",
-            [&name],
-            |r| r.get(0),
-        )? {
-            return Err(Error::new(
-                ErrorCode::Invalid,
-                format!("Project '{name}' already exists."),
-            )
-            .with_hint("Use birka project bind to bind an existing Project."));
-        }
-        let path = cwd.as_os_str().as_bytes();
-        if tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM bindings WHERE path = ?1)",
-            [path],
-            |r| r.get(0),
-        )? {
-            return Err(Error::new(
-                ErrorCode::Invalid,
-                "This directory is already bound to a Project.",
-            ));
-        }
-        let id = Uuid::now_v7();
-        Event::ProjectCreated { name: name.clone() }.record(&tx, id, actor)?;
-        tx.execute(
-            "INSERT INTO bindings (path, project_id) VALUES (?1, ?2)",
-            params![path, id],
-        )?;
-        tx.commit()?;
-        Ok(Project { id, name })
-    }
-
-    /// Resolves an explicit Project or the closest directory binding.
-    ///
-    /// # Errors
-    /// Returns `project_not_found` for an unknown name or unbound directory.
-    pub fn project(&self, cwd: &Path, name: Option<&str>) -> Result<Uuid> {
-        let tx = self.transaction(TransactionBehavior::Deferred)?;
-        Self::resolve_project(&tx, cwd, name)
-    }
-
-    fn resolve_project(conn: &Connection, cwd: &Path, name: Option<&str>) -> Result<Uuid> {
-        if let Some(name) = name {
-            return conn
-                .query_row(
-                    "SELECT id FROM projects WHERE name = ?1",
-                    [name.replace(' ', "-")],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .ok_or_else(|| {
-                    Error::new(
-                        ErrorCode::ProjectNotFound,
-                        format!("Project '{name}' not found."),
-                    )
-                    .with_hint("Check the Project name or run birka init.")
-                });
-        }
-        let path = cwd.canonicalize()?;
-        let mut lookup = conn.prepare("SELECT project_id FROM bindings WHERE path = ?1")?;
-        for ancestor in path.ancestors() {
-            if let Some(id) = lookup
-                .query_row([ancestor.as_os_str().as_bytes()], |r| r.get(0))
-                .optional()?
-            {
-                return Ok(id);
-            }
-        }
-        Err(Error::new(
-            ErrorCode::ProjectNotFound,
-            "No Project is bound to this directory.",
-        )
-        .with_hint("Run birka init or select a Project with --project."))
     }
 
     /// Reads all projected Projects in name order.
@@ -323,9 +235,32 @@ impl Store {
     pub fn view(&self, cwd: &Path, project: Option<&str>, reference: &str) -> Result<Issue> {
         let (qualified, key) = IssueKey::parse(reference)?;
         let tx = self.transaction(TransactionBehavior::Deferred)?;
-        let project = Self::resolve_project(&tx, cwd, qualified.or(project))?;
+        let explicit = ProjectOverride::select(qualified.or(project), None);
+        let project = resolve_project(&tx, cwd, explicit)?.project.id;
         key.lookup(&tx, project)
     }
+}
+
+/// ADR 0002: copy the Store aside before any forward migration. Concurrent
+/// openers may each write a copy, so the name includes the process.
+fn backup(conn: &Connection, dir: &Path, version: u32) -> Result<()> {
+    let backups = dir.join("backups");
+    fs::create_dir_all(&backups)?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let file = backups.join(format!("birka-v{version}-{stamp}-{}.db", process::id()));
+    // SQLite takes the file name as text.
+    let file = file.to_str().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Invalid,
+            "Cannot back up a Store whose path is not UTF-8.",
+        )
+        .with_hint("Set BIRKA_DATA_DIR to a UTF-8 path.")
+    })?;
+    conn.execute("VACUUM INTO ?1", [file])?;
+    Ok(())
 }
 
 fn supported_schema_version(conn: &Connection) -> Result<u32> {
@@ -385,7 +320,7 @@ mod tests {
         let project = store.init(root.path(), Some("Test"), "actor")?;
         store.create(project.id, "actor", "First".into(), String::new())?;
         let newer = rusqlite::Connection::open(dir.join("birka.db"))?;
-        newer.pragma_update(None, "user_version", 2)?;
+        newer.pragma_update(None, "user_version", 3)?;
 
         for error in [
             store
@@ -398,7 +333,7 @@ mod tests {
         ] {
             let error = error.ok_or("an operation used the newer Store schema")?;
             assert_eq!(error.code, crate::ErrorCode::Invalid);
-            assert!(error.message.contains("schema version 2"));
+            assert!(error.message.contains("schema version 3"));
         }
         Ok(())
     }
