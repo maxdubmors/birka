@@ -68,6 +68,8 @@ fn the_current_schema_is_frozen_under_its_own_version() -> Result<(), Box<dyn Er
         version, *latest,
         "SCHEMA_VERSION differs from the latest fixture"
     );
+    // Only a migration of existing data needs a backup.
+    assert!(!fresh.join("backups").exists());
     Ok(())
 }
 

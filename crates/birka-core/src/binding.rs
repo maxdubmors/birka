@@ -76,12 +76,18 @@ impl Binding {
         }
     }
 
-    /// A stale Git binding can be addressed exactly as listed, even for a
-    /// separate Git directory. A conventional checkout also has a known path.
-    pub(crate) fn matches_missing(&self, path: &Path, inferred: &Self) -> bool {
-        if self == inferred {
-            return true;
-        }
+    /// The binding one level up: the parent subtree or directory.
+    pub(crate) fn parent(&self) -> Option<Self> {
+        Some(Self {
+            repo_key: self.repo_key.clone(),
+            path: self.path.parent()?.to_owned(),
+        })
+    }
+
+    /// A stale binding can be addressed by its former directory or, for a
+    /// separate Git directory, exactly as listed. A conventional checkout
+    /// (`<root>/.git`) also has a known former path.
+    pub(crate) fn matches_missing(&self, path: &Path) -> bool {
         let Some(repo) = &self.repo_key else {
             return self.path == path;
         };
@@ -109,16 +115,11 @@ impl Binding {
             } else {
                 return Err(invalid_git());
             };
-            let has_head = match fs::symlink_metadata(git_dir.join("HEAD")) {
-                Ok(meta) => meta.is_file() || meta.is_symlink(),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-                Err(_) => return Err(invalid_git()),
-            };
+            let has_head = metadata_if_present(&git_dir.join("HEAD"))?.is_some();
             let common_file = git_dir.join("commondir");
             let common = match metadata_if_present(&common_file)? {
                 None => git_dir,
-                Some(meta) if meta.is_file() => git_dir.join(read_git_path(&common_file, b"")?),
-                Some(_) => return Err(invalid_git()),
+                Some(_) => git_dir.join(read_git_path(&common_file, b"")?),
             };
             // A directory merely named .git (e.g. an empty test fixture)
             // does not mark a repository. HEAD belongs to the checkout, while
@@ -240,12 +241,13 @@ fn invalid_git() -> Error {
     .with_hint("Check the .git and commondir paths or select a Project with --project.")
 }
 
+/// Follows a symlink. A dangling one is unusable rather than absent, so that a
+/// broken `.git` never hands the directory over to a parent binding.
 fn metadata_if_present(path: &Path) -> Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_symlink() => fs::metadata(path).map(Some).map_err(|_| invalid_git()),
-        Ok(meta) => Ok(Some(meta)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(invalid_git()),
+        Ok(_) => fs::metadata(path).map(Some).map_err(|_| invalid_git()),
     }
 }
 

@@ -216,7 +216,7 @@ impl Store {
             let mut matched = None;
             for candidate in stored {
                 let candidate = candidate?;
-                if candidate.matches_missing(&directory, &binding) {
+                if candidate.matches_missing(&directory) {
                     if matched.is_some() {
                         return Err(Error::new(
                             ErrorCode::Invalid,
@@ -327,12 +327,13 @@ pub(crate) fn resolve_project(
             binding: None,
         });
     }
-    let mut binding = Binding::from_directory(&canonical_directory(cwd)?)?;
+    let here = Binding::from_directory(&canonical_directory(cwd)?)?;
     let mut lookup = conn.prepare(
         "SELECT p.id, p.name FROM bindings b JOIN projects p ON p.id = b.project_id
          WHERE b.repo = ?1 AND b.path = ?2",
     )?;
-    loop {
+    // The longest prefix wins: try the directory itself, then each parent.
+    for binding in std::iter::successors(Some(here), Binding::parent) {
         if let Some(project) = lookup
             .query_row(binding.key(), Project::from_row)
             .optional()?
@@ -342,9 +343,6 @@ pub(crate) fn resolve_project(
                 source: ProjectSource::Binding,
                 binding: Some(binding),
             });
-        }
-        if !binding.path.pop() {
-            break;
         }
     }
     Err(Error::new(
