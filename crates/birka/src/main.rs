@@ -14,8 +14,8 @@ use birka::{
     terminal_text,
 };
 use birka_core::{
-    Binding, Error, ErrorCode, Issue, IssueChange, ProjectOverride, ProjectSource, Result, Store,
-    config::Config,
+    ActorCandidate, ActorName, ActorResolution, Binding, Error, ErrorCode, Issue, IssueChange,
+    ProjectOverride, ProjectSource, Result, Store, config::Config,
 };
 use clap::Parser;
 
@@ -23,7 +23,7 @@ fn change_issue(
     store: &mut Store,
     cwd: &Path,
     project: Option<&str>,
-    actor: &str,
+    actor: ActorName<'_>,
     command: ChangeCommand,
 ) -> Result<Issue> {
     let resolve = |reference: &str| store.issue_target(cwd, project, reference);
@@ -63,7 +63,7 @@ fn change_issue(
     store.change_issue(&target, actor, change)
 }
 
-fn execute(cli: Cli) -> Result<Response> {
+fn execute(cli: Cli, ambiguous_source: &mut Option<String>) -> Result<Response> {
     let command = match cli.command {
         Invocation::Adapter => {
             return Ok(Response::Adapter {
@@ -81,66 +81,67 @@ fn execute(cli: Cli) -> Result<Response> {
     let env_project = env::var("BIRKA_PROJECT").ok();
     let selected = ProjectOverride::select(cli.project.as_deref(), env_project.as_deref());
     let project = selected.map(|p| p.name);
-    match command {
-        Command::Version => Ok(Response::Version {
+    let mut resolve_actor = || -> Result<ActorResolution> {
+        let actor = config.actor.resolve(cli.actor.as_deref())?;
+        if actor.ambiguous {
+            *ambiguous_source = Some(actor.selected.source.clone());
+        }
+        Ok(actor)
+    };
+    let response = match command {
+        Command::Whoami => Response::Whoami(resolve_actor()?),
+        Command::Version => Response::Version {
             birka_version: env!("CARGO_PKG_VERSION"),
             sqlite_version: birka_core::sqlite_version(),
             update_hint: "Update through the original installation channel. Run brew upgrade birka or cargo binstall birka, update the AUR package, or rerun the installer.",
-        }),
-        Command::Store(StoreCommand::Info) => Ok(Response::StoreInfo(open_store()?.info()?)),
-        Command::Store(StoreCommand::Rebuild) => Ok(Response::Rebuilt {
+        },
+        Command::Store(StoreCommand::Info) => Response::StoreInfo(open_store()?.info()?),
+        Command::Store(StoreCommand::Rebuild) => Response::Rebuilt {
             events_replayed: open_store()?.rebuild()?,
-        }),
+        },
         Command::Init { name } => {
             let mut store = open_store()?;
-            let actor = birka_core::actor(cli.actor.as_deref())?;
-            Ok(Response::Project(store.init(
-                cwd,
-                name.as_deref(),
-                &actor,
-            )?))
+            let actor = resolve_actor()?.selected.actor;
+            Response::Project(store.init(cwd, name.as_deref(), &actor)?)
         }
-        Command::Project(ProjectCommand::Current) => Ok(Response::Current(
-            open_store()?.current_project(cwd, selected)?,
-        )),
+        Command::Project(ProjectCommand::Current) => {
+            Response::Current(open_store()?.current_project(cwd, selected)?)
+        }
         Command::Project(ProjectCommand::List) => {
-            Ok(Response::Projects(open_store()?.projects_with_bindings()?))
+            Response::Projects(open_store()?.projects_with_bindings()?)
         }
-        Command::Project(ProjectCommand::Bind { name, path }) => Ok(Response::Project(
-            open_store()?.bind(&name, path.as_deref().unwrap_or(cwd))?,
-        )),
-        Command::Project(ProjectCommand::Unbind { path }) => Ok(Response::Unbound(
-            open_store()?.unbind(path.as_deref().unwrap_or(cwd))?,
-        )),
+        Command::Project(ProjectCommand::Bind { name, path }) => {
+            Response::Project(open_store()?.bind(&name, path.as_deref().unwrap_or(cwd))?)
+        }
+        Command::Project(ProjectCommand::Unbind { path }) => {
+            Response::Unbound(open_store()?.unbind(path.as_deref().unwrap_or(cwd))?)
+        }
         Command::Project(ProjectCommand::Rename { old, new }) => {
-            let actor = birka_core::actor(cli.actor.as_deref())?;
-            Ok(Response::Project(
-                open_store()?.rename_project(&old, &new, &actor)?,
-            ))
+            let actor = resolve_actor()?.selected.actor;
+            Response::Project(open_store()?.rename_project(&old, &new, &actor)?)
         }
         Command::Create { title, body } => {
             let mut store = open_store()?;
             let project = store.project(cwd, project)?;
-            let actor = birka_core::actor(cli.actor.as_deref())?;
+            let actor = resolve_actor()?.selected.actor;
             let body = body::read_new(body)?;
-            Ok(Response::Issue(Box::new(
-                store.create(project, &actor, title, body)?,
-            )))
+            Response::Issue(Box::new(store.create(project, &actor, title, body)?))
         }
         Command::Change(command) => {
-            let actor = birka_core::actor(cli.actor.as_deref())?;
-            Ok(Response::Issue(Box::new(change_issue(
+            let actor = resolve_actor()?.selected;
+            Response::Issue(Box::new(change_issue(
                 &mut open_store()?,
                 cwd,
                 project,
-                &actor,
+                actor.name(),
                 command,
-            )?)))
+            )?))
         }
-        Command::View { reference } => Ok(Response::Issue(Box::new(
-            open_store()?.view(cwd, project, &reference)?,
-        ))),
-    }
+        Command::View { reference } => {
+            Response::Issue(Box::new(open_store()?.view(cwd, project, &reference)?))
+        }
+    };
+    Ok(response)
 }
 
 /// A binding as `project list` shows it and `project unbind` accepts it:
@@ -154,6 +155,15 @@ fn binding_text(binding: &Binding) -> String {
         ),
         None => path,
     }
+}
+
+fn write_actor(out: &mut impl Write, candidate: &ActorCandidate) -> io::Result<()> {
+    writeln!(
+        out,
+        "{} ({})",
+        terminal_text(candidate.name().short().as_bytes(), false),
+        terminal_text(candidate.source.as_bytes(), false)
+    )
 }
 
 fn write_response(response: &Response, json: bool) -> io::Result<()> {
@@ -171,6 +181,16 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
         };
         match response {
             Response::Config(config) => config_output::write_config(&mut out, config)?,
+            Response::Whoami(actor) => {
+                write_actor(&mut out, &actor.selected)?;
+                if !actor.candidates.is_empty() {
+                    writeln!(out, "Other candidates:")?;
+                    for candidate in &actor.candidates {
+                        write!(out, "  ")?;
+                        write_actor(&mut out, candidate)?;
+                    }
+                }
+            }
             Response::Adapter { adapter } => write!(out, "{adapter}")?,
             Response::Version {
                 birka_version,
@@ -232,7 +252,7 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                     writeln!(
                         out,
                         "\n{} ({})",
-                        terminal_text(comment.author.as_bytes(), false),
+                        terminal_text(comment.author_name().short().as_bytes(), false),
                         comment.at
                     )?;
                     writeln!(out, "{}", terminal_text(comment.body.as_bytes(), true))?;
@@ -282,13 +302,27 @@ fn main() -> ExitCode {
         Err(error) => return report(&usage_error(&error), requested_json()),
     };
     let json = cli.json;
-    let result = execute(cli).and_then(|response| {
+    let mut ambiguous_source = None;
+    let mut result = execute(cli, &mut ambiguous_source).and_then(|response| {
         match write_response(&response, json) {
             // A reader that stops early, as in `birka view 1 | head -1`, is not a failure.
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                ambiguous_source = None;
+                Ok(())
+            }
             written => Ok(written?),
         }
     });
+    if let Some(source) = ambiguous_source {
+        let warning = format!(
+            "Warning: could not distinguish multiple harness sessions by ancestry. Using {source} by priority."
+        );
+        if json && let Err(error) = &mut result {
+            error.data.insert("warning".into(), warning.into());
+        } else {
+            let _ = writeln!(io::stderr().lock(), "{warning}");
+        }
+    }
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => report(&error, json),

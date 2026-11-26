@@ -41,6 +41,8 @@ pub(crate) enum Event {
         id: Uuid,
         body: String,
         standalone: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        author_prefix_len: Option<usize>,
     },
 }
 
@@ -146,6 +148,7 @@ impl Event {
                 id,
                 body,
                 standalone,
+                author_prefix_len,
             } => {
                 tx.query_row(
                     "UPDATE issues SET updated_at = ?3 WHERE project_id = ?1 AND id = ?2 RETURNING id",
@@ -153,9 +156,9 @@ impl Event {
                     |_| Ok(()),
                 )?;
                 tx.execute(
-                    "INSERT INTO comments (id, issue_id, author, at, body, standalone)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![id, issue_id, actor, at, body, standalone],
+                    "INSERT INTO comments (id, issue_id, author, at, body, standalone, author_prefix_len)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![id, issue_id, actor, at, body, standalone, author_prefix_len],
                 )?;
             }
         }

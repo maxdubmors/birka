@@ -10,6 +10,7 @@ rustix = { workspace = true, features = ["fs"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sysinfo.workspace = true
 toml.workspace = true
 toml_parser.workspace = true
 uuid.workspace = true

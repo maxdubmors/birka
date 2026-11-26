@@ -1,6 +1,6 @@
 use std::{env, path::PathBuf};
 
-use crate::{Error, ErrorCode, Result};
+use crate::{Error, ErrorCode, Result, config::Config};
 
 /// Resolves the Store directory on both macOS and Linux.
 ///
@@ -35,14 +35,9 @@ pub fn data_dir() -> Result<PathBuf> {
 }
 
 /// # Errors
-/// Returns `usage` if the explicit Actor is empty or no Actor is configured.
+/// Returns configuration errors or `usage` if no Actor can be resolved.
 pub fn actor(explicit: Option<&str>) -> Result<String> {
-    let value = explicit
-        .map(str::to_owned)
-        .or_else(|| env::var("BIRKA_ACTOR").ok().filter(|s| !s.is_empty()))
-        .or_else(|| env::var("USER").ok());
-    value.filter(|s| !s.is_empty()).ok_or_else(|| {
-        Error::new(ErrorCode::Usage, "An Actor is required.")
-            .with_hint("Pass --actor or set BIRKA_ACTOR.")
-    })
+    let config = Config::load()?;
+    config.validate()?;
+    Ok(config.actor.resolve(explicit)?.selected.actor)
 }

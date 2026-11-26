@@ -60,6 +60,7 @@ fn issue_changes() -> BoxedStrategy<Event> {
             id,
             body,
             standalone: true,
+            author_prefix_len: None,
         }),
     ]
     .boxed()

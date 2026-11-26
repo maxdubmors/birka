@@ -37,6 +37,7 @@ fn invalid_config_blocks_commands_before_opening_the_store_and_config_explains_e
     for args in [
         &["init", "Demo", "--json"][..],
         &["version", "--json"],
+        &["whoami", "--json"],
         &["--json", "--version"],
         &["config", "--json"],
     ] {

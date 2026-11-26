@@ -6,7 +6,8 @@ use std::{
 };
 
 use birka_core::{
-    Binding, CloseReason, CurrentProject, Error, Issue, Project, ProjectWithBindings, StoreInfo,
+    ActorResolution, Binding, CloseReason, CurrentProject, Error, Issue, Project,
+    ProjectWithBindings, StoreInfo,
 };
 use clap::{Args, Parser, Subcommand, builder::NonEmptyStringValueParser};
 use serde::Serialize;
@@ -39,6 +40,8 @@ pub enum Invocation {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Show the current Actor, its source and other candidates.
+    Whoami,
     /// Show birka and SQLite versions and how to update.
     Version,
     /// Create a Project and bind it to this directory.
@@ -143,6 +146,7 @@ pub enum ProjectCommand {
 #[serde(untagged)]
 pub enum Response {
     Config(Box<birka_core::config::Config>),
+    Whoami(ActorResolution),
     Adapter {
         adapter: &'static str,
     },
