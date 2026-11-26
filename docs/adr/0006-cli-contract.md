@@ -23,4 +23,7 @@ CLI — единственный интерфейс для агентов, по�
 - Любая операция, кроме `claim`, при повторе уже сделанного возвращает успех без события. Поэтому повтор после `busy` безопасен, а idempotency keys не нужны.
 - CLI никогда ничего не спрашивает интерактивно. `$EDITOR` открывается только по явному `--editor`, единственное подтверждение — флаг `--yes` у `label delete`.
 - TTL Claim можно добавить позже необязательным флагом, ничего не ломая.
-- Порядок выбора Actor дополнен ([ADR 0009](0009-adapter-in-binary.md)): `--actor` > `BIRKA_ACTOR` > `[[actor.session]]` из конфига > встроенные переменные сессии харнессов > `$USER`.
+- Порядок выбора Actor дополнен ([ADR 0009](0009-adapter-in-binary.md), [ADR 0010](0010-strict-user-config.md)): `--actor` > `BIRKA_ACTOR` > `[[actor.session]]` из конфига > встроенные переменные сессии харнессов > `actor.fallback` из конфига > `$USER`.
+- Добавлен код 10 `config_invalid` для ошибок пользовательского конфига ([ADR 0010](0010-strict-user-config.md)).
+- Добавлен код 11 `sqlite_unsupported`: SQLite в процессе старше 3.51.3 ([ADR 0011](0011-distribution.md)).
+- Добавлены коды 12 `source_unavailable` (`gh` не найден, не залогинен или репозиторий недоступен) и 13 `import_conflict` (номер из снимка уже занят в Project) для `birka import` ([ADR 0012](0012-import-snapshot.md)).
