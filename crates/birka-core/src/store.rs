@@ -46,9 +46,22 @@ pub struct Store {
     conn: Connection,
 }
 
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SCHEMA_VERSION: u32 = 1;
 const MIN_SQLITE_VERSION: i32 = 3_051_003;
+
+/// How long a command waits for another writer. Test builds accept
+/// `BIRKA_TEST_BUSY_TIMEOUT_MS`, so a `busy` scenario fails at once instead of
+/// spending its deadline on the wait.
+fn busy_timeout() -> Duration {
+    #[cfg(feature = "testing")]
+    if let Some(ms) = std::env::var("BIRKA_TEST_BUSY_TIMEOUT_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_secs(5)
+}
 
 impl Store {
     /// Opens a connection to the Store, initializing a new Store if necessary.
@@ -75,10 +88,11 @@ impl Store {
         }
         let path = crate::filesystem::prepare_store_path(dir, classify_fs)?;
         let mut conn = Connection::open(path)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
+        let timeout = busy_timeout();
+        conn.busy_timeout(timeout)?;
         // Check before enabling WAL: a newer binary owns the journal mode of its Store.
         let version = supported_schema_version(&conn)?;
-        enable_wal(&mut conn)?;
+        enable_wal(&mut conn, timeout)?;
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
         if version == 0 {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -326,13 +340,13 @@ fn supported_schema_version(conn: &Connection) -> Result<u32> {
     Ok(version)
 }
 
-fn enable_wal(conn: &mut Connection) -> Result<()> {
-    let deadline = Instant::now() + BUSY_TIMEOUT;
+fn enable_wal(conn: &mut Connection, timeout: Duration) -> Result<()> {
+    let deadline = Instant::now() + timeout;
     loop {
         conn.busy_timeout(deadline.saturating_duration_since(Instant::now()))?;
         match conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0)) {
             Ok(mode) if mode == "wal" => {
-                conn.busy_timeout(BUSY_TIMEOUT)?;
+                conn.busy_timeout(timeout)?;
                 return Ok(());
             }
             Ok(_) => {
@@ -380,6 +394,7 @@ mod tests {
             store.init(&dir, Some("Late"), "actor").err(),
             store.view(root.path(), None, "1").err(),
             store.project(root.path(), None).err(),
+            store.rebuild().err(),
         ] {
             let error = error.ok_or("an operation used the newer Store schema")?;
             assert_eq!(error.code, crate::ErrorCode::Invalid);
@@ -458,6 +473,15 @@ mod tests {
         );
         assert!(!dir.exists());
         Store::open_with(&dir, 3_051_003, |_| Ok(Filesystem::Local))?;
+        Ok(())
+    }
+
+    #[test]
+    fn open_switches_a_new_store_to_wal() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(&root.path().join("store"))?;
+        let mode: String = store.conn.pragma_query_one(None, "journal_mode")?;
+        assert_eq!(mode, "wal");
         Ok(())
     }
 }

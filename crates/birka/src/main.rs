@@ -1,5 +1,7 @@
 use std::{
-    env, fs,
+    env,
+    fmt::Write as _,
+    fs,
     io::{self, IsTerminal, Write},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -139,19 +141,25 @@ fn execute(cli: Cli) -> Result<Response> {
     }
 }
 
-/// Keeps printable text as is and escapes control characters and bytes outside
-/// UTF-8, so a path cannot rewrite the reader's terminal. JSON keeps the exact bytes.
-fn display_path(path: &Path) -> String {
-    let mut text = String::new();
-    for chunk in path.as_os_str().as_bytes().utf8_chunks() {
-        for c in chunk.valid().chars() {
-            if c.is_control() {
-                text.extend(c.escape_default());
-            } else {
+/// Prepares stored text for a human reader. Printable text stays as is, and
+/// other control characters and bytes outside UTF-8 are escaped, so the text
+/// cannot drive the terminal. Multiline text also keeps tabs and line breaks,
+/// including CRLF. JSON output keeps the exact text instead.
+fn terminal_text(bytes: &[u8], multiline: bool) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        let mut chars = chunk.valid().chars().peekable();
+        while let Some(c) = chars.next() {
+            let layout = matches!(c, '\n' | '\t') || c == '\r' && chars.peek() == Some(&'\n');
+            if !c.is_control() || multiline && layout {
                 text.push(c);
+            } else {
+                text.extend(c.escape_default());
             }
         }
-        text.extend(chunk.invalid().escape_ascii().map(char::from));
+        for byte in chunk.invalid() {
+            let _ = write!(text, "\\x{byte:02x}");
+        }
     }
     text
 }
@@ -181,7 +189,11 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                 )?;
             }
             Response::StoreInfo(info) => {
-                writeln!(out, "Path: {}", display_path(&info.path))?;
+                writeln!(
+                    out,
+                    "Path: {}",
+                    terminal_text(info.path.as_os_str().as_bytes(), false)
+                )?;
                 writeln!(out, "Schema version: {}", info.user_version)?;
                 writeln!(out, "Size: {} bytes", info.size_bytes)?;
             }
@@ -192,7 +204,7 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
             Response::Issue(i) => {
                 writeln!(out, "{cyan}#{}{reset} {} [{}]", i.number, i.title, i.state)?;
                 if !i.body.is_empty() {
-                    writeln!(out, "{}", i.body)?;
+                    writeln!(out, "{}", terminal_text(i.body.as_bytes(), true))?;
                 }
             }
         }
@@ -206,6 +218,10 @@ fn report(error: &Error, json: bool) -> ExitCode {
         let _ = writeln!(err, "{}", serde_json::json!({ "error": error }));
     } else {
         let _ = writeln!(err, "{error}");
+        // The library's own words still help a human to find the cause.
+        if let Some(detail) = error.data.get("detail").and_then(|d| d.as_str()) {
+            let _ = writeln!(err, "{}", terminal_text(detail.as_bytes(), false));
+        }
         if let Some(hint) = &error.hint {
             let _ = writeln!(err, "{hint}");
         }

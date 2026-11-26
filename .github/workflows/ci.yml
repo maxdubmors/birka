@@ -24,3 +24,26 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
       - run: cargo xtask ci
+
+  # ADR 0014: a surviving mutant in the diff marks a line no test checks.
+  # Running past the limit is a signal to split the PR.
+  mutants:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - run: cargo xtask mutants "origin/$BASE_REF"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: mutants.out
+          path: target/mutants.out

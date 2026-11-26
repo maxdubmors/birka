@@ -199,7 +199,16 @@ fn rebuild_reports_a_busy_store_and_can_be_retried() -> TestResult {
     let info = success(&run(&["store", "info"])?)?;
     let mut conn = rusqlite::Connection::open(text(&info, "path")?)?;
     let writer = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let error = failure(&run(&["store", "rebuild"])?, 8, "busy")?;
+    let error = failure(
+        &sandbox.run(
+            sandbox
+                .command(BIRKA)
+                .env("BIRKA_TEST_BUSY_TIMEOUT_MS", "0")
+                .args(["--json", "store", "rebuild"]),
+        )?,
+        8,
+        "busy",
+    )?;
     assert_eq!(text(&error, "message")?, "The Store is busy.");
     assert_eq!(text(&error, "hint")?, "Retry the command.");
     writer.rollback()?;
@@ -429,6 +438,55 @@ fn view_resolves_each_spelling_to_the_persisted_issue() -> TestResult {
     let prefix = id.get(..18).ok_or("short id")?;
     let rejected = run(&["view", prefix, "--json"])?;
     failure(&rejected, 2, "usage")?;
+    Ok(())
+}
+
+#[test]
+fn a_library_failure_keeps_its_text_out_of_the_message() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let file = sandbox.root().join("not-a-directory");
+    fs::write(&file, "")?;
+    let run = |json: &[&str]| {
+        sandbox.run(
+            sandbox
+                .command(BIRKA)
+                .env("BIRKA_DATA_DIR", &file)
+                .args(json)
+                .args(["store", "info"]),
+        )
+    };
+    let error = failure(&run(&["--json"])?, 1, "internal")?;
+    let message = text(&error, "message")?;
+    let detail = error
+        .pointer("/data/detail")
+        .and_then(Value::as_str)
+        .ok_or("missing detail")?;
+    assert!(!message.contains(detail), "{message}");
+    let human = String::from_utf8(run(&[])?.stderr)?;
+    assert!(
+        human.starts_with(&format!("{message}\n{detail}\n")),
+        "{human}"
+    );
+    Ok(())
+}
+
+#[test]
+fn view_keeps_the_body_layout_but_escapes_terminal_control() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let run = |args: &[&str]| sandbox.run(sandbox.command(BIRKA).args(args));
+    let body = "Line one\r\n\tindented\n\u{1b}[2Jcleared\rover\u{9b}31m";
+    success(&run(&["--json", "init"])?)?;
+    success(&run(&[
+        "--json", "create", "--title", "Raw", "--body", body,
+    ])?)?;
+    let human = run(&["view", "1"])?;
+    assert!(human.status.success());
+    assert_eq!(
+        String::from_utf8(human.stdout)?,
+        "#1 Raw [open]\nLine one\r\n\tindented\n\\u{1b}[2Jcleared\\rover\\u{9b}31m\n"
+    );
+    let json = success(&run(&["view", "1", "--json"])?)?;
+    assert_eq!(text(&json, "body")?, body);
     Ok(())
 }
 
