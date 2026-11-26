@@ -1,48 +1,18 @@
-use std::{collections::BTreeMap, env, fs, io, path::Path, process::Command};
+//! Guards the published `--json` contract in `docs/contract/`. The `contract`
+//! test in `birka` keeps these files equal to the Rust types. This module checks
+//! that they only grow relative to a Git base.
 
-use birka::{ErrorResponse, Response};
-use schemars::{JsonSchema, generate::SchemaSettings};
+use std::{fs, io, path::Path, process::Command};
+
 use serde_json::Value;
 
 const DIRECTORY: &str = "docs/contract";
-type Snapshots = BTreeMap<&'static str, String>;
+const UPDATE: &str = "BIRKA_UPDATE_CONTRACT";
 
-fn schema<T: JsonSchema>() -> io::Result<String> {
-    let mut settings = SchemaSettings::draft2020_12().for_serialize();
-    // Private Rust type names should not become part of the published wire contract.
-    settings.inline_subschemas = true;
-    let schema = settings.into_generator().into_root_schema_for::<T>();
-    Ok(serde_json::to_string_pretty(&schema)? + "\n")
-}
-
-fn snapshots() -> io::Result<Snapshots> {
-    Ok(BTreeMap::from([
-        ("docs/contract/response.schema.json", schema::<Response>()?),
-        (
-            "docs/contract/error.schema.json",
-            schema::<ErrorResponse>()?,
-        ),
-    ]))
-}
-
-pub(super) fn write_snapshots(root: &Path) -> io::Result<()> {
-    fs::create_dir_all(root.join(DIRECTORY))?;
-    for (path, contents) in snapshots()? {
-        fs::write(root.join(path), contents)?;
-    }
-    Ok(())
-}
-
-fn check_snapshots(root: &Path) -> io::Result<Snapshots> {
-    let current = snapshots()?;
-    for (path, contents) in &current {
-        if fs::read_to_string(root.join(path))? != *contents {
-            return Err(io::Error::other(format!(
-                "{path} differs from the CLI types. Run cargo xtask schema."
-            )));
-        }
-    }
-    Ok(current)
+/// Regenerates the committed schemas from the Rust types.
+pub(super) fn write_schemas(root: &Path) -> io::Result<()> {
+    let step = ["test", "--locked", "-p", "birka", "--test", "contract"];
+    super::run_with(root, &step, &[(UPDATE, "1")])
 }
 
 /// Compare the published output shape, including fields inside definitions and array items.
@@ -113,42 +83,54 @@ fn git(root: &Path, args: &[&str]) -> io::Result<String> {
     if !output.status.success() {
         return Err(io::Error::other(String::from_utf8_lossy(&output.stderr)));
     }
-    String::from_utf8(output.stdout).map_err(io::Error::other)
+    Ok(String::from_utf8(output.stdout)
+        .map_err(io::Error::other)?
+        .trim_end()
+        .to_owned())
 }
 
+fn parse(path: &str, text: &str) -> io::Result<Value> {
+    serde_json::from_str(text).map_err(|e| io::Error::other(format!("{path}: {e}")))
+}
+
+/// GitHub passes the PR base or the previous `main` tip in `BIRKA_CI_BASE`.
+/// Locally a branch is compared with the commit it forked from, so fields that
+/// `main` gained later do not look removed. Without `origin/main` the working
+/// tree is compared with `HEAD`; a source archive has no history to compare.
 pub(super) fn check_ci(root: &Path) -> io::Result<()> {
-    match env::var("BIRKA_CI_BASE") {
-        Ok(base) => check(root, &base),
-        Err(env::VarError::NotUnicode(_)) => Err(io::Error::other("Invalid BIRKA_CI_BASE.")),
-        Err(env::VarError::NotPresent) => {
-            let local_base = git(root, &["rev-parse", "--verify", "refs/remotes/origin/main"])
-                .or_else(|_| git(root, &["rev-parse", "--verify", "HEAD"]));
-            match local_base {
-                Ok(base) => check(root, base.trim()),
-                // A source archive has no Git history to compare.
-                Err(_) => check_snapshots(root).map(drop),
+    let base = match std::env::var("BIRKA_CI_BASE") {
+        Ok(base) => base,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(io::Error::other("Invalid BIRKA_CI_BASE."));
+        }
+        Err(std::env::VarError::NotPresent) => {
+            match git(root, &["merge-base", "HEAD", "refs/remotes/origin/main"])
+                .or_else(|_| git(root, &["rev-parse", "--verify", "HEAD"]))
+            {
+                Ok(base) => base,
+                Err(_) => return Ok(()),
             }
         }
-    }
+    };
+    check(root, &base)
 }
 
+/// Fails if a schema published at `base` lost or changed anything in the working tree.
 pub(super) fn check(root: &Path, base: &str) -> io::Result<()> {
-    let current = check_snapshots(root)?;
     // The first contract commit has no schemas in its base. A missing Git revision is an error.
     let published = git(
         root,
         &["ls-tree", "-r", "--name-only", base, "--", DIRECTORY],
     )?;
     for path in published.lines().filter(|p| p.ends_with(".schema.json")) {
-        let new = current
-            .get(path)
-            .ok_or_else(|| io::Error::other(format!("Removed CLI schema {path}")))?;
+        let new = match fs::read_to_string(root.join(path)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(io::Error::other(format!("Removed CLI schema {path}")));
+            }
+            new => new?,
+        };
         let old = git(root, &["show", &format!("{base}:{path}")])?;
-        preserve_schema(
-            &serde_json::from_str(&old)?,
-            &serde_json::from_str(new)?,
-            path,
-        )?;
+        preserve_schema(&parse(path, &old)?, &parse(path, &new)?, path)?;
     }
     Ok(())
 }
@@ -159,14 +141,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn committed_schemas_match_the_cli_output_types() -> io::Result<()> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        check_snapshots(&root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn regenerating_snapshots_cannot_hide_a_removed_field_from_the_git_base() -> io::Result<()> {
+    fn a_field_published_at_the_git_base_cannot_disappear() -> io::Result<()> {
         let sandbox = birka_testkit::Sandbox::new()?;
         let root = sandbox.root().join("project");
         let git = |args: &[&str]| -> io::Result<String> {
@@ -176,19 +151,21 @@ mod tests {
             }
             String::from_utf8(result.stdout).map_err(io::Error::other)
         };
+        let schema = root.join(DIRECTORY).join("error.schema.json");
         git(&["init", "-q"])?;
         fs::create_dir_all(root.join(DIRECTORY))?;
-        fs::write(
-            root.join("docs/contract/error.schema.json"),
-            r#"{"properties":{"published_field":true}}"#,
-        )?;
+        fs::write(&schema, r#"{"properties":{"kept":true,"published":true}}"#)?;
         git(&["add", "--", DIRECTORY])?;
-        let published = git(&["write-tree"])?;
+        let base = git(&["write-tree"])?;
 
-        write_snapshots(&root)?;
+        fs::write(&schema, r#"{"properties":{"kept":true,"added":true}}"#)?;
         assert!(
-            check(&root, published.trim())
-                .is_err_and(|e| e.to_string().contains("properties/published_field"))
+            check(&root, base.trim())
+                .is_err_and(|e| e.to_string().contains("properties/published"))
+        );
+        fs::remove_file(&schema)?;
+        assert!(
+            check(&root, base.trim()).is_err_and(|e| e.to_string().contains("Removed CLI schema"))
         );
         Ok(())
     }

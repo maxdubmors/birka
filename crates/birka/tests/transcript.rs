@@ -9,7 +9,7 @@ use libtest_mimic::{Arguments, Trial};
 #[path = "transcript/probe.rs"]
 mod probe;
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const CASE: &str = "BIRKA_TRYCMD_CASE";
 const TRACE: &str = "BIRKA_TRYCMD_TRACE";
 
@@ -34,14 +34,25 @@ fn commands(cmd: &clap::Command, prefix: &str, expected: &mut BTreeSet<String>) 
 fn cli_transcripts() -> Result<()> {
     let mut expected = BTreeSet::new();
     commands(&cli_tree(), "birka", &mut expected);
-    let mut observed = BTreeSet::new();
-    let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cmd");
-    for entry in fs::read_dir(cases)? {
+    let mut cases = Vec::new();
+    for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cmd"))? {
         let case = entry?.path();
         if case.extension().is_some_and(|ext| ext == "md") {
-            observed.extend(run_case(&case)?);
+            cases.push(case);
         }
     }
+    // Each case has its own Sandbox, so they can wait on SQLite in parallel.
+    let mut observed = BTreeSet::new();
+    std::thread::scope(|scope| -> Result<()> {
+        let runs: Vec<_> = cases
+            .iter()
+            .map(|case| scope.spawn(|| run_case(case)))
+            .collect();
+        for run in runs {
+            observed.extend(run.join().map_err(|_| "trycmd case panicked")??);
+        }
+        Ok(())
+    })?;
 
     for &code in ErrorCode::ALL {
         let name: String = serde_json::from_value(serde_json::to_value(code)?)?;

@@ -12,6 +12,7 @@ birka-testkit = { path = "crates/birka-testkit" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
+libtest-mimic = "0.8"
 linux-raw-sys = "0.12"
 proptest = "1"
 proptest-state-machine = "0.9"
