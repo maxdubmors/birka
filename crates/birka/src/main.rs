@@ -53,7 +53,7 @@ fn change_issue(
         ChangeCommand::Comment { reference, body } => (
             resolve(&reference)?,
             IssueChange::Comment {
-                body: body::read(body, || Ok(String::new()))?.unwrap_or_default(),
+                body: body::read_new(body)?,
             },
         ),
     };
@@ -108,7 +108,7 @@ fn execute(cli: Cli) -> Result<Response> {
             let mut store = open_store()?;
             let project = store.project(cwd, project)?;
             let actor = birka_core::actor(cli.actor.as_deref())?;
-            let body = body::read(body, || Ok(String::new()))?.unwrap_or_default();
+            let body = body::read_new(body)?;
             Ok(Response::Issue(Box::new(
                 store.create(project, &actor, title, body)?,
             )))

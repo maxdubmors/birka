@@ -13,7 +13,7 @@ use super::{Result, TRACE, cli_tree};
 
 pub(super) fn run_birka() -> Result<ExitCode> {
     let args: Vec<_> = env::args_os().collect();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_birka"));
+    let mut cmd = Command::new(birka_testkit::binary(env!("CARGO_BIN_EXE_birka")));
     cmd.args(args.iter().skip(1));
     let _lock = if env::var_os("BIRKA_TEST_WRITE_LOCK").is_some() {
         let dir = PathBuf::from(env::var_os("BIRKA_DATA_DIR").ok_or("missing sandbox Store")?);

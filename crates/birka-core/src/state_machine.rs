@@ -349,6 +349,21 @@ fn a_state_change_records_its_comment_only_when_it_takes_effect()
             Some(crate::ErrorCode::Invalid)
         );
     }
+    let blank = || Some(" \n".to_owned());
+    for change in [
+        IssueChange::Close {
+            reason: CloseReason::Completed,
+            comment: blank(),
+        },
+        IssueChange::Reopen { comment: blank() },
+        IssueChange::Comment { body: " \n".into() },
+    ] {
+        let rejected = store.change_issue(&target, "alice", change);
+        assert_eq!(
+            rejected.err().map(|e| e.code),
+            Some(crate::ErrorCode::Invalid)
+        );
+    }
     let closed = store.change_issue(&target, "alice", close("not_planned".parse()?))?;
     assert_eq!(closed.close_reason.as_deref(), Some("not_planned"));
     assert_eq!(closed.comments.len(), 1);

@@ -60,6 +60,7 @@ pub struct Store {
 }
 
 const SCHEMA_VERSION: u32 = 3;
+const V2_TO_V3: &str = include_str!("migrations/v2_to_v3.sql");
 const MIN_SQLITE_VERSION: i32 = 3_051_003;
 
 /// How long a command waits for another writer. Test builds accept
@@ -115,12 +116,11 @@ impl Store {
             // Another process may have migrated the Store while we waited for the lock.
             match supported_schema_version(&tx)? {
                 0 => tx.execute_batch(include_str!("schema.sql"))?,
-                version @ (1 | 2) => {
-                    if version == 1 {
-                        migrate_v1(&tx)?;
-                    }
-                    tx.execute_batch(include_str!("migrations/v2_to_v3.sql"))?;
+                1 => {
+                    migrate_v1(&tx)?;
+                    tx.execute_batch(V2_TO_V3)?;
                 }
+                2 => tx.execute_batch(V2_TO_V3)?,
                 _ => (),
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

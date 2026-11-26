@@ -44,6 +44,11 @@ pub(super) fn read(
     })
 }
 
+/// Reads the body of a new Issue or comment, which opens empty in the editor.
+pub(super) fn read_new(args: BodyArgs) -> Result<String> {
+    Ok(read(args, || Ok(String::new()))?.unwrap_or_default())
+}
+
 fn editor_command() -> Result<Command> {
     let editor = env::var_os("EDITOR").unwrap_or_default();
     if Path::new(&editor).is_file() {
@@ -124,8 +129,14 @@ fn edit(initial: &str) -> Result<String> {
         )
         .with_hint("Check EDITOR and retry, or pass --body-file."));
     }
-    fs::read_to_string(path).map_err(|e| {
+    let edited = fs::read_to_string(path).map_err(|e| {
         Error::library(ErrorCode::Invalid, "Cannot read the edited Markdown.", e)
             .with_hint("Save the editor buffer as UTF-8 before exiting.")
+    })?;
+    // Editors terminate the last line on save. Keeping the initial ending makes
+    // an unchanged buffer a no-op instead of a new revision.
+    Ok(match edited.strip_suffix('\n') {
+        Some(text) if !initial.ends_with('\n') => text.to_owned(),
+        _ => edited,
     })
 }

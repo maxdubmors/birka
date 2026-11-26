@@ -7,7 +7,7 @@ use common::{BIRKA, TestResult, failure, success, text};
 use serde_json::{Value, json};
 
 fn run(sandbox: &Sandbox, args: &[&str]) -> std::io::Result<Output> {
-    sandbox.run(sandbox.command(BIRKA).arg("--json").args(args))
+    sandbox.run(sandbox.command(&*BIRKA).arg("--json").args(args))
 }
 
 fn setup() -> Result<Sandbox, Box<dyn Error>> {
@@ -260,7 +260,7 @@ fn the_explicit_editor_works_on_markdown_and_preserves_the_json_streams() -> Tes
     let run = |args: &[&str]| {
         sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .env("EDITOR", &editor)
                 .arg("--json")
                 .args(args),
@@ -296,6 +296,39 @@ fn the_explicit_editor_works_on_markdown_and_preserves_the_json_streams() -> Tes
 }
 
 #[test]
+fn saving_an_unchanged_buffer_is_no_edit_and_an_empty_one_posts_no_comment() -> TestResult {
+    let sandbox = setup()?;
+    // Like most editors, this one terminates the last line when it saves.
+    let script = sandbox.root().join("eol-editor");
+    fs::write(&script, "printf '%s\\n' \"$(cat \"$1\")\" > \"$1\"\n")?;
+    let editor = format!("/bin/sh '{}'", script.display());
+    let run = |args: &[&str]| {
+        sandbox.run(
+            sandbox
+                .command(&*BIRKA)
+                .env("EDITOR", &editor)
+                .arg("--json")
+                .args(args),
+        )
+    };
+    let original = success(&run(&["view", "1"])?)?;
+    assert_eq!(success(&run(&["edit", "1", "-e"])?)?, original);
+    let error = failure(&run(&["comment", "1", "-e"])?, 7, "invalid")?;
+    assert_eq!(text(&error, "message")?, "A comment must contain text.");
+    for args in [
+        &["comment", "1", "--body", " "][..],
+        &["close", "1", "--comment", ""],
+    ] {
+        failure(&run(args)?, 7, "invalid")?;
+    }
+    assert_eq!(success(&run(&["view", "1"])?)?, original);
+    // A body that already ends a line keeps the editor's terminator.
+    let ended = success(&run(&["edit", "1", "--body", "Line\n"])?)?;
+    assert_eq!(success(&run(&["edit", "1", "-e"])?)?, ended);
+    Ok(())
+}
+
+#[test]
 fn an_interactive_editor_uses_the_terminal_while_json_is_redirected() -> TestResult {
     let sandbox = setup()?;
     let editor = sandbox.root().join("tty-editor");
@@ -315,7 +348,7 @@ test "$?" = 2
 "#;
     let mut session = sandbox.command("/usr/bin/script");
     session
-        .env("BIRKA_EXE", BIRKA)
+        .env("BIRKA_EXE", &*BIRKA)
         .env("EDITOR", format!("/bin/sh '{}'", editor.display()));
     // BSD script takes an argument vector; util-linux takes a shell command.
     #[cfg(target_os = "macos")]
@@ -370,9 +403,9 @@ echo Stale > "$1"
     ];
     let output = sandbox.run(
         sandbox
-            .command(BIRKA)
+            .command(&*BIRKA)
             .args(args)
-            .env("BIRKA_EXE", BIRKA)
+            .env("BIRKA_EXE", &*BIRKA)
             .env("EDITOR", format!("/bin/sh '{}'", script.display())),
     )?;
     let error = failure(&output, 6, "revision_conflict")?;
@@ -385,7 +418,7 @@ echo Stale > "$1"
     for editor in ["", "/bin/false", "/missing/birka-editor"] {
         let output = sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .env("EDITOR", editor)
                 .args(["--json", "edit", "1", "--title", "Lost", "--editor"]),
         )?;
@@ -402,7 +435,7 @@ fn stdin_and_file_bodies_keep_exact_markdown_and_comments_escape_terminal_contro
     let file = sandbox.root().join("body.md");
     fs::write(&file, markdown)?;
     let from_stdin = |command| {
-        let mut cmd = sandbox.command(BIRKA);
+        let mut cmd = sandbox.command(&*BIRKA);
         cmd.args(["--json", command, "Demo#1", "--body-file", "-"])
             .stdin(fs::File::open(&file)?);
         sandbox.run(&mut cmd)
@@ -428,13 +461,13 @@ fn stdin_and_file_bodies_keep_exact_markdown_and_comments_escape_terminal_contro
     let retry = success(
         &sandbox.run(
             sandbox
-                .command(BIRKA)
+                .command(&*BIRKA)
                 .args(["--json", "comment", "1", "--body-file"])
                 .arg(&file),
         )?,
     )?;
     assert_eq!(retry, commented);
-    let human = sandbox.run(sandbox.command(BIRKA).args(["view", "1"]))?;
+    let human = sandbox.run(sandbox.command(&*BIRKA).args(["view", "1"]))?;
     assert!(human.status.success());
     let output = String::from_utf8(human.stdout)?;
     assert_eq!(output.matches(r"\u{1b}[2J").count(), 2);

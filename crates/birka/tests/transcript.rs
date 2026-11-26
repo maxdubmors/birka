@@ -107,7 +107,15 @@ fn run_case(case: &Path) -> Result<Vec<String>> {
     }
     let trace = sandbox.root().join("trace");
     fs::File::create(&trace)?;
-    let output = sandbox.run(sandbox.command(driver).env(CASE, case).env(TRACE, &trace))?;
+    // The sandbox clears the environment, so the chosen binary is passed on explicitly.
+    let birka = birka_testkit::binary(env!("CARGO_BIN_EXE_birka"));
+    let output = sandbox.run(
+        sandbox
+            .command(driver)
+            .env(CASE, case)
+            .env(TRACE, &trace)
+            .env("BIRKA_TEST_BIN", birka),
+    )?;
     assert!(
         output.status.success(),
         "{}\n{}{}",

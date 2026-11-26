@@ -1,8 +1,9 @@
-use std::{error::Error, process::Output};
+use std::{error::Error, ffi::OsString, process::Output, sync::LazyLock};
 
 use serde_json::Value;
 
-pub const BIRKA: &str = env!("CARGO_BIN_EXE_birka");
+pub static BIRKA: LazyLock<OsString> =
+    LazyLock::new(|| birka_testkit::binary(env!("CARGO_BIN_EXE_birka")));
 pub type TestResult = Result<(), Box<dyn Error>>;
 
 pub fn success(output: &Output) -> Result<Value, Box<dyn Error>> {

@@ -256,6 +256,22 @@ pub enum IssueChange {
 
 impl IssueChange {
     fn record(self, tx: &Transaction<'_>, project: Uuid, issue: &Issue, actor: &str) -> Result<()> {
+        if let Self::Comment { body }
+        | Self::Close {
+            comment: Some(body),
+            ..
+        }
+        | Self::Reopen {
+            comment: Some(body),
+        } = &self
+            && body.trim().is_empty()
+        {
+            // An editor closed without text must abort the comment, not post it.
+            return Err(
+                Error::new(ErrorCode::Invalid, "A comment must contain text.")
+                    .with_hint("Pass nonblank Markdown text."),
+            );
+        }
         let id = issue.id;
         let standalone = matches!(self, Self::Comment { .. });
         let comment = match self {

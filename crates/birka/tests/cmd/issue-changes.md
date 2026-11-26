@@ -36,6 +36,11 @@ $ birka --json close 1 --reason abandoned
 ? 2
 {[..]"code":"usage"[..]}
 
+$ birka comment 1 --body " "
+? 7
+A comment must contain text.
+Pass nonblank Markdown text.
+
 $ birka comment 1 --body "Ready to ship."
 #1 Revised [open]
 Published
