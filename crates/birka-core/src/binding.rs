@@ -1,14 +1,12 @@
 use std::{
-    collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs, io,
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf},
 };
 
-use rusqlite::{Row, Transaction, params};
+use rusqlite::Row;
 use serde::Serialize;
-use uuid::Uuid;
 
 use crate::{
     Error, ErrorCode, Result,
@@ -17,7 +15,7 @@ use crate::{
 
 /// A directory, or a subtree shared by all checkouts of one repository.
 // JSON and its published schema both take the shape of `BindingJson`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(into = "BindingJson")]
 pub struct Binding {
     repo_key: Option<PathBuf>,
@@ -149,58 +147,6 @@ impl Binding {
             path: path(first + 1)?,
         })
     }
-}
-
-/// Schema 1 stored only `realpath(cwd)`. Re-key each binding by its repository,
-/// so that the other worktrees share it. Worktrees bound to different Projects
-/// and checkouts that cannot be read now keep their directory: the user binds
-/// the shared subtree explicitly.
-pub(crate) fn migrate_v1(tx: &Transaction<'_>, rules: &[RootRule]) -> Result<()> {
-    tx.execute_batch(
-        "ALTER TABLE bindings RENAME TO bindings_v1;
-         CREATE TABLE bindings (
-             repo       BLOB NOT NULL,
-             path       BLOB NOT NULL,
-             project_id BLOB NOT NULL REFERENCES projects(id),
-             PRIMARY KEY (repo, path)
-         );",
-    )?;
-    let mut groups: BTreeMap<Binding, Vec<(PathBuf, Uuid)>> = BTreeMap::new();
-    {
-        let mut stmt = tx.prepare("SELECT path, project_id FROM bindings_v1")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((PathBuf::from(OsString::from_vec(row.get(0)?)), row.get(1)?))
-        })?;
-        for row in rows {
-            let (dir, owner) = row?;
-            let binding = canonical_directory(&dir)
-                .and_then(|dir| Binding::from_directory(&dir, rules))
-                .unwrap_or_else(|_| Binding::directory(&dir));
-            groups.entry(binding).or_default().push((dir, owner));
-        }
-    }
-    let mut insert = tx.prepare(
-        "INSERT INTO bindings (repo, path, project_id) VALUES (?1, ?2, ?3)
-         ON CONFLICT DO NOTHING",
-    )?;
-    let mut bind = |binding: &Binding, owner: &Uuid| {
-        let [repo, path] = binding.key();
-        insert.execute(params![repo, path, owner]).map(drop)
-    };
-    for (binding, entries) in &groups {
-        let owner = entries.first().map(|(_, id)| id);
-        match owner {
-            Some(owner) if entries.iter().all(|(_, id)| id == owner) => bind(binding, owner)?,
-            _ => {
-                for (dir, owner) in entries {
-                    bind(&Binding::directory(dir), owner)?;
-                }
-            }
-        }
-    }
-    drop(insert);
-    tx.execute_batch("DROP TABLE bindings_v1;")?;
-    Ok(())
 }
 
 // Paths as text, with `.` for the root of a repository.
