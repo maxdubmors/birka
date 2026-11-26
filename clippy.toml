@@ -3,4 +3,5 @@ disallowed-methods = [
     { path = "str::escape_debug", reason = "Print stored text for a human through terminal_text in crates/birka/src/main.rs." },
     { path = "str::escape_default", reason = "Print stored text for a human through terminal_text in crates/birka/src/main.rs." },
     { path = "slice::escape_ascii", reason = "Print stored text for a human through terminal_text in crates/birka/src/main.rs." },
+    { path = "std::path::Path::try_exists", reason = "A dangling symlink reads as absent. Probe paths through metadata_if_present in crates/birka-core/src/binding.rs." },
 ]
