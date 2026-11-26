@@ -22,12 +22,19 @@ const CLIPPY: &[&str] = &[
 ];
 const TEST: &[&str] = &["nextest", "run", "--workspace", "--locked"];
 const DOCTEST: &[&str] = &["test", "--workspace", "--doc", "--locked"];
+/// The Linux release target that runs natively on Apple silicon.
+const LINUX_TARGET: &str = "aarch64-unknown-linux-musl";
+
+fn cargo(dir: &Path) -> Command {
+    let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command.current_dir(dir);
+    command
+}
 
 fn run(dir: &Path, steps: &[&[&str]]) -> io::Result<()> {
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     for &step in steps {
         eprintln!("{}: cargo {}", dir.display(), step.join(" "));
-        let status = Command::new(&cargo).args(step).current_dir(dir).status()?;
+        let status = cargo(dir).args(step).status()?;
         if !status.success() {
             return Err(io::Error::other(format!(
                 "cargo {} exited with {status}",
@@ -46,9 +53,8 @@ struct Package {
 
 /// Lists workspace packages with their directories and declared dependencies.
 fn packages(root: &Path) -> Option<Vec<Package>> {
-    let output = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    let output = cargo(root)
         .args(["metadata", "--format-version=1", "--no-deps", "--locked"])
-        .current_dir(root)
         .output()
         .ok()?;
     let metadata: Value = serde_json::from_slice(&output.stdout).ok()?;
@@ -139,9 +145,8 @@ fn check(root: &Path) -> io::Result<()> {
 
 /// Fails before the slow steps start, with the command that fixes the problem.
 fn require_nextest(root: &Path) -> io::Result<()> {
-    let found = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    let found = cargo(root)
         .args(["nextest", "--version"])
-        .current_dir(root)
         .output()
         .is_ok_and(|output| output.status.success());
     if found {
@@ -151,6 +156,43 @@ fn require_nextest(root: &Path) -> io::Result<()> {
             "cargo-nextest is not installed. Run: cargo install --locked cargo-nextest \
              (CI pins its version in .github/workflows/ci.yml)",
         ))
+    }
+}
+
+/// Runs Clippy for Linux, so code behind `cfg(target_os = "linux")` compiles
+/// on a macOS machine too. Clippy only type-checks, so the bundled SQLite is
+/// replaced by a link directive and no C cross-compiler is needed.
+fn linux_check(root: &Path) -> io::Result<()> {
+    let sysroot = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .args(["--print", "sysroot"])
+        .output()?;
+    let sysroot = OsStr::from_bytes(sysroot.stdout.trim_ascii());
+    if !Path::new(sysroot)
+        .join("lib/rustlib")
+        .join(LINUX_TARGET)
+        .is_dir()
+    {
+        return Err(io::Error::other(format!(
+            "The {LINUX_TARGET} standard library is not installed. Run: rustup target add {LINUX_TARGET}"
+        )));
+    }
+    eprintln!(
+        "{}: cargo {} for {LINUX_TARGET}",
+        root.display(),
+        CLIPPY.join(" ")
+    );
+    let status = cargo(root)
+        .args(CLIPPY)
+        .env("CARGO_BUILD_TARGET", LINUX_TARGET)
+        .env("LIBSQLITE3_SYS_USE_PKG_CONFIG", "1")
+        .env("SQLITE3_NO_PKG_CONFIG", "1")
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "cargo clippy exited with {status}"
+        )))
     }
 }
 
@@ -168,8 +210,9 @@ fn main() -> ExitCode {
         (Some("ci"), None) => {
             require_nextest(&root).and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST]))
         }
+        (Some("linux-check"), None) => linux_check(&root),
         _ => {
-            eprintln!("Usage: cargo xtask <check|ci>");
+            eprintln!("Usage: cargo xtask <check|ci|linux-check>");
             return ExitCode::from(2);
         }
     };

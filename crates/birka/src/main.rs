@@ -27,6 +27,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show birka and SQLite versions and how to update.
+    Version,
     /// Create a Project and bind it to this directory.
     Init { name: Option<String> },
     /// Create an Issue in the selected Project.
@@ -46,6 +48,11 @@ enum Command {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Response {
+    Version {
+        birka_version: &'static str,
+        sqlite_version: &'static str,
+        update_hint: &'static str,
+    },
     Project(Project),
     Issue(Box<Issue>),
 }
@@ -72,12 +79,18 @@ fn read_body(body: Option<String>, file: Option<&Path>) -> Result<String> {
 
 fn execute(cli: Cli) -> Result<Response> {
     let cwd = Path::new(".");
-    let mut store = Store::open(&birka_core::data_dir()?)?;
+    let open_store = || Store::open(&birka_core::data_dir()?);
     let project = cli
         .project
         .or_else(|| env::var("BIRKA_PROJECT").ok().filter(|s| !s.is_empty()));
     match cli.command {
+        Command::Version => Ok(Response::Version {
+            birka_version: env!("CARGO_PKG_VERSION"),
+            sqlite_version: birka_core::sqlite_version(),
+            update_hint: "Update through the original installation channel. Run brew upgrade birka or cargo binstall birka, update the AUR package, or rerun the installer.",
+        }),
         Command::Init { name } => {
+            let mut store = open_store()?;
             let actor = birka_core::actor(cli.actor.as_deref())?;
             Ok(Response::Project(store.init(
                 cwd,
@@ -90,6 +103,7 @@ fn execute(cli: Cli) -> Result<Response> {
             body,
             body_file,
         } => {
+            let mut store = open_store()?;
             let project = store.project(cwd, project.as_deref())?;
             let actor = birka_core::actor(cli.actor.as_deref())?;
             let body = read_body(body, body_file.as_deref())?;
@@ -97,7 +111,7 @@ fn execute(cli: Cli) -> Result<Response> {
                 store.create(project, &actor, title, body)?,
             )))
         }
-        Command::View { reference } => Ok(Response::Issue(Box::new(store.view(
+        Command::View { reference } => Ok(Response::Issue(Box::new(open_store()?.view(
             cwd,
             project.as_deref(),
             &reference,
@@ -119,6 +133,16 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
             ("", "")
         };
         match response {
+            Response::Version {
+                birka_version,
+                sqlite_version,
+                update_hint,
+            } => {
+                writeln!(
+                    out,
+                    "birka {birka_version}\nSQLite {sqlite_version}\n{update_hint}"
+                )?;
+            }
             Response::Project(p) => writeln!(out, "Project {cyan}{}{reset}", p.name)?,
             Response::Issue(i) => {
                 writeln!(out, "{cyan}#{}{reset} {} [{}]", i.number, i.title, i.state)?;

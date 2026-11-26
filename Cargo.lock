@@ -75,6 +75,7 @@ dependencies = [
  "birka-testkit",
  "chrono",
  "clap",
+ "rusqlite",
  "serde",
  "serde_json",
  "trycmd",
@@ -86,9 +87,13 @@ name = "birka-core"
 version = "0.0.1"
 dependencies = [
  "chrono",
+ "libc",
+ "linux-raw-sys",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
  "uuid",
 ]
 
