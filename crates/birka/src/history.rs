@@ -1,26 +1,9 @@
-use std::{
-    fmt,
-    io::{self, Write},
-};
+use std::io::{self, Write};
 
 use birka::terminal_text;
-use birka_core::{ExternalRef, HistoryEvent, HistoryKind};
+use birka_core::{HistoryEvent, HistoryKind};
 
 use super::external_ref_text;
-
-fn write_ref_change(
-    out: &mut impl Write,
-    header: fmt::Arguments<'_>,
-    number: i64,
-    action: &str,
-    reference: &ExternalRef,
-) -> io::Result<()> {
-    writeln!(
-        out,
-        "{header}#{number} {action} ref {}",
-        external_ref_text(reference)
-    )
-}
 
 #[expect(clippy::too_many_lines, reason = "One arm per HistoryKind variant.")]
 pub(super) fn write_issue_history(out: &mut impl Write, events: &[HistoryEvent]) -> io::Result<()> {
@@ -108,10 +91,12 @@ pub(super) fn write_issue_history(out: &mut impl Write, events: &[HistoryEvent])
                 None => writeln!(out, "{header}#{} unassigned", issue.number)?,
             },
             HistoryKind::ExternalRefAdded { issue, reference } => {
-                write_ref_change(out, header, issue.number, "added", reference)?;
+                let reference = external_ref_text(reference);
+                writeln!(out, "{header}#{} added ref {reference}", issue.number)?;
             }
             HistoryKind::ExternalRefRemoved { issue, reference } => {
-                write_ref_change(out, header, issue.number, "removed", reference)?;
+                let reference = external_ref_text(reference);
+                writeln!(out, "{header}#{} removed ref {reference}", issue.number)?;
             }
             HistoryKind::IssueClosed { issue, reason } => {
                 writeln!(

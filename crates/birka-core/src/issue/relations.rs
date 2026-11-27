@@ -4,8 +4,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 use super::{
-    Blocker, ChildIssue, ExternalRef, IssueFields, IssueKey, IssueRef, IssueSelector, issue_state,
-    not_found,
+    Blocker, ChildIssue, ExternalRef, IssueFields, IssueKey, IssueRef, IssueSelector,
+    external_ref::edit_external_refs, issue_state, not_found,
 };
 use crate::{ActorName, Error, ErrorCode, Result, event::Event, project::project_by_name};
 
@@ -59,12 +59,14 @@ impl RelationEdit {
             &self.add_blocked_by,
             &self.remove_blocked_by,
         )?;
-        self.record_external_refs(
+        edit_external_refs(
             tx,
             project,
             actor,
             id,
-            current.map_or(&[], |i| &i.external_refs),
+            current.map_or(&[], |issue| &issue.external_refs),
+            &self.add_refs,
+            &self.remove_refs,
         )
     }
 }

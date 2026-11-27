@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -49,18 +49,17 @@ struct ModelIssue {
 }
 
 impl ModelIssue {
+    /// Attaches a new pair; an attached pair keeps its first URL.
     fn add_external_ref(&mut self, reference: &ExternalRef) -> bool {
-        let pair = (reference.system.clone(), reference.key.clone());
-        let std::collections::btree_map::Entry::Vacant(entry) = self.external_refs.entry(pair)
-        else {
-            return false;
-        };
-        entry.insert(reference.url.clone());
-        true
+        match self.external_refs.entry(ref_pair(reference)) {
+            Entry::Vacant(entry) => {
+                entry.insert(reference.url.clone());
+                true
+            }
+            Entry::Occupied(_) => false,
+        }
     }
-}
 
-impl ModelIssue {
     fn reopen(&mut self) -> bool {
         if self.reason.take().is_none() {
             return false;
@@ -68,6 +67,10 @@ impl ModelIssue {
         self.assignee = None;
         true
     }
+}
+
+fn ref_pair(reference: &ExternalRef) -> (String, String) {
+    (reference.system.clone(), reference.key.clone())
 }
 
 impl Model {
@@ -527,10 +530,9 @@ impl ReferenceStateMachine for Model {
             (Event::ExternalRefAdded { reference, .. }, Some(issue)) => {
                 issue.add_external_ref(reference)
             }
-            (Event::ExternalRefRemoved { reference, .. }, Some(issue)) => issue
-                .external_refs
-                .remove(&(reference.system.clone(), reference.key.clone()))
-                .is_some(),
+            (Event::ExternalRefRemoved { reference, .. }, Some(issue)) => {
+                issue.external_refs.remove(&ref_pair(reference)).is_some()
+            }
             (Event::CommentAdded { body, .. }, Some(issue)) => {
                 let comment = (step.actor.clone(), body.clone());
                 let changed = !issue.comments.contains(&comment);
@@ -633,7 +635,7 @@ fn check_model(projection: &[ProjectProjection], model: &Model) -> TestCaseResul
                 external_refs: issue
                     .external_refs
                     .iter()
-                    .map(|r| ((r.system.clone(), r.key.clone()), r.url.clone()))
+                    .map(|r| (ref_pair(r), r.url.clone()))
                     .collect(),
             },
         );
