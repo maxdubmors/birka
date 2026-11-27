@@ -393,6 +393,16 @@ fn closing_preserves_assignment_and_only_a_real_reopen_releases_it() -> TestResu
         "UPDATE issues SET assignee = 'worker', claimed_at = ?1",
         [claimed_at],
     )?;
+    let assigned = success(&run(&sandbox, &["list", "--assignee", "worker"])?)?;
+    assert_eq!(assigned.pointer("/0/number"), Some(&json!(1)));
+    assert_eq!(
+        success(&run(&sandbox, &["list", "--assignee", "other"])?)?,
+        json!([])
+    );
+    assert_eq!(
+        success(&run(&sandbox, &["list", "--no-assignee"])?)?,
+        json!([])
+    );
     let noop = success(&run(&sandbox, &["reopen", "1", "--comment", "Unneeded"])?)?;
     let closed = success(&run(&sandbox, &["close", "1"])?)?;
     for issue in [noop, closed] {

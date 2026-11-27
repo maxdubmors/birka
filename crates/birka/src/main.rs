@@ -15,9 +15,9 @@ use birka::{
     report, terminal_text,
 };
 use birka_core::{
-    ActorCandidate, ActorName, ActorResolution, Binding, Error, ErrorCode, Issue, IssueChange,
-    Label, LabelChanges, LabelEdit, ParentChange, ProjectOverride, ProjectSource, RelationEdit,
-    Result, Store, config::Config,
+    ActorCandidate, ActorName, ActorResolution, Binding, Comment, Error, ErrorCode, Issue,
+    IssueChange, IssueFields, Label, LabelChanges, LabelEdit, ParentChange, ProjectOverride,
+    ProjectSource, RelationEdit, Result, Store, config::Config,
 };
 use clap::Parser;
 
@@ -43,7 +43,7 @@ fn change_issue(
             remove_blocked_by,
         } => {
             let target = resolve(&reference)?;
-            let body = body::read(body, || Ok(target.read(store)?.body))?;
+            let body = body::read(body, || Ok(target.read(store)?.fields.body))?;
             (
                 target,
                 IssueChange::Edit {
@@ -227,6 +227,7 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
         Command::View { reference } => {
             Response::Issue(Box::new(open_store()?.view(cwd, project, &reference)?))
         }
+        Command::List(args) => Response::Issues(open_store()?.list(cwd, project, &args.into())?),
         Command::History(args) => {
             let query = args.query(cli.json)?;
             Response::History(open_store()?.history(cwd, project, query)?)
@@ -268,12 +269,21 @@ fn write_label(out: &mut impl Write, label: &Label) -> io::Result<()> {
     writeln!(out)
 }
 
-fn write_issue(out: &mut impl Write, i: &Issue, cyan: &str, reset: &str) -> io::Result<()> {
+fn write_issue_heading(
+    out: &mut impl Write,
+    i: &IssueFields,
+    cyan: &str,
+    reset: &str,
+) -> io::Result<()> {
     write!(out, "{cyan}#{}{reset} {} [{}", i.number, i.title, i.state)?;
     if let Some(reason) = &i.close_reason {
         write!(out, ": {reason}")?;
     }
-    writeln!(out, "]")?;
+    writeln!(out, "]")
+}
+
+fn write_issue(out: &mut impl Write, i: &Issue, cyan: &str, reset: &str) -> io::Result<()> {
+    write_issue_heading(out, i, cyan, reset)?;
     if !i.labels.is_empty() {
         writeln!(out, "Labels: {}", i.labels.join(", "))?;
     }
@@ -303,7 +313,11 @@ fn write_issue(out: &mut impl Write, i: &Issue, cyan: &str, reset: &str) -> io::
             )?;
         }
     }
-    for comment in &i.comments {
+    write_comments(out, &i.comments)
+}
+
+fn write_comments(out: &mut impl Write, comments: &[Comment]) -> io::Result<()> {
+    for comment in comments {
         writeln!(
             out,
             "\n{} ({})",
@@ -397,6 +411,14 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
             }
             Response::History(events) => history::write_issue_history(&mut out, events)?,
             Response::Issue(i) => write_issue(&mut out, i, cyan, reset)?,
+            Response::Issues(issues) => {
+                for issue in issues {
+                    write_issue_heading(&mut out, &issue.fields, cyan, reset)?;
+                    if let Some(comments) = &issue.comments {
+                        write_comments(&mut out, comments)?;
+                    }
+                }
+            }
         }
     }
     Ok(())
