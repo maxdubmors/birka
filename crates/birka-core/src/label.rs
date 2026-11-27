@@ -127,7 +127,7 @@ impl Label {
         Ok(())
     }
 
-    fn validated(mut self) -> Result<Self> {
+    pub(crate) fn validated(mut self) -> Result<Self> {
         if self.name.trim().is_empty() || self.name.contains(char::is_control) {
             return Err(Error::new(
                 ErrorCode::Invalid,
@@ -163,7 +163,7 @@ impl LabelEdit {
     }
 }
 
-fn find_label(conn: &Connection, project: Uuid, name: &str) -> Result<Option<Label>> {
+pub(crate) fn find_label(conn: &Connection, project: Uuid, name: &str) -> Result<Option<Label>> {
     Ok(conn
         .prepare_cached(
             "SELECT name, color, description FROM labels WHERE project_id = ?1 AND name_key = ?2",

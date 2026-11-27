@@ -1,6 +1,7 @@
 mod body;
 mod config_output;
 mod history;
+mod import;
 
 use std::{
     env,
@@ -156,6 +157,7 @@ fn label_command(
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "One arm per CLI command.")]
 fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
     let command = match cli.command {
         Invocation::Adapter => {
@@ -255,6 +257,11 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
         Command::History(args) => {
             let query = args.query(cli.json)?;
             Response::History(open_store()?.history(cwd, project, query)?)
+        }
+        Command::Import { file, dry_run } => {
+            let snapshot = import::open(&file)?;
+            let actor = resolve_actor()?.selected;
+            Response::Import(open_store()?.import(cwd, project, actor.name(), snapshot, dry_run)?)
         }
     };
     Ok(response)
@@ -444,6 +451,7 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                 }
             }
             Response::History(events) => history::write_issue_history(&mut out, events)?,
+            Response::Import(plan) => import::write_plan(&mut out, plan)?,
             Response::Issue(i) => write_issue(&mut out, i, cyan, reset)?,
             Response::Issues(issues) => {
                 for issue in issues {

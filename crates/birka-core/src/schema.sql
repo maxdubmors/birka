@@ -73,6 +73,8 @@ CREATE TABLE external_refs (
     system   TEXT NOT NULL,
     key      TEXT NOT NULL,
     url      TEXT,
+    -- Additional imported links can point to shared objects such as a remote blocker.
+    related_only INTEGER NOT NULL DEFAULT 0 CHECK (related_only IN (0, 1)),
     PRIMARY KEY (issue_id, system, key)
 );
 CREATE INDEX external_refs_by_key ON external_refs(system, key, issue_id);

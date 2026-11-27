@@ -7,8 +7,11 @@ use serde::{Deserialize, Serialize, de::IntoDeserializer};
 use uuid::Uuid;
 
 use crate::{
-    ActorName, Error, ErrorCode, LabelChanges, ProjectOverride, Result, Store, config::RootRule,
-    event::Event, project::resolve_project,
+    ActorName, Error, ErrorCode, LabelChanges, ProjectOverride, Result, Store,
+    config::RootRule,
+    event::{Event, EventWriter},
+    label::resolve_names,
+    project::resolve_project,
 };
 
 pub(crate) mod claim;
@@ -61,6 +64,27 @@ pub(crate) fn validate_title(title: &str) -> Result<()> {
 pub struct IssueRef {
     pub id: Uuid,
     pub number: i64,
+}
+
+impl IssueRef {
+    pub(crate) fn record_creation(
+        &self,
+        writer: EventWriter<'_>,
+        title: String,
+        body: String,
+        labels: &[String],
+    ) -> Result<()> {
+        let labels = resolve_names(writer.tx, writer.project, labels)?
+            .into_iter()
+            .collect();
+        writer.record(Event::IssueCreated {
+            id: self.id,
+            number: self.number,
+            title,
+            body,
+            labels,
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]

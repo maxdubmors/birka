@@ -7,7 +7,11 @@ use super::{
     Blocker, ChildIssue, ExternalRef, IssueFields, IssueKey, IssueRef, IssueSelector,
     external_ref::edit_external_refs, issue_state, not_found,
 };
-use crate::{ActorName, Error, ErrorCode, Result, event::Event, project::project_by_name};
+use crate::{
+    ActorName, Error, ErrorCode, Result,
+    event::{Event, EventWriter},
+    project::project_by_name,
+};
 
 #[derive(Clone, Debug, Default)]
 pub enum ParentChange {
@@ -36,33 +40,46 @@ impl RelationEdit {
         id: Uuid,
         current: Option<&IssueFields>,
     ) -> Result<()> {
+        let writer = EventWriter::live(tx, project, actor);
+        self.record_with(writer, id, current, |r| {
+            related_id(tx, project, &r.parse()?)
+        })
+    }
+
+    pub(crate) fn record_with(
+        &self,
+        writer: EventWriter<'_>,
+        id: Uuid,
+        current: Option<&IssueFields>,
+        resolve: impl Fn(&str) -> Result<Uuid>,
+    ) -> Result<()> {
         let parent = current
             .and_then(|issue| issue.parent.as_ref())
             .map(|p| p.id);
         let new_parent = match &self.parent {
             ParentChange::Keep => parent,
-            ParentChange::Set(reference) => Some(related_id(tx, project, &reference.parse()?)?),
+            ParentChange::Set(reference) => Some(resolve(reference)?),
             ParentChange::Clear => None,
         };
         if new_parent != parent {
-            Event::ParentChanged {
+            writer.record(Event::ParentChanged {
                 id,
                 parent: new_parent,
-            }
-            .record(tx, project, actor)?;
+            })?;
         }
+        let resolve_all = |refs: &[String]| {
+            refs.iter()
+                .map(|r| resolve(r))
+                .collect::<Result<BTreeSet<_>>>()
+        };
         edit_blockers(
-            tx,
-            project,
-            actor,
+            writer,
             id,
-            &self.add_blocked_by,
-            &self.remove_blocked_by,
+            resolve_all(&self.add_blocked_by)?,
+            resolve_all(&self.remove_blocked_by)?,
         )?;
         edit_external_refs(
-            tx,
-            project,
-            actor,
+            writer,
             id,
             current.map_or(&[], |issue| &issue.external_refs),
             &self.add_refs,
@@ -142,7 +159,7 @@ pub(super) fn children(conn: &Connection, parent: Uuid) -> rusqlite::Result<Vec<
     .collect()
 }
 
-fn last_position(conn: &Connection, parent: Uuid) -> rusqlite::Result<i64> {
+pub(crate) fn last_position(conn: &Connection, parent: Uuid) -> rusqlite::Result<i64> {
     conn.query_row(
         "SELECT COALESCE(MAX(position), 0) FROM issues WHERE parent_id = ?1",
         [parent],
@@ -189,13 +206,28 @@ pub(super) fn move_child(
             }
         }
     };
+    record_position(
+        EventWriter::live(tx, project, actor),
+        issue.id,
+        parent.id,
+        current,
+        position,
+    )
+}
+
+pub(crate) fn record_position(
+    writer: EventWriter<'_>,
+    id: Uuid,
+    parent: Uuid,
+    current: i64,
+    position: i64,
+) -> Result<()> {
     if position != current {
-        Event::IssueMoved {
-            id: issue.id,
-            parent: parent.id,
+        writer.record(Event::IssueMoved {
+            id,
+            parent,
             position,
-        }
-        .record(tx, project, actor)?;
+        })?;
     }
     Ok(())
 }
@@ -352,20 +384,11 @@ pub(super) fn blockers(conn: &Connection, issue: Uuid) -> rusqlite::Result<(Vec<
 }
 
 fn edit_blockers(
-    tx: &Transaction<'_>,
-    project: Uuid,
-    actor: ActorName<'_>,
+    writer: EventWriter<'_>,
     id: Uuid,
-    add: &[String],
-    remove: &[String],
+    add: BTreeSet<Uuid>,
+    remove: BTreeSet<Uuid>,
 ) -> Result<()> {
-    let resolve = |refs: &[String]| -> Result<BTreeSet<Uuid>> {
-        refs.iter()
-            .map(|r| related_id(tx, project, &r.parse()?))
-            .collect()
-    };
-    let add = resolve(add)?;
-    let remove = resolve(remove)?;
     if !add.is_disjoint(&remove) {
         return Err(Error::new(
             ErrorCode::Invalid,
@@ -374,21 +397,21 @@ fn edit_blockers(
         .with_hint("Use only one of --add-blocked-by and --remove-blocked-by for each blocker."));
     }
     let exists = |blocker: Uuid| -> rusqlite::Result<bool> {
-        tx.prepare_cached(
+        writer.tx.prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM issue_blockers WHERE issue_id = ?1 AND blocker_id = ?2)",
         )?
         .query_row(params![id, blocker], |r| r.get(0))
     };
     for blocker in remove {
         if exists(blocker)? {
-            Event::BlockerRemoved { id, blocker }.record(tx, project, actor)?;
+            writer.record(Event::BlockerRemoved { id, blocker })?;
         }
     }
     for blocker in add {
         if exists(blocker)? {
             continue;
         }
-        Event::BlockerAdded { id, blocker }.record(tx, project, actor)?;
+        writer.record(Event::BlockerAdded { id, blocker })?;
     }
     Ok(())
 }

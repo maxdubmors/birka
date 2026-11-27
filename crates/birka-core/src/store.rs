@@ -11,12 +11,11 @@ use unicase::UniCase;
 use uuid::Uuid;
 
 use crate::{
-    ActorName, Error, ErrorCode, Issue, Result,
+    ActorName, Error, ErrorCode, Issue, IssueRef, Result,
     config::RootRule,
-    event::Event,
+    event::{Event, EventWriter},
     filesystem::Filesystem,
     issue::{IssueFields, IssueKey, IssueTarget, PROJECT_ISSUES, RelationEdit, validate_title},
-    label::resolve_names,
 };
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
@@ -58,6 +57,21 @@ pub(crate) fn serialize_path<S: Serializer>(
 pub struct Store {
     pub(crate) conn: Connection,
     pub(crate) root_rules: Vec<RootRule>,
+}
+
+pub(crate) fn max_issue_number(conn: &Connection, project: Uuid) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(number), 0) FROM issues WHERE project_id = ?1",
+        [project],
+        |r| r.get(0),
+    )
+}
+
+pub(crate) fn next_issue_number(max: i64) -> Result<i64> {
+    max.checked_add(1).ok_or_else(|| {
+        Error::new(ErrorCode::Invalid, "No higher Issue number is available.")
+            .with_hint("Select a Project with space for new Issue numbers using --project.")
+    })
 }
 
 /// ADR 0014: until v0.1.0, `schema.sql` changes in place and this number stays.
@@ -260,21 +274,14 @@ impl Store {
         let actor = actor.into();
         validate_title(&title)?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
-        let labels = resolve_names(&tx, project, labels)?.into_iter().collect();
-        let number = tx.query_row(
-            "SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE project_id = ?1",
-            [project],
-            |r| r.get(0),
-        )?;
+        let number = next_issue_number(max_issue_number(&tx, project)?)?;
         let id = Uuid::now_v7();
-        Event::IssueCreated {
-            id,
-            number,
+        IssueRef { id, number }.record_creation(
+            EventWriter::live(&tx, project, actor),
             title,
             body,
             labels,
-        }
-        .record(&tx, project, actor)?;
+        )?;
         relations.record(&tx, project, actor, id, None)?;
         let issue = IssueKey::Id(id).lookup(&tx, project)?.with_details(&tx)?;
         tx.commit()?;

@@ -14,6 +14,72 @@ mod payload_tests;
 #[cfg(test)]
 mod project_tests;
 
+/// Optional metadata shares the payload with the event so existing Store logs replay as-is.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct StoredEvent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub import: Option<Uuid>,
+    #[serde(flatten)]
+    pub event: Event,
+}
+
+/// Writes events on behalf of one Actor in the caller's Project transaction.
+#[derive(Clone, Copy)]
+pub(crate) struct EventWriter<'a> {
+    pub tx: &'a Transaction<'a>,
+    pub project: Uuid,
+    actor: ActorName<'a>,
+    import: Option<(Uuid, &'a str)>,
+}
+
+impl<'a> EventWriter<'a> {
+    pub(crate) fn live(tx: &'a Transaction<'_>, project: Uuid, actor: ActorName<'a>) -> Self {
+        Self {
+            tx,
+            project,
+            actor,
+            import: None,
+        }
+    }
+
+    pub(crate) fn imported(
+        tx: &'a Transaction<'_>,
+        project: Uuid,
+        actor: ActorName<'a>,
+        run: Uuid,
+        at: &'a str,
+    ) -> Self {
+        Self {
+            tx,
+            project,
+            actor,
+            import: Some((run, at)),
+        }
+    }
+
+    pub(crate) fn is_import(self) -> bool {
+        self.import.is_some()
+    }
+
+    pub(crate) fn record(self, event: Event) -> Result<()> {
+        self.actor
+            .validate("Pass a single-line name with --actor or set BIRKA_ACTOR.")?;
+        let now;
+        let (import, at) = if let Some((id, at)) = self.import {
+            (Some(id), at)
+        } else {
+            now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+            (None, now.as_str())
+        };
+        let payload = StoredEvent { import, event };
+        self.tx.execute(
+            "INSERT INTO events (id, project_id, at, actor, actor_prefix_len, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![Uuid::now_v7(), self.project, at, self.actor.full, self.actor.prefix_len, serde_json::to_string(&payload)?],
+        )?;
+        payload.event.apply(self.tx, self.project, self.actor, at)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Event {
@@ -23,6 +89,11 @@ pub(crate) enum Event {
     ProjectRenamed {
         old_name: String,
         name: String,
+    },
+    Imported {
+        source: String,
+        created: usize,
+        skipped: usize,
     },
     LabelCreated {
         label: Label,
@@ -76,6 +147,8 @@ pub(crate) enum Event {
     ExternalRefAdded {
         id: Uuid,
         reference: ExternalRef,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        related_only: bool,
     },
     ExternalRefRemoved {
         id: Uuid,
@@ -102,6 +175,7 @@ impl Event {
         match self {
             Self::ProjectCreated { .. }
             | Self::ProjectRenamed { .. }
+            | Self::Imported { .. }
             | Self::LabelCreated { .. }
             | Self::LabelEdited { .. }
             | Self::LabelDeleted { .. } => None,
@@ -165,26 +239,12 @@ impl Event {
     }
 
     pub(crate) fn record<'a>(
-        &self,
+        self,
         tx: &Transaction<'_>,
         project: Uuid,
         actor: impl Into<ActorName<'a>>,
     ) -> Result<()> {
-        let actor = actor.into();
-        actor.validate("Pass a single-line name with --actor or set BIRKA_ACTOR.")?;
-        let at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-        tx.execute(
-            "INSERT INTO events (id, project_id, at, actor, actor_prefix_len, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                Uuid::now_v7(),
-                project,
-                at,
-                actor.full,
-                actor.prefix_len,
-                serde_json::to_string(self)?
-            ],
-        )?;
-        self.apply(tx, project, actor, &at)
+        EventWriter::live(tx, project, actor.into()).record(self)
     }
 
     fn apply(
@@ -195,6 +255,7 @@ impl Event {
         at: &str,
     ) -> Result<()> {
         match self {
+            Self::Imported { .. } => {} // The preceding events already projected the snapshot.
             Self::ProjectCreated { name } => {
                 tx.execute(
                     "INSERT INTO projects (id, name) VALUES (?1, ?2)",
@@ -264,7 +325,11 @@ impl Event {
                 let assignee = assignee.as_deref().map(ActorName::from);
                 set_assignee(tx, project, *id, assignee, at)?;
             }
-            Self::ExternalRefAdded { id, reference } => reference.attach(tx, project, *id, at)?,
+            Self::ExternalRefAdded {
+                id,
+                reference,
+                related_only,
+            } => reference.attach(tx, project, *id, at, *related_only)?,
             Self::ExternalRefRemoved { id, reference } => reference.detach(tx, project, *id, at)?,
             Self::IssueClosed { id, reason } => {
                 set_close_reason(tx, project, *id, Some(*reason), at)?;

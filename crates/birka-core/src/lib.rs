@@ -6,6 +6,7 @@ mod error;
 mod event;
 mod filesystem;
 mod history;
+mod import;
 mod issue;
 mod label;
 mod project;
@@ -18,6 +19,7 @@ pub use binding::Binding;
 pub use context::data_dir;
 pub use error::{Error, ErrorCode, Result};
 pub use history::{HistoryEvent, HistoryKind, HistoryQuery};
+pub use import::ImportPlan;
 pub use issue::{
     AssigneeChange, AssigneeFilter, Blocker, ChildIssue, ClaimTarget, CloseReason, Comment,
     ExternalRef, Issue, IssueChange, IssueEdit, IssueFields, IssueRef, IssueSelector, IssueTarget,
