@@ -76,14 +76,11 @@ $ sh -c 'echo payload | birka probe -c "/bin/cat; echo diagnostic >&2; exit 42" 
 payload
 stderr=diagnostic
 
-$ birka probe -c 'kill -TERM $$'
-? 143
-
 $ sh -c 'printf "#!/missing-interpreter\n" > ../birka-broken && /bin/chmod +x ../birka-broken'
 
 $ birka --json broken
 ? 7
-{[..]"code":"invalid"[..]"hint":"[..]PATH[..]"[..]}
+{[..]"code":"invalid"[..]"hint":"Check the Plugin found in PATH at [..]/birka-broken and its interpreter."[..]}
 
 $ sh -c 'printf "unknown = true\n" > "$BIRKA_CONFIG_DIR/config.toml"'
 

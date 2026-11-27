@@ -713,3 +713,23 @@ fn project_selection_and_numbers_are_scoped_to_each_project() -> TestResult {
     success(&run(&unbound, &["init", "unused"])?)?;
     Ok(())
 }
+
+#[test]
+fn a_plugin_replaces_birka_so_the_caller_sees_its_signal() -> TestResult {
+    use std::os::unix::{fs::symlink, process::ExitStatusExt};
+
+    let sandbox = Sandbox::new()?;
+    let bin = sandbox.root().join("bin");
+    fs::create_dir(&bin)?;
+    symlink("/bin/sh", bin.join("birka-probe"))?;
+    let birka = || {
+        let mut command = sandbox.command(&*BIRKA);
+        command.env("PATH", &bin);
+        command
+    };
+    success(&sandbox.run(birka().args(["--json", "init", "Demo"]))?)?;
+    let output = sandbox.run(birka().args(["probe", "-c", "kill -TERM $$"]))?;
+    // A parent that waited for the Plugin would itself exit normally.
+    assert_eq!(output.status.signal(), Some(15));
+    Ok(())
+}

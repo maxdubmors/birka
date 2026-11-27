@@ -1,14 +1,10 @@
 use std::{
-    env,
-    ffi::OsString,
-    io,
-    os::unix::process::ExitStatusExt,
-    path::Path,
-    process::{Command, ExitCode},
+    convert::Infallible, env, ffi::OsString, io, os::unix::process::CommandExt, path::Path,
+    process::Command,
 };
 
 use birka::{Cli, GlobalArgs, Invocation};
-use birka_core::{ActorName, Error, ErrorCode};
+use birka_core::{Error, ErrorCode};
 use clap::{CommandFactory, FromArgMatches, error::ErrorKind};
 use rustix::{
     fs::{Access, AtFlags, CWD, accessat},
@@ -41,7 +37,7 @@ fn installed_plugin() -> Option<Cli> {
         .map(|dir| dir.join(&binary))
         .find(|p| p.is_file() && accessat(CWD, p, Access::EXEC_OK, AtFlags::EACCESS).is_ok())?;
     // An empty PATH entry means the working directory. Use an explicit path
-    // even then so spawning does not search PATH a second time.
+    // even then so `exec` does not search PATH a second time.
     let mut command = Command::new(Path::new(".").join(path));
     command.args(args);
     Some(Cli {
@@ -50,27 +46,25 @@ fn installed_plugin() -> Option<Cli> {
     })
 }
 
-pub(super) fn run(
+/// Replaces birka with the Plugin, which thereby gets the PID, the terminal
+/// signals and the streams, and its exit status reaches the caller unchanged.
+pub(super) fn exec(
     mut command: Command,
     project: &str,
-    actor: ActorName<'_>,
+    actor: &str,
     config_dir: &Path,
-) -> birka_core::Result<ExitCode> {
-    actor.set_plugin_env(&mut command);
+) -> birka_core::Result<Infallible> {
     command
         .env("BIRKA_PROJECT", project)
+        .env("BIRKA_ACTOR", actor)
         .env("BIRKA_DATA_DIR", birka_core::data_dir()?)
         .env("BIRKA_CONFIG_DIR", std::path::absolute(config_dir)?)
         .env("BIRKA_BIN", env::current_exe()?);
-    let mut child = command.spawn().map_err(start_error)?;
-    let status = child.wait()?;
-    let code = status.code().or_else(|| status.signal().map(|s| 128 + s));
-    Ok(ExitCode::from(
-        code.and_then(|n| u8::try_from(n).ok()).unwrap_or(1),
-    ))
+    let error = command.exec();
+    Err(start_error(error, Path::new(command.get_program())))
 }
 
-fn start_error(error: io::Error) -> Error {
+fn start_error(error: io::Error, program: &Path) -> Error {
     match Errno::from_io_error(&error) {
         Some(
             Errno::ACCESS
@@ -80,8 +74,12 @@ fn start_error(error: io::Error) -> Error {
             | Errno::NOEXEC
             | Errno::LOOP
             | Errno::TXTBSY,
-        ) => Error::library(ErrorCode::Invalid, "Cannot execute the Plugin.", error)
-            .with_hint("Check the birka-<name> executable in PATH and its interpreter."),
+        ) => Error::library(ErrorCode::Invalid, "Cannot execute the Plugin.", error).with_hint(
+            format!(
+                "Check the Plugin found in PATH at {} and its interpreter.",
+                program.display()
+            ),
+        ),
         _ => Error::library(
             ErrorCode::Internal,
             "Cannot start the Plugin process.",
@@ -97,7 +95,8 @@ mod tests {
     #[test]
     fn process_resource_limits_are_internal_errors() {
         for cause in [Errno::AGAIN, Errno::NOMEM] {
-            assert_eq!(start_error(cause.into()).code, ErrorCode::Internal);
+            let error = start_error(cause.into(), Path::new("birka-probe"));
+            assert_eq!(error.code, ErrorCode::Internal);
         }
     }
 }

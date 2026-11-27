@@ -1,4 +1,4 @@
-use std::{env, ffi::OsString, process::Command};
+use std::{env, ffi::OsString};
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -11,10 +11,6 @@ mod harness;
 mod tests;
 
 use harness::Ancestor;
-
-// Private round-trip metadata for birka callbacks. A configured session prefix
-// cannot contain a newline, so the separator preserves even an empty prefix.
-const PLUGIN_SESSION: &str = "_BIRKA_PLUGIN_SESSION";
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ActorCandidate {
@@ -66,21 +62,7 @@ impl<'a, S: AsRef<str> + ?Sized> From<&'a S> for ActorName<'a> {
     }
 }
 
-impl<'a> ActorName<'a> {
-    fn session_parts(self) -> Option<(&'a str, &'a str)> {
-        self.full.split_at_checked(self.prefix_len?)
-    }
-
-    /// Passes the full Actor to a Plugin and preserves its display form on callbacks.
-    pub fn set_plugin_env(self, command: &mut Command) {
-        command.env("BIRKA_ACTOR", self.full);
-        if let Some((prefix, id)) = self.session_parts() {
-            command.env(PLUGIN_SESSION, format!("{prefix}\n{id}"));
-        } else {
-            command.env_remove(PLUGIN_SESSION);
-        }
-    }
-
+impl ActorName<'_> {
     pub(crate) fn validate(self, hint: &str) -> Result<()> {
         if self.full.is_empty() || self.full.contains(char::is_control) {
             return Err(Error::new(
@@ -95,7 +77,7 @@ impl<'a> ActorName<'a> {
     #[must_use]
     pub fn short(self) -> String {
         let actor = self.full;
-        let Some((prefix, id)) = self.session_parts() else {
+        let Some((prefix, id)) = self.prefix_len.and_then(|n| actor.split_at_checked(n)) else {
             return actor.to_owned();
         };
         let start = id.char_indices().rev().nth(7).map_or(0, |(n, _)| n);
@@ -148,14 +130,7 @@ impl ActorConfig {
             candidates.push(ActorCandidate::named(actor.to_owned(), "flag"));
         }
         if let Some(actor) = text("BIRKA_ACTOR") {
-            let mut candidate = ActorCandidate::named(actor, "env");
-            if let Some(session) = text(PLUGIN_SESSION)
-                && let Some((prefix, id)) = session.split_once('\n')
-                && candidate.actor.strip_prefix(prefix) == Some(id)
-            {
-                candidate.prefix_len = Some(prefix.len());
-            }
-            candidates.push(candidate);
+            candidates.push(ActorCandidate::named(actor, "env"));
         }
         for rule in &self.session {
             if let ValueSource::File { file, .. } = &rule.env.source
@@ -182,16 +157,24 @@ impl ActorConfig {
             candidates.push(ActorCandidate::named(actor, "user"));
         }
         let mut candidates = candidates.into_iter();
-        let selected = candidates
+        let mut selected = candidates
             .next()
             .filter(|c| !c.actor.is_empty())
             .ok_or_else(|| {
                 Error::new(ErrorCode::Usage, "An Actor is required.")
                     .with_hint("Pass --actor, set BIRKA_ACTOR or configure actor.fallback.")
             })?;
+        let candidates: Vec<_> = candidates.collect();
+        // A Plugin gets its caller's session Actor as BIRKA_ACTOR and inherits the
+        // session, so its callbacks sign with the same short form as the caller.
+        selected.prefix_len = selected.prefix_len.or_else(|| {
+            candidates
+                .iter()
+                .find_map(|c| c.prefix_len.filter(|_| c.actor == selected.actor))
+        });
         Ok(ActorResolution {
             selected,
-            candidates: candidates.collect(),
+            candidates,
             ambiguous,
         })
     }

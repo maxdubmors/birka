@@ -13,8 +13,8 @@ use std::{
 };
 
 use birka::{
-    ChangeCommand, Cli, Command, GlobalArgs, Invocation, LabelCommand, ProjectCommand, Response,
-    StoreCommand, report, terminal_text,
+    ChangeCommand, Cli, Command, Invocation, LabelCommand, ProjectCommand, Response, StoreCommand,
+    report, terminal_text,
 };
 use birka_core::{
     ActorCandidate, ActorName, ActorResolution, AssigneeChange, Binding, ClaimTarget, Comment,
@@ -157,23 +157,18 @@ fn label_command(
     }
 }
 
-fn execute(cli: Cli, warning: &mut Option<String>) -> Result<ExitCode> {
-    let json = cli.global.json;
-    let response = match cli.command {
-        Invocation::Adapter => Response::Adapter {
-            adapter: include_str!("adapter.md"),
-        },
-        Invocation::Config => config_output::inspect(json)?,
-        Invocation::Command(command) => return run_command(*command, &cli.global, warning),
+#[expect(clippy::too_many_lines, reason = "One arm per Command variant.")]
+fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
+    let global = cli.global;
+    let command = match cli.command {
+        Invocation::Adapter => {
+            return Ok(Response::Adapter {
+                adapter: include_str!("adapter.md"),
+            });
+        }
+        Invocation::Config => return config_output::inspect(global.json),
+        Invocation::Command(command) => *command,
     };
-    output(&response, json, warning)
-}
-
-fn run_command(
-    command: Command,
-    global: &GlobalArgs,
-    warning: &mut Option<String>,
-) -> Result<ExitCode> {
     let config = Config::load()?;
     config.validate()?;
     let cwd = Path::new(".");
@@ -190,8 +185,12 @@ fn run_command(
     let response = match command {
         Command::Plugin(command) => {
             let project = open_store()?.current_project(cwd, selected)?.project.name;
-            let actor = resolve_actor()?.selected;
-            return plugin::run(command, &project, actor.name(), &config.directory.0);
+            let actor = resolve_actor()?.selected.actor;
+            // `main` prints the warning after the command, but the Plugin replaces birka.
+            if let Some(warning) = warning.take() {
+                let _ = writeln!(io::stderr().lock(), "{warning}");
+            }
+            match plugin::exec(command, &project, &actor, &config.directory.0)? {}
         }
         Command::Whoami => Response::Whoami(resolve_actor()?),
         Command::Version => Response::Version {
@@ -270,7 +269,7 @@ fn run_command(
             Response::History(open_store()?.history(cwd, project, query)?)
         }
     };
-    output(&response, global.json, warning)
+    Ok(response)
 }
 
 /// A binding as `project list` shows it and `project unbind` accepts it:
@@ -471,15 +470,6 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn output(response: &Response, json: bool, warning: &mut Option<String>) -> Result<ExitCode> {
-    match write_response(response, json) {
-        // A reader that stops early, as in `birka view 1 | head -1`, is not a failure.
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => *warning = None,
-        written => written?,
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
 /// Splits clap's rendering into the contract's message and hint: clap writes
 /// `error: <message>` first and usage and help pointers in later paragraphs.
 fn usage_error(error: &clap::Error) -> Error {
@@ -525,7 +515,16 @@ fn main() -> ExitCode {
     };
     let json = cli.global.json;
     let mut warning = None;
-    let mut result = execute(cli, &mut warning);
+    let mut result = execute(cli, &mut warning).and_then(|response| {
+        match write_response(&response, json) {
+            // A reader that stops early, as in `birka view 1 | head -1`, is not a failure.
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                warning = None;
+                Ok(())
+            }
+            written => Ok(written?),
+        }
+    });
     if let Some(warning) = warning {
         if json && let Err(error) = &mut result {
             error.data.insert("warning".into(), warning.into());
@@ -534,7 +533,7 @@ fn main() -> ExitCode {
         }
     }
     match result {
-        Ok(status) => status,
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => report(&error, json),
     }
 }
