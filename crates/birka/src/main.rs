@@ -157,52 +157,54 @@ fn label_command(
     }
 }
 
-fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<serve::Server>)> {
-    match cli.command {
-        Invocation::Adapter => Ok((
-            Response::Adapter {
-                adapter: include_str!("adapter.md"),
-            },
-            None,
-        )),
-        Invocation::Config => Ok((config_output::inspect(cli.json)?, None)),
-        Invocation::Command(command) => execute_command(
-            *command,
-            cli.json,
-            cli.actor.as_deref(),
-            cli.project.as_deref(),
-            warning,
-        ),
-    }
+fn project_command(
+    store: &mut Store,
+    cwd: &Path,
+    selected: Option<ProjectOverride<'_>>,
+    mut actor: impl FnMut() -> Result<String>,
+    command: ProjectCommand,
+) -> Result<Response> {
+    Ok(match command {
+        ProjectCommand::Current => Response::Current(store.current_project(cwd, selected)?),
+        ProjectCommand::List => Response::Projects(store.projects_with_bindings()?),
+        ProjectCommand::Bind { name, path } => {
+            Response::Project(store.bind(&name, path.as_deref().unwrap_or(cwd))?)
+        }
+        ProjectCommand::Unbind { path } => {
+            Response::Unbound(store.unbind(path.as_deref().unwrap_or(cwd))?)
+        }
+        ProjectCommand::Rename { old, new } => {
+            Response::Project(store.rename_project(&old, &new, &actor()?)?)
+        }
+    })
 }
 
-fn execute_command(
-    command: Command,
-    json: bool,
-    actor_flag: Option<&str>,
-    project_flag: Option<&str>,
-    warning: &mut Option<String>,
-) -> Result<(Response, Option<serve::Server>)> {
+fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<serve::Server>)> {
+    let command = match cli.command {
+        Invocation::Adapter => {
+            let adapter = include_str!("adapter.md");
+            return Ok((Response::Adapter { adapter }, None));
+        }
+        Invocation::Config => return Ok((config_output::inspect(cli.json)?, None)),
+        Invocation::Command(command) => *command,
+    };
     let config = Config::load()?;
     config.validate()?;
     let cwd = Path::new(".");
     // `birka version` must work without a Store, so each command opens its own.
     let open_store = || Store::open_with_roots(&birka_core::data_dir()?, config.root);
     let env_project = env::var("BIRKA_PROJECT").ok();
-    let selected = ProjectOverride::select(project_flag, env_project.as_deref());
+    let selected = ProjectOverride::select(cli.project.as_deref(), env_project.as_deref());
     let project = selected.map(|p| p.name);
     let mut resolve_actor = || -> Result<ActorResolution> {
-        let actor = config.actor.resolve(actor_flag)?;
+        let actor = config.actor.resolve(cli.actor.as_deref())?;
         *warning = actor.warning();
         Ok(actor)
     };
     let response = match command {
         Command::Serve { port } => {
-            let (url, server) = serve::bind(
-                open_store()?,
-                port.unwrap_or(config.serve.port.value),
-                project,
-            )?;
+            let port = port.unwrap_or(config.serve.port.value);
+            let (url, server) = serve::bind(open_store()?, port, project)?;
             return Ok((Response::Serving { url }, server));
         }
         Command::Whoami => Response::Whoami(resolve_actor()?),
@@ -220,22 +222,13 @@ fn execute_command(
             let actor = resolve_actor()?.selected.actor;
             Response::Project(store.init(cwd, name.as_deref(), &actor)?)
         }
-        Command::Project(ProjectCommand::Current) => {
-            Response::Current(open_store()?.current_project(cwd, selected)?)
-        }
-        Command::Project(ProjectCommand::List) => {
-            Response::Projects(open_store()?.projects_with_bindings()?)
-        }
-        Command::Project(ProjectCommand::Bind { name, path }) => {
-            Response::Project(open_store()?.bind(&name, path.as_deref().unwrap_or(cwd))?)
-        }
-        Command::Project(ProjectCommand::Unbind { path }) => {
-            Response::Unbound(open_store()?.unbind(path.as_deref().unwrap_or(cwd))?)
-        }
-        Command::Project(ProjectCommand::Rename { old, new }) => {
-            let actor = resolve_actor()?.selected.actor;
-            Response::Project(open_store()?.rename_project(&old, &new, &actor)?)
-        }
+        Command::Project(command) => project_command(
+            &mut open_store()?,
+            cwd,
+            selected,
+            || Ok(resolve_actor()?.selected.actor),
+            command,
+        )?,
         Command::Label(command) => label_command(
             &mut open_store()?,
             cwd,
@@ -278,7 +271,7 @@ fn execute_command(
             Response::Issues(open_store()?.list(cwd, project, &frontier)?)
         }
         Command::History(args) => {
-            let query = args.query(json)?;
+            let query = args.query(cli.json)?;
             Response::History(open_store()?.history(cwd, project, query)?)
         }
     };

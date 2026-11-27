@@ -48,6 +48,7 @@ pub(super) fn bind(
         None => origin,
     };
     let mut listeners = Vec::new();
+    let requested = port;
     let mut port = port;
     for ip in [Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()] {
         let address = SocketAddr::new(ip, port);
@@ -57,6 +58,9 @@ pub(super) fn bind(
                 listener.set_nonblocking(true)?;
                 listeners.push(listener);
             }
+            // With --port 0 the kernel chose the port for IPv4 only. The other
+            // family may hold it, and the printed URL names the first address.
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && requested == 0 => {}
             Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
                 let url = format!("http://{address}");
                 if same_store(&url, &identity) {

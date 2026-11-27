@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+
 function binaryPath(): string {
   if (process.env.BIRKA_BIN) return process.env.BIRKA_BIN;
   const metadata = execFileSync(
@@ -23,23 +24,23 @@ async function serve(
   port: string,
   timeout: number,
 ) {
-  const process = spawn(binary, ["serve", "--port", port], {
+  const child = spawn(binary, ["serve", "--port", port], {
     cwd,
     env,
     stdio: ["ignore", "pipe", "inherit"],
   });
   const exited = new Promise<void>((resolve, reject) => {
-    process.once("error", reject);
-    process.once("exit", () => {
+    child.once("error", reject);
+    child.once("exit", () => {
       resolve();
     });
   });
   const stop = async () => {
-    process.kill();
+    child.kill();
     await exited;
   };
-  const lines = createInterface({ input: process.stdout });
-  const deadline = setTimeout(() => process.kill(), timeout);
+  const lines = createInterface({ input: child.stdout });
+  const deadline = setTimeout(() => child.kill(), timeout);
   try {
     const url = await Promise.race([
       new Promise<string>((resolve) => lines.once("line", resolve)),

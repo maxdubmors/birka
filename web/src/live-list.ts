@@ -35,7 +35,6 @@ export function useLiveList(project?: string) {
     } catch {
       if (controller.signal.aborted) return;
       loadFailed.value = true;
-      window.clearTimeout(retryTimer);
       retryTimer = window.setTimeout(() => {
         void refresh();
       }, 1000);
