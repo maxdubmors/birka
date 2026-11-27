@@ -290,11 +290,11 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<s
         }
         Command::Import {
             from,
-            file,
+            input,
             dry_run,
         } => {
             let actor = resolve_actor()?.selected;
-            let input = import::read(&file, from, &actor.actor)?;
+            let input = import::read(&input, from, &actor.actor)?;
             let mut plan =
                 open_store()?.import(cwd, project, actor.name(), input.snapshot, dry_run)?;
             plan.warnings.extend(input.warnings);

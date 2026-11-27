@@ -1,0 +1,10 @@
+query ImportPage($id: ID!, $cursor: String!) {
+  node(id: $id) {
+    ... on Issue {
+      page: comments(first: 100, after: $cursor) {
+        nodes { author { login } createdAt body }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}

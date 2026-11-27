@@ -1,0 +1,10 @@
+query ImportPage($id: ID!, $cursor: String!) {
+  node(id: $id) {
+    ... on Issue {
+      page: blockedBy(first: 100, after: $cursor) {
+        nodes { number url repository { nameWithOwner } }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}

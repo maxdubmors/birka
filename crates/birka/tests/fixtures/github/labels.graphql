@@ -1,0 +1,10 @@
+query ImportPage($id: ID!, $cursor: String!) {
+  node(id: $id) {
+    ... on Repository {
+      page: labels(first: 100, after: $cursor) {
+        nodes { name color description }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}

@@ -7,8 +7,4 @@ $ contract-error sqlite_unsupported
 ? 11
 {[..]"code":"sqlite_unsupported"[..]}
 
-$ contract-error source_unavailable
-? 12
-{[..]"code":"source_unavailable"[..]}
-
 ```

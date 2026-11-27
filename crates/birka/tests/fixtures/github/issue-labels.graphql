@@ -1,0 +1,10 @@
+query ImportPage($id: ID!, $cursor: String!) {
+  node(id: $id) {
+    ... on Issue {
+      page: labels(first: 100, after: $cursor) {
+        nodes { name }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}
