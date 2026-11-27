@@ -1,11 +1,12 @@
-use std::{cmp::Ordering, collections::BTreeSet, io::Read};
+use std::{collections::BTreeSet, io::Read};
 
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 use super::invalid;
 use crate::{
-    ActorName, CloseReason, Error, ErrorCode, ExternalRef, Label, Result, issue::validate_title,
+    ActorName, CloseReason, Error, ErrorCode, ExternalRef, Label, Result, event::StoreTime,
+    issue::validate_title,
 };
 
 #[derive(Deserialize)]
@@ -60,35 +61,24 @@ pub(super) struct SnapshotComment {
     pub body: String,
 }
 
-/// Keep the original spelling in history, compare instants across UTC offsets.
+/// A source time stored like a live one. Sorting uses the full parsed instant,
+/// so sub-millisecond order survives the Store's rounding.
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
 pub(super) struct Timestamp {
-    pub text: String,
-    instant: DateTime<FixedOffset>,
-}
-
-impl Timestamp {
-    pub(super) fn compare(&self, other: &Self) -> Ordering {
-        // RFC 3339 permits more fractional digits than chrono's nanoseconds.
-        fn fraction(text: &str) -> &str {
-            text.split_once('.')
-                .and_then(|(_, rest)| rest.split(['+', '-', 'Z', 'z']).next())
-                .unwrap_or_default()
-                .trim_end_matches('0')
-        }
-        self.instant
-            .cmp(&other.instant)
-            .then_with(|| fraction(&self.text).cmp(fraction(&other.text)))
-    }
+    pub at: StoreTime,
+    pub instant: DateTime<Utc>,
 }
 
 impl TryFrom<String> for Timestamp {
     type Error = chrono::ParseError;
 
     fn try_from(text: String) -> std::result::Result<Self, Self::Error> {
-        let instant = DateTime::parse_from_rfc3339(&text)?;
-        Ok(Self { text, instant })
+        let instant = DateTime::parse_from_rfc3339(&text)?.to_utc();
+        Ok(Self {
+            at: instant.into(),
+            instant,
+        })
     }
 }
 

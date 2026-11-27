@@ -1,6 +1,5 @@
 use std::{collections::BTreeMap, io::Read, path::Path};
 
-use chrono::{SecondsFormat, Utc};
 use rusqlite::{Transaction, TransactionBehavior};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -8,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     ActorName, Error, ErrorCode, Label, ProjectOverride, Result, Store,
-    event::{Event, EventWriter},
+    event::{Event, EventWriter, StoreTime},
     label::find_label,
     project::resolve_project,
 };
@@ -27,6 +26,10 @@ fn invalid(message: impl Into<String>) -> Error {
         .with_hint("Correct the snapshot using the version 1 format in docs/import.md.")
 }
 
+const LABELS_HINT: &str = "Check the Issue's labels or declare the missing Label in the snapshot's top-level labels array.";
+const RELATIONS_HINT: &str = "Correct parent, position or blocked_by on the Issue in the snapshot.";
+
+/// Points a graph or Label rule violation at the snapshot field to correct.
 fn snapshot_hint(error: Error, hint: &str) -> Error {
     if error.code == ErrorCode::Invalid {
         error.with_hint(hint)
@@ -59,7 +62,7 @@ struct ImportRun<'conn> {
 }
 
 impl ImportRun<'_> {
-    fn writer<'a>(&'a self, actor: ActorName<'a>, at: &'a str) -> EventWriter<'a> {
+    fn writer<'a>(&'a self, actor: ActorName<'a>, at: &'a StoreTime) -> EventWriter<'a> {
         EventWriter::imported(&self.tx, self.project, actor, self.id, at)
     }
 
@@ -67,7 +70,7 @@ impl ImportRun<'_> {
         &self,
         labels: Vec<Label>,
         actor: ActorName<'_>,
-        at: &str,
+        at: &StoreTime,
     ) -> Result<Vec<String>> {
         let mut created = Vec::new();
         for label in labels {
@@ -102,9 +105,10 @@ impl ImportRun<'_> {
             .zip(issue.reason)
             .map(|(at, reason)| (at, &issue.author, Event::IssueClosed { id, reason }));
         let mut events: Vec<_> = comments.chain(closed).collect();
-        events.sort_by(|(a, _, _), (b, _, _)| a.compare(b));
+        // Stable: equal instants keep snapshot order, and a close follows its comments.
+        events.sort_by_key(|(at, _, _)| at.instant);
         for (at, author, event) in events {
-            self.writer(author.into(), &at.text).record(event)?;
+            self.writer(author.into(), &at.at).record(event)?;
         }
         Ok(())
     }
@@ -135,7 +139,7 @@ impl Store {
             id: Uuid::now_v7(),
         };
         let entries = run.allocate(&snapshot.issues)?;
-        let at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let at = StoreTime::now();
         let mut plan = ImportPlan {
             labels: run.create_labels(snapshot.labels, actor, &at)?,
             ..ImportPlan::default()
@@ -147,23 +151,22 @@ impl Store {
             };
             if entry.create {
                 let issue = entry.source;
-                entry.target.record_creation(
-                    run.writer((&issue.author).into(), &issue.created_at.text),
-                    issue.title.clone(),
-                    issue.body.clone(),
-                    &issue.labels,
-                ).map_err(|e| snapshot_hint(e, "Check the Issue's labels or declare the missing Label in the snapshot's top-level labels array."))?;
+                entry
+                    .target
+                    .record_creation(
+                        run.writer((&issue.author).into(), &issue.created_at.at),
+                        issue.title.clone(),
+                        issue.body.clone(),
+                        &issue.labels,
+                    )
+                    .map_err(|e| snapshot_hint(e, LABELS_HINT))?;
                 plan.created.push(planned);
             } else {
                 plan.skipped.push(planned);
             }
         }
-        run.record_relations(&entries).map_err(|e| {
-            snapshot_hint(
-                e,
-                "Correct parent, position or blocked_by on the Issue in the snapshot.",
-            )
-        })?;
+        run.record_relations(&entries)
+            .map_err(|e| snapshot_hint(e, RELATIONS_HINT))?;
         for entry in entries.iter().filter(|e| e.create) {
             run.record_activity(entry)?;
         }

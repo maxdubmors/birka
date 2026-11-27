@@ -95,7 +95,8 @@ CREATE TABLE events (
     seq        INTEGER PRIMARY KEY,
     id         BLOB NOT NULL UNIQUE,
     project_id BLOB NOT NULL,
-    at         TEXT NOT NULL,
+    -- StoreTime in event.rs: UTC with milliseconds. Projections copy it into every other time.
+    at         TEXT NOT NULL CHECK (at GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-6][0-9].[0-9][0-9][0-9]Z'),
     actor      TEXT NOT NULL,
     actor_prefix_len INTEGER,
     payload    TEXT NOT NULL

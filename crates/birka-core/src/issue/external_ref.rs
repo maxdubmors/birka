@@ -107,22 +107,21 @@ impl fmt::Display for ExternalRef {
 }
 
 /// Records the events that bring the `current` references of Issue `id` to this edit.
-/// A pair that is already attached keeps its first URL.
+/// A pair that is already attached keeps its first URL, so `add` wins over `related`.
 pub(super) fn edit_external_refs(
     writer: EventWriter<'_>,
     id: Uuid,
     current: &[ExternalRef],
     add: &[ExternalRef],
+    related: &[ExternalRef],
     remove: &[ExternalRef],
 ) -> Result<()> {
-    for reference in add.iter().chain(remove) {
+    let added = || (add.iter().map(|r| (r, false))).chain(related.iter().map(|r| (r, true)));
+    for reference in add.iter().chain(related).chain(remove) {
         reference.validate()?;
     }
     let remove: BTreeSet<_> = remove.iter().map(ExternalRef::identity).collect();
-    if add
-        .iter()
-        .any(|reference| remove.contains(&reference.identity()))
-    {
+    if added().any(|(reference, _)| remove.contains(&reference.identity())) {
         return Err(Error::new(
             ErrorCode::Invalid,
             "The same external reference cannot be added and removed in one edit.",
@@ -136,13 +135,12 @@ pub(super) fn edit_external_refs(
         }
     }
     let mut attached: BTreeSet<_> = current.iter().map(ExternalRef::identity).collect();
-    for (index, reference) in add.iter().enumerate() {
+    for (reference, related_only) in added() {
         if attached.insert(reference.identity()) {
-            let reference = reference.clone();
             writer.record(Event::ExternalRefAdded {
                 id,
-                reference,
-                related_only: writer.is_import() && index != 0,
+                reference: reference.clone(),
+                related_only,
             })?;
         }
     }

@@ -30,14 +30,17 @@ impl ImportRun<'_> {
         for (parent, entry) in pending {
             let issue = entry.source;
             let id = entry.target.id;
-            let writer = self.writer((&issue.author).into(), &issue.created_at.text);
+            let writer = self.writer((&issue.author).into(), &issue.created_at.at);
+            // The first reference is the source Issue; the rest only point at related objects.
+            let (source, related) = issue.refs.split_at_checked(1).unwrap_or_default();
             let edit = RelationEdit {
                 parent: issue
                     .parent
                     .clone()
                     .map_or(ParentChange::Keep, ParentChange::Set),
                 add_blocked_by: issue.blocked_by.clone(),
-                add_refs: issue.refs.clone(),
+                add_refs: source.to_vec(),
+                add_related_refs: related.to_vec(),
                 ..RelationEdit::default()
             };
             edit.record_with(writer, id, None, resolve)?;

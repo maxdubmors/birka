@@ -87,6 +87,7 @@ fn change_issue(
                         remove_blocked_by,
                         add_refs: add_ref,
                         remove_refs: remove_ref,
+                        ..RelationEdit::default()
                     },
                 })),
             )

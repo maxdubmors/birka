@@ -116,12 +116,12 @@ fn new_children_keep_source_order_dates_and_comments_when_the_parent_is_skipped(
     assert!(child.blocked_by.iter().map(|b| b.issue.number).eq([1, 2]));
     assert_eq!(child.labels, ["Bug", "New"]);
     assert_eq!(child.close_reason.as_deref(), Some("not_planned"));
-    assert_eq!(child.closed_at.as_deref(), Some("2018-07-01T00:00:00Z"));
-    assert_eq!(child.updated_at, "2019-03-01T10:00:00+03:00");
+    assert_eq!(child.closed_at.as_deref(), Some("2018-07-01T00:00:00.000Z"));
+    assert_eq!(child.updated_at, "2019-03-01T07:00:00.000Z");
     assert_eq!(child.comments.len(), 2);
     for c in &child.comments {
         assert_eq!(c.author, "tracker:bob");
-        assert_eq!(c.at, "2019-03-01T10:00:00+03:00");
+        assert_eq!(c.at, "2019-03-01T07:00:00.000Z");
         assert_eq!(c.body.as_bytes(), "\r\nёж 🦊".as_bytes());
     }
     let history = f.history()?;
@@ -425,6 +425,11 @@ fn identity_is_scoped_to_the_project_and_ambiguous_matches_are_invalid() -> Test
     f.import(&snapshot(&[], &[create("two", &["3", "shared"])]), false)?;
     assert_eq!(f.store.issues(other)?.len(), 2);
     assert_eq!(f.store.issues(project)?.len(), 2);
+    for number in ["1", "2"] {
+        let issue = f.store.view(&f.cwd, None, number)?;
+        let keys = &issue.external_refs;
+        assert!(keys.iter().any(|r| r.key == "shared"), "{number}: {keys:?}");
+    }
     let aliases = snapshot(&[], &[create("different-handle", &["1", "absent"])]);
     assert_eq!(
         f.import(&aliases, false)?.get("mapping"),
@@ -564,27 +569,55 @@ fn a_store_failure_while_recording_relations_rolls_back_created_issues() -> Test
 }
 
 #[test]
-fn source_timestamps_order_all_fractional_digits_across_offsets() -> TestResult {
+fn source_timestamps_are_stored_in_utc_and_ordered_by_instant() -> TestResult {
     let f = Fixture::new()?;
     let comment = |at: &str, body: &str| json!({"at":at,"author":"reviewer","body":body});
-    let latest = "2020-01-01T02:00:00.1234567899+02:00";
     let doc = snapshot(
         &[],
         &[issue(
             "dates",
             json!({"comments":[
-                comment(latest, "last"), comment("2020-01-01T00:00:00.12345678910Z","first"),
-                comment("2020-01-01T00:00:00.1234567891Z","same instant")
+                // Text order differs from time order across offsets and below a millisecond.
+                comment("2020-01-01T02:00:00.0005+02:00", "last"),
+                comment("2020-01-01t00:00:00.0004z", "first"),
+                comment("2020-01-01T01:00:00.0004+01:00", "same instant"),
             ]}),
         )],
     );
     f.import(&doc, false)?;
     let imported = f.store.view(&f.cwd, None, "1")?;
-    assert_eq!(imported.updated_at, latest);
+    assert_eq!(imported.updated_at, "2020-01-01T00:00:00.000Z");
     assert!(imported.comments.iter().map(|c| c.body.as_str()).eq([
         "first",
         "same instant",
         "last"
     ]));
+    assert!(
+        imported
+            .comments
+            .iter()
+            .all(|c| c.at == "2020-01-01T00:00:00.000Z")
+    );
+    Ok(())
+}
+
+#[test]
+fn the_event_log_accepts_only_store_times() -> TestResult {
+    let f = Fixture::new()?;
+    let insert = |at: &str| {
+        f.store.conn.execute(
+            "INSERT INTO events (id, project_id, at, actor, payload) VALUES (?1, ?2, ?3, 'a', '{}')",
+            rusqlite::params![uuid::Uuid::now_v7(), uuid::Uuid::nil(), at],
+        )
+    };
+    for at in [
+        "2020-01-01T03:00:00+03:00",
+        "2020-01-01T00:00:00Z",
+        "2020-01-01T00:00:00.0004Z",
+        "2020-01-01t00:00:00.000z",
+    ] {
+        assert!(insert(at).is_err(), "{at}");
+    }
+    insert(crate::event::StoreTime::now().as_str())?;
     Ok(())
 }

@@ -1,4 +1,4 @@
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -13,6 +13,27 @@ use crate::{
 mod payload_tests;
 #[cfg(test)]
 mod project_tests;
+
+/// The only spelling of an event time: RFC 3339 UTC with milliseconds, so the web UI
+/// gets UTC (ADR 0013) and text order is time order. `schema.sql` checks the shape.
+#[derive(Clone, Debug)]
+pub(crate) struct StoreTime(String);
+
+impl StoreTime {
+    pub(crate) fn now() -> Self {
+        Utc::now().into()
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<DateTime<Utc>> for StoreTime {
+    fn from(instant: DateTime<Utc>) -> Self {
+        Self(instant.to_rfc3339_opts(SecondsFormat::Millis, true))
+    }
+}
 
 /// Optional metadata shares the payload with the event so existing Store logs replay as-is.
 #[derive(Serialize, Deserialize)]
@@ -29,7 +50,7 @@ pub(crate) struct EventWriter<'a> {
     pub tx: &'a Transaction<'a>,
     pub project: Uuid,
     actor: ActorName<'a>,
-    import: Option<(Uuid, &'a str)>,
+    import: Option<(Uuid, &'a StoreTime)>,
 }
 
 impl<'a> EventWriter<'a> {
@@ -47,7 +68,7 @@ impl<'a> EventWriter<'a> {
         project: Uuid,
         actor: ActorName<'a>,
         run: Uuid,
-        at: &'a str,
+        at: &'a StoreTime,
     ) -> Self {
         Self {
             tx,
@@ -57,18 +78,14 @@ impl<'a> EventWriter<'a> {
         }
     }
 
-    pub(crate) fn is_import(self) -> bool {
-        self.import.is_some()
-    }
-
     pub(crate) fn record(self, event: Event) -> Result<()> {
         self.actor
             .validate("Pass a single-line name with --actor or set BIRKA_ACTOR.")?;
         let now;
         let (import, at) = if let Some((id, at)) = self.import {
-            (Some(id), at)
+            (Some(id), at.as_str())
         } else {
-            now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+            now = StoreTime::now();
             (None, now.as_str())
         };
         let payload = StoredEvent { import, event };

@@ -27,6 +27,8 @@ pub struct RelationEdit {
     pub add_blocked_by: Vec<String>,
     pub remove_blocked_by: Vec<String>,
     pub add_refs: Vec<ExternalRef>,
+    /// Links to shared objects, such as a remote blocker, that never identify this Issue.
+    pub add_related_refs: Vec<ExternalRef>,
     pub remove_refs: Vec<ExternalRef>,
 }
 
@@ -83,6 +85,7 @@ impl RelationEdit {
             id,
             current.map_or(&[], |issue| &issue.external_refs),
             &self.add_refs,
+            &self.add_related_refs,
             &self.remove_refs,
         )
     }
