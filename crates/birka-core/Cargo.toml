@@ -4,8 +4,12 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+ammonia.workspace = true
 chrono.workspace = true
+comrak.workspace = true
+dom_query.workspace = true
 fail = { workspace = true, optional = true }
+percent-encoding.workspace = true
 rusqlite = { workspace = true, features = ["functions"] }
 rustix = { workspace = true, features = ["fs"] }
 schemars.workspace = true

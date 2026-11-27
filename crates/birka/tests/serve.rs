@@ -276,6 +276,65 @@ fn list_revalidates_after_a_separate_cli_writer_advances_the_sse_cursor() -> Tes
 }
 
 #[test]
+fn panel_validators_belong_to_one_issue_and_comments_invalidate_its_html() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    cli(&sandbox, &["init", "Demo"])?;
+    cli(
+        &sandbox,
+        &["create", "--title", "First", "--body", "**Map**"],
+    )?;
+    let server = Server::start(&sandbox)?;
+    for invalid in ["0", "-1", "9223372036854775808", "abc"] {
+        assert_eq!(
+            server
+                .get(&format!("/api/panel?issue={invalid}"))
+                .call()?
+                .status(),
+            400
+        );
+    }
+    let path = "/api/panel?project=Demo&issue=1";
+    let response = server.get(path).call()?;
+    assert_eq!(response.status(), 200);
+    let tag = response
+        .headers()
+        .get("ETag")
+        .ok_or("missing panel ETag")?
+        .clone();
+    let view: Value = serde_json::from_reader(response.into_body().into_reader())?;
+    assert_eq!(
+        view.pointer("/issue/body_html"),
+        Some(&json!("<p><strong>Map</strong></p>\n"))
+    );
+    assert_eq!(
+        server
+            .get(path)
+            .header("If-None-Match", &tag)
+            .call()?
+            .status(),
+        304
+    );
+    let other = server
+        .get("/api/panel?issue=2")
+        .header("If-None-Match", &tag)
+        .call()?;
+    assert_eq!(other.status(), 200);
+    assert_eq!(
+        serde_json::from_reader::<_, Value>(other.into_body().into_reader())?.get("issue"),
+        Some(&Value::Null)
+    );
+    cli(&sandbox, &["comment", "1", "--body", "*Updated*"])?;
+    let updated = server.get(path).header("If-None-Match", tag).call()?;
+    assert_eq!(updated.status(), 200);
+    let view: Value = serde_json::from_reader(updated.into_body().into_reader())?;
+    assert_eq!(
+        view.pointer("/issue/activity/1/html"),
+        Some(&json!("<p><em>Updated</em></p>\n"))
+    );
+    Ok(())
+}
+
+#[test]
 fn only_the_same_store_reuses_the_configured_port() -> TestResult {
     let sandbox = Sandbox::new()?;
     let server = Server::start(&sandbox)?;

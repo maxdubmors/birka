@@ -10,8 +10,12 @@ use crate::{
     project::resolve_project, store::SCHEMA_VERSION,
 };
 
+mod activity;
 mod list;
+mod markdown;
+mod panel;
 pub use list::{IssueList, ListScope};
+pub use panel::IssuePanel;
 
 impl Project {
     /// Browser URL for the Project. Browsers normalize even percent-encoded
@@ -212,6 +216,21 @@ impl Store {
                 breadcrumbs: vec![],
                 groups: vec![],
             }),
+        })
+    }
+
+    /// Reads an Issue panel at the same Store cursor as its rendered contents.
+    ///
+    /// # Errors
+    /// Returns an error if the Store or the launch directory cannot be read.
+    pub fn web_issue_panel(
+        &self,
+        cwd: &Path,
+        name: Option<&str>,
+        number: i64,
+    ) -> Result<Snapshot<IssuePanel>> {
+        self.web_snapshot(cwd, name, |tx, project| {
+            IssuePanel::read(tx, project, number)
         })
     }
 }

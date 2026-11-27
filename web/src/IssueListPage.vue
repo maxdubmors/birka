@@ -2,11 +2,13 @@
 import { computed, onMounted, onUnmounted, ref, watchEffect } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import IssueRow from "./IssueRow.vue";
+import IssuePanel from "./IssuePanel.vue";
 import IssueState from "./IssueState.vue";
 import ProjectSidebar from "./ProjectSidebar.vue";
 import { useLiveViews } from "./live-list";
 import {
   listUrl,
+  panelUrl,
   parseRoute,
   projectPath,
   sidebarUrl,
@@ -17,19 +19,25 @@ import { strings } from "./strings";
 const route = useRoute();
 const router = useRouter();
 const page = computed(() => parseRoute(route));
+const panelRequest = computed(() => panelUrl(page.value, route.query.issue));
 const {
   sidebar,
   list: response,
+  panel,
   missingProject,
   notice,
 } = useLiveViews(
   computed(() => sidebarUrl(page.value)),
   computed(() => listUrl(page.value)),
+  panelRequest,
 );
 const list = computed(() =>
   response.value?.kind === "groups" ? response.value : undefined,
 );
 const context = computed(() => list.value?.breadcrumbs.at(-1));
+const panelOpen = computed(
+  () => !!list.value?.project && route.query.issue !== undefined,
+);
 
 const heading = computed(
   () =>
@@ -73,7 +81,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="workspace">
+  <div class="workspace" :class="{ 'with-panel': panelOpen }">
     <ProjectSidebar :view="sidebar" />
     <main>
       <p v-if="notice" role="status" class="notice">{{ strings[notice] }}</p>
@@ -139,6 +147,13 @@ onUnmounted(() => {
         {{ strings.loading }}
       </p>
     </main>
+    <IssuePanel
+      v-if="panelOpen"
+      :key="panelRequest"
+      :view="panel"
+      :invalid="!panelRequest"
+      :now="now"
+    />
   </div>
 </template>
 
@@ -147,6 +162,15 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: clamp(15rem, 18vw, 20rem) minmax(0, 1fr);
   min-height: 100dvh;
+}
+@media (min-width: 921px) {
+  .workspace.with-panel {
+    grid-template-columns: clamp(15rem, 18vw, 20rem) minmax(0, 1fr) clamp(
+        25rem,
+        36vw,
+        46rem
+      );
+  }
 }
 main {
   --inset: clamp(1rem, 2.5vw, 2.5rem);

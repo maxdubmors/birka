@@ -358,14 +358,21 @@ impl FromStr for IssueSelector {
 
 impl IssueKey {
     pub(crate) fn lookup(&self, conn: &Connection, project: Uuid) -> Result<IssueFields> {
+        self.find(conn, project)?.ok_or_else(not_found)
+    }
+
+    pub(crate) fn find(
+        &self,
+        conn: &Connection,
+        project: Uuid,
+    ) -> rusqlite::Result<Option<IssueFields>> {
         let (column, value): (_, &dyn ToSql) = match self {
             Self::Id(id) => ("id", id),
             Self::Number(number) => ("number", number),
         };
         let sql = format!("{PROJECT_ISSUES} AND i.{column} = ?2");
         conn.query_row(&sql, params![project, value], IssueFields::from_row)
-            .optional()?
-            .ok_or_else(not_found)
+            .optional()
     }
 }
 
