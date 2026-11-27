@@ -37,7 +37,11 @@ pub enum Invocation {
     /// Show configuration files, effective values and diagnostics.
     Config,
     /// Print issue tracker instructions for agents.
-    Adapter,
+    Adapter {
+        /// Print the conditional instruction for a global CLAUDE.md or AGENTS.md.
+        #[arg(long)]
+        pointer: bool,
+    },
     #[command(flatten)]
     Command(Box<Command>),
 }

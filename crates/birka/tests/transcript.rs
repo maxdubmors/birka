@@ -6,6 +6,8 @@ use birka_testkit::Sandbox;
 use clap::CommandFactory;
 use libtest_mimic::{Arguments, Trial};
 
+#[path = "transcript/adapter.rs"]
+mod adapter;
 #[path = "transcript/probe.rs"]
 mod probe;
 
@@ -71,8 +73,10 @@ fn cli_transcripts() -> Result<()> {
     Ok(())
 }
 
-/// Some cases start from a repository with two linked worktrees beside it.
 fn prepare(case: &Path, sandbox: &Sandbox) -> Result<()> {
+    if case.file_stem().is_some_and(|stem| stem == "adapter") {
+        return adapter::prepare(sandbox);
+    }
     if case.file_stem().is_some_and(|stem| stem == "worktrees") {
         for args in [
             &["init", "-q"][..],
@@ -163,6 +167,11 @@ fn main() -> ExitCode {
             ExitCode::from(125)
         });
     }
-    let trial = Trial::test("cli_transcripts", || cli_transcripts().map_err(Into::into));
-    libtest_mimic::run(&Arguments::from_args(), vec![trial]).exit_code()
+    let trials = vec![
+        Trial::test("cli_transcripts", || cli_transcripts().map_err(Into::into)),
+        Trial::test("adapter_example_coverage", || {
+            adapter::check_coverage().map_err(Into::into)
+        }),
+    ];
+    libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
 }
