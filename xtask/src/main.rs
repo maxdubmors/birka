@@ -138,17 +138,41 @@ fn affected(root: &Path, packages: &[Package], changed: &[PathBuf]) -> Option<BT
 
 /// Formatting and the export check are cheap, so they always cover the workspace.
 fn check(root: &Path) -> io::Result<()> {
-    let mut tests = vec!["test".to_owned(), "--all-targets".into(), "--locked".into()];
     let selection = changed_paths(root)
         .zip(packages(root))
         .and_then(|(changed, packages)| affected(root, &packages, &changed));
-    match selection {
-        Some(names) => tests.extend(names.into_iter().flat_map(|name| ["-p".into(), name])),
-        None => tests.push("--workspace".into()),
-    }
-    let tests: Vec<&str> = tests.iter().map(String::as_str).collect();
     exports::check(root)?;
-    run(root, &[FMT, &tests])
+    run(root, &[FMT])?;
+    check_steps(selection).iter().try_for_each(|step| {
+        let step: Vec<&str> = step.iter().map(String::as_str).collect();
+        run_with(root, &step, &[])
+    })
+}
+
+/// Clippy and tests for the selected packages, or the workspace for `None`.
+/// The workspace denies pedantic lints, so a passing check must lint too.
+fn check_steps(selection: Option<BTreeSet<String>>) -> [Vec<String>; 2] {
+    let scope: Vec<String> = match selection {
+        Some(names) => names
+            .into_iter()
+            .flat_map(|name| ["-p".into(), name])
+            .collect(),
+        None => vec!["--workspace".into()],
+    };
+    let step = |head: &[&str], tail: &[&str]| -> Vec<String> {
+        head.iter()
+            .map(|&arg| arg.to_owned())
+            .chain(scope.iter().cloned())
+            .chain(tail.iter().map(|&arg| arg.to_owned()))
+            .collect()
+    };
+    [
+        step(
+            &["clippy", "--all-targets", "--locked"],
+            &["--", "-D", "warnings"],
+        ),
+        step(&["test", "--all-targets", "--locked"], &[]),
+    ]
 }
 
 /// Points every worktree of this clone at the tracked hooks in `.githooks`.
@@ -540,6 +564,27 @@ mod tests {
     #[test]
     fn a_sibling_with_a_shared_name_prefix_is_not_a_parent() {
         assert_eq!(select(&["crates/birka-corex/lib.rs"]), None);
+    }
+
+    #[test]
+    fn check_lints_and_tests_the_same_packages() {
+        let [clippy, test] = check_steps(Some(BTreeSet::from(["birka".into()])));
+        assert_eq!(
+            clippy,
+            [
+                "clippy",
+                "--all-targets",
+                "--locked",
+                "-p",
+                "birka",
+                "--",
+                "-D",
+                "warnings"
+            ]
+        );
+        assert_eq!(test, ["test", "--all-targets", "--locked", "-p", "birka"]);
+        let [clippy, test] = check_steps(None);
+        assert!(clippy.contains(&"--workspace".into()) && test.contains(&"--workspace".into()));
     }
 
     #[test]

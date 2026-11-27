@@ -111,8 +111,12 @@ pub struct ListArgs {
     /// Include only Issues without an assignee.
     #[arg(long)]
     no_assignee: bool,
-    #[command(flatten)]
-    blockers: BlockerArgs,
+    /// Include only Issues with an open blocker.
+    #[arg(long, conflicts_with = "unblocked")]
+    blocked: bool,
+    /// Include only Issues with no open blockers.
+    #[arg(long)]
+    unblocked: bool,
     /// Match a literal substring in the title or body, ignoring case.
     #[arg(long, value_name = "TEXT")]
     search: Option<String>,
@@ -122,18 +126,6 @@ pub struct ListArgs {
     /// Include each Issue's comments.
     #[arg(long)]
     comments: bool,
-}
-
-// A separate group keeps ListArgs under the pedantic limit of three bools.
-#[derive(Args)]
-#[group(multiple = false)]
-struct BlockerArgs {
-    /// Include only Issues with an open blocker.
-    #[arg(long)]
-    blocked: bool,
-    /// Include only Issues with no open blockers.
-    #[arg(long)]
-    unblocked: bool,
 }
 
 impl From<ListArgs> for ListQuery {
@@ -152,8 +144,7 @@ impl From<ListArgs> for ListQuery {
                 args.assignee
                     .map_or(AssigneeFilter::Any, AssigneeFilter::Actor)
             },
-            blocked: (args.blockers.blocked || args.blockers.unblocked)
-                .then_some(args.blockers.blocked),
+            blocked: (args.blocked || args.unblocked).then_some(args.blocked),
             search: args.search,
             limit: args.limit,
             comments: args.comments,
