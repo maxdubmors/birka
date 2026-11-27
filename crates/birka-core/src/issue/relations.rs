@@ -3,7 +3,9 @@ use std::{cmp::Ordering, collections::BTreeSet};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
-use super::{Blocker, ChildIssue, Issue, IssueKey, IssueRef, issue_state, not_found};
+use super::{
+    Blocker, ChildIssue, IssueFields, IssueKey, IssueRef, IssueSelector, issue_state, not_found,
+};
 use crate::{Error, ErrorCode, Result, event::Event, project::project_by_name};
 
 #[derive(Clone, Debug, Default)]
@@ -33,7 +35,7 @@ impl RelationEdit {
     ) -> Result<()> {
         let new_parent = match &self.parent {
             ParentChange::Keep => parent,
-            ParentChange::Set(reference) => Some(related_id(tx, project, reference)?),
+            ParentChange::Set(reference) => Some(related_id(tx, project, &reference.parse()?)?),
             ParentChange::Clear => None,
         };
         if new_parent != parent {
@@ -70,14 +72,17 @@ fn other_project() -> Error {
     .with_hint("Check the selected Project with birka project current and pass an Issue from it.")
 }
 
-fn related_id(conn: &Connection, project: Uuid, reference: &str) -> Result<Uuid> {
-    let (qualifier, key) = IssueKey::parse(reference)?;
-    if let Some(name) = qualifier
+pub(super) fn related_id(
+    conn: &Connection,
+    project: Uuid,
+    reference: &IssueSelector,
+) -> Result<Uuid> {
+    if let Some(name) = &reference.qualifier
         && project_by_name(conn, name)?.id != project
     {
         return Err(other_project());
     }
-    match key {
+    match reference.key {
         IssueKey::Id(id) => {
             let owner: Uuid = conn
                 .query_row("SELECT project_id FROM issues WHERE id = ?1", [id], |r| {
@@ -134,7 +139,7 @@ pub(super) fn move_child(
     tx: &Transaction<'_>,
     project: Uuid,
     actor: &str,
-    issue: &Issue,
+    issue: &IssueFields,
     to: &MoveTo,
 ) -> Result<()> {
     let (Some(parent), Some(current)) = (&issue.parent, issue.position) else {
@@ -147,7 +152,7 @@ pub(super) fn move_child(
         MoveTo::First => 1,
         MoveTo::Last => last_position(tx, parent.id)?,
         MoveTo::Before(reference) | MoveTo::After(reference) => {
-            let sibling = related_id(tx, project, reference)?;
+            let sibling = related_id(tx, project, &reference.parse()?)?;
             let anchor: Option<i64> = tx
                 .query_row(
                     "SELECT position FROM issues WHERE id = ?1 AND parent_id = ?2",
@@ -340,7 +345,9 @@ fn edit_blockers(
     remove: &[String],
 ) -> Result<()> {
     let resolve = |refs: &[String]| -> Result<BTreeSet<Uuid>> {
-        refs.iter().map(|r| related_id(tx, project, r)).collect()
+        refs.iter()
+            .map(|r| related_id(tx, project, &r.parse()?))
+            .collect()
     };
     let add = resolve(add)?;
     let remove = resolve(remove)?;

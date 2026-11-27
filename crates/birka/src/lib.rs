@@ -6,10 +6,14 @@ use std::{
 };
 
 use birka_core::{
-    ActorResolution, Binding, CloseReason, CurrentProject, Error, ErrorCode, HistoryEvent,
-    HistoryQuery, Issue, Label, Project, ProjectWithBindings, StoreInfo,
+    ActorResolution, AssigneeFilter, Binding, CloseReason, CurrentProject, Error, ErrorCode,
+    HistoryEvent, HistoryQuery, Issue, IssueSelector, Label, LabelFilter, ListQuery, ListState,
+    ListedIssue, Project, ProjectWithBindings, StoreInfo,
 };
-use clap::{Args, Parser, Subcommand, builder::NonEmptyStringValueParser};
+use clap::{
+    Args, Parser, Subcommand,
+    builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser},
+};
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -72,11 +76,89 @@ pub enum Command {
     Change(ChangeCommand),
     /// Read an Issue by number, Project-qualified number or full UUID.
     View { reference: String },
+    /// List matching Issues in the selected Project.
+    List(ListArgs),
     /// Show an Issue's history or read the event feed after a cursor.
     History(HistoryArgs),
     /// Inspect and maintain the Store.
     #[command(subcommand)]
     Store(StoreCommand),
+}
+
+#[derive(Args)]
+pub struct ListArgs {
+    /// Include Issues in this state.
+    #[arg(
+        long,
+        value_name = "STATE",
+        default_value = ListState::Open.name(),
+        value_parser = PossibleValuesParser::new(ListState::VALUES.map(ListState::name))
+            .try_map(|name| name.parse::<ListState>())
+    )]
+    state: ListState,
+    /// Require this Label (repeat to require all named Labels).
+    #[arg(long = "label", value_name = "NAME", conflicts_with = "no_label")]
+    labels: Vec<String>,
+    /// Include only Issues without Labels.
+    #[arg(long)]
+    no_label: bool,
+    /// List this parent's direct children in position order.
+    #[arg(long, value_name = "N")]
+    parent: Option<IssueSelector>,
+    /// Include only Issues assigned to this Actor.
+    #[arg(long, value_name = "ACTOR", conflicts_with = "no_assignee")]
+    assignee: Option<String>,
+    /// Include only Issues without an assignee.
+    #[arg(long)]
+    no_assignee: bool,
+    #[command(flatten)]
+    blockers: BlockerArgs,
+    /// Match a literal substring in the title or body, ignoring case.
+    #[arg(long, value_name = "TEXT")]
+    search: Option<String>,
+    /// Return at most N matching Issues (default: unlimited).
+    #[arg(long, value_name = "N")]
+    limit: Option<usize>,
+    /// Include each Issue's comments.
+    #[arg(long)]
+    comments: bool,
+}
+
+// A separate group keeps ListArgs under the pedantic limit of three bools.
+#[derive(Args)]
+#[group(multiple = false)]
+struct BlockerArgs {
+    /// Include only Issues with an open blocker.
+    #[arg(long)]
+    blocked: bool,
+    /// Include only Issues with no open blockers.
+    #[arg(long)]
+    unblocked: bool,
+}
+
+impl From<ListArgs> for ListQuery {
+    fn from(args: ListArgs) -> Self {
+        Self {
+            state: args.state,
+            labels: if args.no_label {
+                LabelFilter::Unlabeled
+            } else {
+                LabelFilter::AllOf(args.labels)
+            },
+            parent: args.parent,
+            assignee: if args.no_assignee {
+                AssigneeFilter::Unassigned
+            } else {
+                args.assignee
+                    .map_or(AssigneeFilter::Any, AssigneeFilter::Actor)
+            },
+            blocked: (args.blockers.blocked || args.blockers.unblocked)
+                .then_some(args.blockers.blocked),
+            search: args.search,
+            limit: args.limit,
+            comments: args.comments,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -299,6 +381,7 @@ pub enum Response {
     Current(CurrentProject),
     Unbound(Binding),
     Issue(Box<Issue>),
+    Issues(Vec<ListedIssue>),
     History(Vec<HistoryEvent>),
     StoreInfo(StoreInfo),
     Rebuilt {
