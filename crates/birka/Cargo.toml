@@ -22,6 +22,10 @@ ureq.workspace = true
 [dev-dependencies]
 birka-core = { workspace = true, features = ["testing"] }
 birka-testkit.workspace = true
+# Arms the core's test knobs. A dev-dependency's features reach only test
+# builds, so even a workspace --all-features release keeps the knobs inert.
+fail = { workspace = true, features = ["failpoints"] }
+fastrand.workspace = true
 libtest-mimic.workspace = true
 rusqlite.workspace = true
 trycmd.workspace = true

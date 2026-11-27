@@ -1,6 +1,7 @@
 mod body;
 mod config_output;
 mod history;
+mod plugin;
 mod serve;
 
 use std::{
@@ -23,6 +24,10 @@ use birka_core::{
     Store, config::Config,
 };
 use clap::Parser;
+
+const ADAPTER: &str = include_str!("adapter.md");
+const ADAPTER_POINTER: &str = "If this repository has no `docs/agents/issue-tracker.md` and \
+    `birka project current --json` finds a Project, run `birka adapter` and follow its instructions.\n";
 
 fn change_issue(
     store: &mut Store,
@@ -180,28 +185,33 @@ fn project_command(
 }
 
 fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<serve::Server>)> {
+    let global = cli.global;
     let command = match cli.command {
-        Invocation::Adapter => {
-            let adapter = include_str!("adapter.md");
+        Invocation::Adapter { pointer } => {
+            let adapter = if pointer { ADAPTER_POINTER } else { ADAPTER };
             return Ok((Response::Adapter { adapter }, None));
         }
-        Invocation::Config => return Ok((config_output::inspect(cli.json)?, None)),
+        Invocation::Config => return Ok((config_output::inspect(global.json)?, None)),
         Invocation::Command(command) => *command,
     };
     let config = Config::load()?;
     config.validate()?;
     let cwd = Path::new(".");
     // `birka version` must work without a Store, so each command opens its own.
-    let open_store = || Store::open_with_roots(&birka_core::data_dir()?, config.root);
+    let open_store = || Store::open_with_roots(&birka_core::data_dir()?, config.root.clone());
     let env_project = env::var("BIRKA_PROJECT").ok();
-    let selected = ProjectOverride::select(cli.project.as_deref(), env_project.as_deref());
+    let selected = ProjectOverride::select(global.project.as_deref(), env_project.as_deref());
     let project = selected.map(|p| p.name);
     let mut resolve_actor = || -> Result<ActorResolution> {
-        let actor = config.actor.resolve(cli.actor.as_deref())?;
+        let actor = config.actor.resolve(global.actor.as_deref())?;
         *warning = actor.warning();
         Ok(actor)
     };
     let response = match command {
+        Command::Plugin(command) => {
+            let project = open_store()?.current_project(cwd, selected)?.project.name;
+            match plugin::exec(command, &project, &config, global.actor.as_deref())? {}
+        }
         Command::Serve { port } => {
             let port = port.unwrap_or(config.serve.port.value);
             let (url, server) = serve::bind(open_store()?, port, project)?;
@@ -271,7 +281,7 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<s
             Response::Issues(open_store()?.list(cwd, project, &frontier)?)
         }
         Command::History(args) => {
-            let query = args.query(cli.json)?;
+            let query = args.query(global.json)?;
             Response::History(open_store()?.history(cwd, project, query)?)
         }
     };
@@ -507,7 +517,7 @@ fn main() -> ExitCode {
             .take_while(|arg| arg != "--")
             .any(|arg| arg == "--json")
     };
-    let cli = match Cli::try_parse() {
+    let cli = match Cli::try_parse().or_else(plugin::parse) {
         Ok(cli) => cli,
         Err(error) if !error.use_stderr() => {
             if error.kind() == clap::error::ErrorKind::DisplayVersion
@@ -520,7 +530,7 @@ fn main() -> ExitCode {
         }
         Err(error) => return report(&usage_error(&error), requested_json()),
     };
-    let json = cli.json;
+    let json = cli.global.json;
     let mut warning = None;
     let mut result = execute(cli, &mut warning).and_then(|(response, server)| {
         match write_response(&response, json) {

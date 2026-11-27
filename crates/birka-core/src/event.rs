@@ -184,6 +184,8 @@ impl Event {
                 serde_json::to_string(self)?
             ],
         )?;
+        #[cfg(feature = "testing")]
+        fail::fail_point!("after-event");
         self.apply(tx, project, actor, &at)
     }
 
