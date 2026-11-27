@@ -1,4 +1,4 @@
-# Import a JSON snapshot
+# Import a JSON snapshot or scratch directory
 
 ```console
 $ birka init Demo
@@ -45,5 +45,12 @@ No changes.
 
 $ sh -c 'printf "%s" "$1" | birka import -' sh '{"version":1,"source":"tracker","labels":[{"name":"Docs"}],"issues":[]}'
 Created Label Docs
+
+$ sh -c '/bin/mkdir -p .scratch/demo && printf "# Demo\n" > .scratch/demo/map.md && : > .scratch/demo/notes.md'
+
+$ birka import --from scratch .scratch --dry-run
+Would create Label wayfinder:map
+Would create #2  .scratch/demo/map.md
+Warning: Skipped Markdown file: .scratch/demo/notes.md
 
 ```
