@@ -227,7 +227,7 @@ test("the UI renders in the embedded Inter Variable", async ({ page }) => {
       family: getComputedStyle(document.body).fontFamily,
       loaded: (await document.fonts.load('13px "Inter Variable"')).length,
     }));
-    expect(font.family).toMatch(/^"Inter Variable",/);
+    expect(font.family).toMatch(/^(?:"Inter Variable"|Inter Variable),/);
     expect(font.loaded).toBeGreaterThan(0);
   });
 });

@@ -1,8 +1,16 @@
-# Import a JSON snapshot
+# Import a JSON snapshot, scratch directory or GitHub repository
 
 ```console
 $ birka init Demo
 Project Demo
+
+$ birka import --from github owner/repo --json
+? 12
+{[..]"code":"source_unavailable"[..]"hint":"[..]gh auth status[..]}
+
+$ birka import --from github owner --json
+? 2
+{[..]"code":"usage"[..]"hint":"Use birka import --from github OWNER/REPO."[..]}
 
 $ sh -c 'printf "%s" "$1" | birka --json import -' sh '{"version":1,"source":"tracker","labels":[],"issues":[],"extra":true}'
 ? 7
@@ -45,5 +53,12 @@ No changes.
 
 $ sh -c 'printf "%s" "$1" | birka import -' sh '{"version":1,"source":"tracker","labels":[{"name":"Docs"}],"issues":[]}'
 Created Label Docs
+
+$ sh -c '/bin/mkdir -p .scratch/demo && printf "# Demo\n" > .scratch/demo/map.md && : > .scratch/demo/notes.md'
+
+$ birka import --from scratch .scratch --dry-run
+Would create Label wayfinder:map
+Would create #2  .scratch/demo/map.md
+Warning: Skipped Markdown file: .scratch/demo/notes.md
 
 ```

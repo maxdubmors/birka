@@ -1,0 +1,20 @@
+query ImportPage($id: ID!, $cursor: String!) {
+  node(id: $id) {
+    ... on Repository {
+      page: issues(first: 25, after: $cursor) {
+        nodes {
+          id number url title body state stateReason createdAt closedAt author { login }
+          labels(first: 100) { nodes { name } pageInfo { hasNextPage endCursor } }
+          comments(first: 100) { nodes { author { login } createdAt body } pageInfo { hasNextPage endCursor } }
+          subIssues(first: 1) { nodes { number url repository { nameWithOwner } } pageInfo { hasNextPage endCursor } }
+          blockedBy(first: 100) { nodes { number url repository { nameWithOwner } } pageInfo { hasNextPage endCursor } }
+          duplicateOf { url }
+          timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
+            nodes { ... on ClosedEvent { actor { login } duplicateOf { ... on Issue { url } ... on PullRequest { url } } } }
+          }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}

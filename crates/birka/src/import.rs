@@ -4,10 +4,35 @@ use std::{
     path::Path,
 };
 
-use birka::terminal_text;
-use birka_core::{Error, ErrorCode, ImportPlan, Result};
+use birka::{ImportSource, terminal_text};
+use birka_core::{Error, ErrorCode, ImportInput, ImportPlan, Result};
 
-pub(super) fn open(path: &Path) -> Result<Box<dyn BufRead>> {
+mod github;
+mod scratch;
+
+pub(super) struct Input {
+    pub snapshot: ImportInput<Box<dyn BufRead>>,
+    pub warnings: Vec<String>,
+}
+
+pub(super) fn read(input: &Path, from: Option<ImportSource>, actor: &str) -> Result<Input> {
+    match from {
+        // A repository declares its Label vocabulary like a snapshot file.
+        Some(ImportSource::Github) => Ok(Input {
+            snapshot: ImportInput::ProjectLabels(Box::new(io::Cursor::new(github::snapshot(
+                input,
+            )?))),
+            warnings: Vec::new(),
+        }),
+        Some(ImportSource::Scratch) => scratch::read(input, actor),
+        None => Ok(Input {
+            snapshot: open(input)?.into(),
+            warnings: Vec::new(),
+        }),
+    }
+}
+
+fn open(path: &Path) -> Result<Box<dyn BufRead>> {
     if path == Path::new("-") {
         return Ok(Box::new(io::stdin().lock()));
     }

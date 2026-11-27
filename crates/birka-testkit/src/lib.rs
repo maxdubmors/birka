@@ -21,13 +21,21 @@ impl Sandbox {
     /// # Errors
     /// Returns the filesystem error if the temporary directories cannot be created.
     pub fn new() -> io::Result<Self> {
+        Self::with_timeout(Duration::from_secs(10))
+    }
+
+    /// Creates an isolated Store with a single deadline including fixture setup.
+    ///
+    /// # Errors
+    /// Returns the filesystem error if the temporary directories cannot be created.
+    pub fn with_timeout(timeout: Duration) -> io::Result<Self> {
         let root = TempDir::new()?;
         for name in ["project", "home", "tmp", "data", "config"] {
             fs::create_dir(root.path().join(name))?;
         }
         Ok(Self {
             root,
-            deadline: Instant::now() + Duration::from_secs(10),
+            deadline: Instant::now() + timeout,
         })
     }
 

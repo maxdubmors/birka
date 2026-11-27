@@ -1,4 +1,9 @@
 mod common;
+#[cfg(feature = "nightly-tests")]
+#[path = "issue_changes/nightly.rs"]
+mod nightly;
+#[path = "issue_changes/performance.rs"]
+mod performance;
 #[path = "issue_changes/stress.rs"]
 mod stress;
 
@@ -24,7 +29,10 @@ fn run(sandbox: &Sandbox, args: &[&str]) -> std::io::Result<Output> {
 }
 
 fn setup() -> Result<Sandbox, Box<dyn Error>> {
-    let sandbox = Sandbox::new()?;
+    setup_in(Sandbox::new()?)
+}
+
+fn setup_in(sandbox: Sandbox) -> Result<Sandbox, Box<dyn Error>> {
     success(&run(&sandbox, &["init", "Demo"])?)?;
     success(&run(
         &sandbox,
