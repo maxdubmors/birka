@@ -68,14 +68,36 @@ const MIN_SQLITE_VERSION: i32 = 3_051_003;
 /// `BIRKA_TEST_BUSY_TIMEOUT_MS`, so a `busy` scenario fails at once instead of
 /// spending its deadline on the wait.
 fn busy_timeout() -> Duration {
-    #[cfg(feature = "testing")]
-    if let Some(ms) = std::env::var("BIRKA_TEST_BUSY_TIMEOUT_MS")
-        .ok()
-        .and_then(|ms| ms.parse().ok())
+    if let Some(ms) =
+        test_knob!("BIRKA_TEST_BUSY_TIMEOUT_MS").and_then(|ms| ms.to_str()?.parse().ok())
     {
         return Duration::from_millis(ms);
     }
     Duration::from_secs(5)
+}
+
+/// Arms the faults a test requests through `BIRKA_TEST_*` knobs.
+#[cfg(feature = "testing")]
+fn arm_test_faults(conn: &mut Connection) -> Result<()> {
+    if test_knob!("BIRKA_TEST_FULL_DISK").is_some() {
+        // max_page_count is local to the writer's connection.
+        let pages: u32 = conn.pragma_query_one(None, "page_count")?;
+        conn.pragma_update(None, "max_page_count", pages)?;
+    }
+    if let Some(point) = test_knob!("BIRKA_TEST_KILL_AT") {
+        use rustix::process::{Signal, getpid, kill_process};
+
+        fail::cfg_callback(point.to_string_lossy(), || {
+            kill_process(getpid(), Signal::KILL).unwrap_or_else(|_| std::process::abort());
+        })
+        .map_err(|e| Error::library(ErrorCode::Internal, "Cannot arm the test failpoint.", e))?;
+        // SQLite calls this immediately before a write commits, across all write paths.
+        conn.commit_hook(Some(|| {
+            fail::fail_point!("before-commit");
+            false
+        }))?;
+    }
+    Ok(())
 }
 
 impl Store {
@@ -139,29 +161,8 @@ impl Store {
             }
             tx.commit()?;
         }
-        #[cfg(feature = "failpoints")]
-        if fail::has_failpoints() {
-            if std::env::var_os("BIRKA_TEST_FULL_DISK").is_some() {
-                // max_page_count is local to the writer's connection.
-                let pages: u32 = conn.pragma_query_one(None, "page_count")?;
-                conn.pragma_update(None, "max_page_count", pages)?;
-            }
-            if let Ok(point) = std::env::var("BIRKA_TEST_KILL_AT") {
-                use rustix::process::{Signal, getpid, kill_process};
-
-                fail::cfg_callback(point, || {
-                    kill_process(getpid(), Signal::KILL).unwrap_or_else(|_| std::process::abort());
-                })
-                .map_err(|e| {
-                    Error::library(ErrorCode::Internal, "Cannot arm the test failpoint.", e)
-                })?;
-                // SQLite calls this immediately before a write commits, across all write paths.
-                conn.commit_hook(Some(|| {
-                    fail::fail_point!("before-commit");
-                    false
-                }))?;
-            }
-        }
+        #[cfg(feature = "testing")]
+        arm_test_faults(&mut conn)?;
         Ok(Self {
             conn,
             root_rules: rules,

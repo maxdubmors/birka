@@ -49,8 +49,7 @@ pub(super) struct Ancestor {
 pub(super) fn ancestors() -> Vec<Ancestor> {
     // CLI transcripts can model an unavailable process tree even when cargo
     // itself is running under one of the candidate harnesses.
-    #[cfg(feature = "testing")]
-    if std::env::var_os("BIRKA_TEST_NO_ANCESTORS").is_some() {
+    if test_knob!("BIRKA_TEST_NO_ANCESTORS").is_some() {
         return Vec::new();
     }
     let mut system = System::new();

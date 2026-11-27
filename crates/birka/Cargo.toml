@@ -14,9 +14,10 @@ shlex.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
-birka-core = { workspace = true, features = ["testing", "failpoints"] }
+birka-core = { workspace = true, features = ["testing"] }
 birka-testkit.workspace = true
-# Only tests arm the core's instrumentation, even for a workspace --all-features build.
+# Arms the core's test knobs. A dev-dependency's features reach only test
+# builds, so even a workspace --all-features release keeps the knobs inert.
 fail = { workspace = true, features = ["failpoints"] }
 fastrand.workspace = true
 libtest-mimic.workspace = true
