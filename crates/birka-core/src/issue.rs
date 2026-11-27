@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize, de::IntoDeserializer};
 use uuid::Uuid;
 
 use crate::{
-    Error, ErrorCode, LabelChanges, ProjectOverride, Result, Store, config::RootRule, event::Event,
-    project::resolve_project,
+    ActorName, Error, ErrorCode, LabelChanges, ProjectOverride, Result, Store, config::RootRule,
+    event::Event, project::resolve_project,
 };
 
 pub(crate) mod relations;
@@ -76,8 +76,20 @@ pub struct ChildIssue {
 pub struct Comment {
     pub id: Uuid,
     pub author: String,
+    #[serde(skip)]
+    author_prefix_len: Option<usize>,
     pub at: String,
     pub body: String,
+}
+
+impl Comment {
+    #[must_use]
+    pub fn author_name(&self) -> ActorName<'_> {
+        ActorName {
+            full: &self.author,
+            prefix_len: self.author_prefix_len,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
@@ -117,13 +129,14 @@ impl Issue {
         self.children = relations::children(conn, self.id)?;
         (self.blocked_by, self.open_blockers) = relations::blockers(conn, self.id)?;
         let mut select = conn.prepare_cached(
-            "SELECT id, author, at, body FROM comments WHERE issue_id = ?1 ORDER BY position",
+            "SELECT id, author, at, body, author_prefix_len FROM comments WHERE issue_id = ?1 ORDER BY position",
         )?;
         self.comments = select
             .query_map([self.id], |row| {
                 Ok(Comment {
                     id: row.get(0)?,
                     author: row.get(1)?,
+                    author_prefix_len: row.get(4)?,
                     at: row.get(2)?,
                     body: row.get(3)?,
                 })
@@ -296,7 +309,14 @@ pub enum IssueChange {
 }
 
 impl IssueChange {
-    fn record(self, tx: &Transaction<'_>, project: Uuid, issue: &Issue, actor: &str) -> Result<()> {
+    fn record(
+        self,
+        tx: &Transaction<'_>,
+        project: Uuid,
+        issue: &Issue,
+        signature: ActorName<'_>,
+    ) -> Result<()> {
+        let actor = signature.full;
         if let Self::Comment { body }
         | Self::Close {
             comment: Some(body),
@@ -387,6 +407,7 @@ impl IssueChange {
                 id: Uuid::now_v7(),
                 body,
                 standalone,
+                author_prefix_len: signature.prefix_len,
             }
             .record(tx, project, actor)?;
         }
@@ -414,15 +435,15 @@ impl Store {
     /// # Errors
     /// Returns an error for invalid input, an unknown Issue, a revision conflict
     /// or a Store failure. An error rolls back the whole operation.
-    pub fn change_issue(
+    pub fn change_issue<'a>(
         &mut self,
         target: &IssueTarget,
-        actor: &str,
+        actor: impl Into<ActorName<'a>>,
         change: IssueChange,
     ) -> Result<Issue> {
         let tx = self.transaction(TransactionBehavior::Immediate)?;
         let issue = target.key.lookup(&tx, target.project)?;
-        change.record(&tx, target.project, &issue, actor)?;
+        change.record(&tx, target.project, &issue, actor.into())?;
         let result = target.lookup(&tx)?;
         tx.commit()?;
         Ok(result)

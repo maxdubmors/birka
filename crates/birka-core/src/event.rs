@@ -77,6 +77,8 @@ pub(crate) enum Event {
         id: Uuid,
         body: String,
         standalone: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        author_prefix_len: Option<usize>,
     },
 }
 
@@ -251,12 +253,13 @@ impl Event {
                 id,
                 body,
                 standalone,
+                author_prefix_len,
             } => {
                 touch_issue(tx, project, *issue_id, at)?;
                 tx.execute(
-                    "INSERT INTO comments (id, issue_id, author, at, body, standalone)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![id, issue_id, actor, at, body, standalone],
+                    "INSERT INTO comments (id, issue_id, author, at, body, standalone, author_prefix_len)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![id, issue_id, actor, at, body, standalone, author_prefix_len],
                 )?;
             }
         }

@@ -72,6 +72,7 @@ CREATE TABLE comments (
     id       BLOB NOT NULL UNIQUE,
     issue_id BLOB NOT NULL REFERENCES issues(id),
     author   TEXT NOT NULL,
+    author_prefix_len INTEGER,
     at       TEXT NOT NULL,
     body     TEXT NOT NULL,
     standalone INTEGER NOT NULL CHECK (standalone IN (0, 1))

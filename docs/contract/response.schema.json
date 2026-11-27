@@ -243,6 +243,40 @@
     {
       "type": "object",
       "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "actor": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "actor",
+              "source"
+            ]
+          }
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "actor",
+        "source",
+        "candidates"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
         "adapter": {
           "type": "string"
         }

@@ -189,6 +189,7 @@ fn issue_changes(model: &Model) -> BoxedStrategy<Event> {
             id,
             body,
             standalone: true,
+            author_prefix_len: None,
         }),
     ]
     .boxed()

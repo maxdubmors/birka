@@ -33,16 +33,3 @@ pub fn data_dir() -> Result<PathBuf> {
                 .with_hint("Set BIRKA_DATA_DIR.")
         })
 }
-
-/// # Errors
-/// Returns `usage` if the explicit Actor is empty or no Actor is configured.
-pub fn actor(explicit: Option<&str>) -> Result<String> {
-    let value = explicit
-        .map(str::to_owned)
-        .or_else(|| env::var("BIRKA_ACTOR").ok().filter(|s| !s.is_empty()))
-        .or_else(|| env::var("USER").ok());
-    value.filter(|s| !s.is_empty()).ok_or_else(|| {
-        Error::new(ErrorCode::Usage, "An Actor is required.")
-            .with_hint("Pass --actor or set BIRKA_ACTOR.")
-    })
-}

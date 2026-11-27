@@ -1,3 +1,4 @@
+mod actor;
 mod binding;
 pub mod config;
 mod context;
@@ -12,8 +13,9 @@ mod project;
 mod state_machine;
 mod store;
 
+pub use actor::{ActorCandidate, ActorName, ActorResolution};
 pub use binding::Binding;
-pub use context::{actor, data_dir};
+pub use context::data_dir;
 pub use error::{Error, ErrorCode, Result};
 pub use history::{HistoryEvent, HistoryKind, HistoryQuery};
 pub use issue::{
