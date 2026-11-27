@@ -19,6 +19,14 @@ use serde::Serialize;
 #[derive(Parser)]
 #[command(version, about = "Local Issue tracker", color = clap::ColorChoice::Never)]
 pub struct Cli {
+    #[command(flatten)]
+    pub global: GlobalArgs,
+    #[command(subcommand)]
+    pub command: Invocation,
+}
+
+#[derive(Args)]
+pub struct GlobalArgs {
     /// Write machine-readable JSON.
     #[arg(long, global = true)]
     pub json: bool,
@@ -28,8 +36,6 @@ pub struct Cli {
     /// Record changes as this Actor.
     #[arg(long, global = true, value_parser = NonEmptyStringValueParser::new())]
     pub actor: Option<String>,
-    #[command(subcommand)]
-    pub command: Invocation,
 }
 
 #[derive(Subcommand)]
@@ -44,6 +50,9 @@ pub enum Invocation {
 
 #[derive(Subcommand)]
 pub enum Command {
+    // Only installed Plugins are commands. The dispatcher supplies the executable.
+    #[command(skip)]
+    Plugin(std::process::Command),
     /// Show the current Actor, its source and other candidates.
     Whoami,
     /// Show birka and SQLite versions and how to update.

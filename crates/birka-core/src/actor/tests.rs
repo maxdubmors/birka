@@ -260,6 +260,55 @@ fn a_matching_executable_breaks_the_tie_only_for_an_active_harness() -> TestResu
 }
 
 #[test]
+fn plugin_callbacks_keep_the_session_prefix_only_for_the_forwarded_actor() -> TestResult {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("config.toml"),
+        "[[actor.session]]\nenv='THREAD'\nprefix='сессия/'",
+    )?;
+    let config = Config::read(dir.path(), DirectorySource::Env);
+    let session = config.actor.resolve_with(
+        None,
+        |key| (key == "THREAD").then(|| "1234567890".into()),
+        Vec::new,
+    )?;
+    let mut callback = Command::new("birka");
+    session.selected.name().set_plugin_env(&mut callback);
+    let resolve = |command: &Command, flag: Option<&str>| {
+        config.actor.resolve_with(
+            flag,
+            |key| {
+                command
+                    .get_envs()
+                    .find(|(k, _)| *k == key)
+                    .and_then(|(_, v)| v.map(ToOwned::to_owned))
+            },
+            Vec::new,
+        )
+    };
+    let actor = resolve(&callback, None)?.selected;
+    assert_eq!(actor.source, "env");
+    assert_eq!(actor.actor, "сессия/1234567890");
+    assert_eq!(actor.name().short(), "сессия/34567890");
+
+    callback.env("BIRKA_ACTOR", "сессия/a-different-actor");
+    let mirror = resolve(&callback, None)?.selected;
+    assert_eq!(mirror.name().short(), "сессия/a-different-actor");
+
+    // An explicit literal passed through a nested Plugin can have the exact
+    // spelling of the outer session. Its name must still be displayed in full.
+    let explicit = resolve(&callback, Some("сессия/1234567890"))?.selected;
+    explicit.name().set_plugin_env(&mut callback);
+    assert_eq!(
+        resolve(&callback, None)?.selected.name().short(),
+        "сессия/1234567890"
+    );
+    Ok(())
+}
+
+#[test]
 fn session_prefixes_and_the_last_eight_unicode_characters_survive_comment_replay() -> TestResult {
     use crate::{IssueChange, Store};
     let dir = tempfile::tempdir()?;
