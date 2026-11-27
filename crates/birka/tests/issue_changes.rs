@@ -1,13 +1,26 @@
 mod common;
+#[path = "issue_changes/stress.rs"]
+mod stress;
 
-use std::{error::Error, fs, process::Output, thread};
+use std::{
+    error::Error,
+    fs,
+    process::{Command, Output},
+    thread,
+};
 
 use birka_testkit::Sandbox;
 use common::{BIRKA, TestResult, failure, success, text};
 use serde_json::{Value, json};
 
+fn command(sandbox: &Sandbox, args: &[&str]) -> Command {
+    let mut cmd = sandbox.command(&*BIRKA);
+    cmd.arg("--json").args(args);
+    cmd
+}
+
 fn run(sandbox: &Sandbox, args: &[&str]) -> std::io::Result<Output> {
-    sandbox.run(sandbox.command(&*BIRKA).arg("--json").args(args))
+    sandbox.run(&mut command(sandbox, args))
 }
 
 fn setup() -> Result<Sandbox, Box<dyn Error>> {
@@ -21,10 +34,17 @@ fn setup() -> Result<Sandbox, Box<dyn Error>> {
 }
 
 fn race(sandbox: &Sandbox, commands: &[&[&str]]) -> Result<Vec<Output>, Box<dyn Error>> {
+    race_commands(sandbox, commands.iter().map(|args| command(sandbox, args)))
+}
+
+fn race_commands(
+    sandbox: &Sandbox,
+    commands: impl IntoIterator<Item = Command>,
+) -> Result<Vec<Output>, Box<dyn Error>> {
     thread::scope(|scope| {
         let writers: Vec<_> = commands
-            .iter()
-            .map(|args| scope.spawn(|| run(sandbox, args)))
+            .into_iter()
+            .map(|mut cmd| scope.spawn(move || sandbox.run(&mut cmd)))
             .collect();
         writers
             .into_iter()
@@ -468,14 +488,19 @@ fn releasing_a_reassigned_issue_allows_exactly_one_new_claim() -> TestResult {
         assert_eq!(free.get("claimed_at"), Some(&Value::Null));
         assert_eq!(free.get("revision"), Some(&json!(2)));
     }
-    let actors = ["alice", "bob", "carol"];
-    let commands = actors.map(|actor| ["--actor", actor, "claim", "1"]);
+    let winner = race_claims(&sandbox, &["alice", "bob", "carol"])?;
+    assert_eq!(call(&["store", "rebuild"])?, json!({"events_replayed": 7}));
+    assert_eq!(call(&["view", "1"])?, winner);
+    check_integrity(&sandbox)
+}
+
+fn race_claims(sandbox: &Sandbox, actors: &[&str]) -> Result<Value, Box<dyn Error>> {
+    let commands = actors
+        .iter()
+        .map(|actor| command(sandbox, &["--actor", actor, "claim", "1"]));
     let mut winner = None;
     let mut conflicts = Vec::new();
-    for (actor, output) in actors
-        .into_iter()
-        .zip(race(&sandbox, &commands.each_ref().map(AsRef::as_ref))?)
-    {
+    for (&actor, output) in actors.iter().zip(race_commands(sandbox, commands)?) {
         if output.status.success() {
             let issue = success(&output)?;
             assert_eq!(text(&issue, "assignee")?, actor);
@@ -492,9 +517,7 @@ fn releasing_a_reassigned_issue_allows_exactly_one_new_claim() -> TestResult {
             winner.get("claimed_at")
         );
     }
-    assert_eq!(call(&["store", "rebuild"])?, json!({"events_replayed": 7}));
-    assert_eq!(call(&["view", "1"])?, winner);
-    check_integrity(&sandbox)
+    Ok(winner)
 }
 
 #[test]

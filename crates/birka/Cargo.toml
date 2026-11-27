@@ -14,8 +14,11 @@ shlex.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
-birka-core = { workspace = true, features = ["testing"] }
+birka-core = { workspace = true, features = ["testing", "failpoints"] }
 birka-testkit.workspace = true
+# Only tests arm the core's instrumentation, even for a workspace --all-features build.
+fail = { workspace = true, features = ["failpoints"] }
+fastrand.workspace = true
 libtest-mimic.workspace = true
 rusqlite.workspace = true
 trycmd.workspace = true
