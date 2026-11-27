@@ -6,8 +6,8 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
-    ActorName, CloseReason, IssueRef, IssueTarget, Label, LabelChanges, ProjectOverride, Result,
-    Store, event::Event, project::resolve_project,
+    ActorName, CloseReason, ExternalRef, IssueRef, IssueTarget, Label, LabelChanges,
+    ProjectOverride, Result, Store, event::Event, project::resolve_project,
 };
 
 #[cfg(test)]
@@ -107,6 +107,14 @@ pub enum HistoryKind {
         issue: IssueRef,
         assignee: Option<String>,
     },
+    ExternalRefAdded {
+        issue: IssueRef,
+        reference: ExternalRef,
+    },
+    ExternalRefRemoved {
+        issue: IssueRef,
+        reference: ExternalRef,
+    },
     IssueClosed {
         issue: IssueRef,
         reason: CloseReason,
@@ -193,6 +201,14 @@ impl HistoryKind {
             Event::AssigneeChanged { id, assignee } => Self::AssigneeChanged {
                 issue: issue(id)?,
                 assignee,
+            },
+            Event::ExternalRefAdded { id, reference } => Self::ExternalRefAdded {
+                issue: issue(id)?,
+                reference,
+            },
+            Event::ExternalRefRemoved { id, reference } => Self::ExternalRefRemoved {
+                issue: issue(id)?,
+                reference,
             },
             Event::IssueClosed { id, reason } => Self::IssueClosed {
                 issue: issue(id)?,

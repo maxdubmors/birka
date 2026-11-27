@@ -5,7 +5,10 @@ use serde::Serialize;
 use unicase::UniCase;
 use uuid::Uuid;
 
-use super::{Comment, IssueFields, IssueSelector, PROJECT_ISSUES, comments, relations::related_id};
+use super::{
+    Comment, ExternalRef, IssueFields, IssueSelector, PROJECT_ISSUES, comments,
+    relations::related_id,
+};
 use crate::{
     ProjectOverride, Result, Store,
     label::{name_key, resolve_names},
@@ -85,6 +88,8 @@ pub struct ListQuery {
     /// Whether at least one blocker is open. None includes both cases.
     pub blocked: Option<bool>,
     pub search: Option<String>,
+    /// Match (system, key) regardless of the stored URL.
+    pub external_ref: Option<ExternalRef>,
     pub limit: Option<usize>,
     pub comments: bool,
 }
@@ -185,6 +190,12 @@ impl ListQuery {
                 " AND (instr(birka_casefold(i.title), {needle}) > 0
                  OR instr(birka_casefold(i.body), {needle}) > 0)"
             ));
+        }
+        if let Some(reference) = &self.external_ref {
+            let (system, key) = reference.identity();
+            let system = bind(system.to_owned().into());
+            let key = bind(key.to_owned().into());
+            filters.push(format!(" AND i.id IN (SELECT issue_id FROM external_refs WHERE system = {system} AND key = {key})"));
         }
         let order = match &self.parent {
             Some(parent) => {

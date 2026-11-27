@@ -185,6 +185,7 @@ impl Store {
              DELETE FROM labels;
              DELETE FROM comments;
              DELETE FROM issue_blockers;
+             DELETE FROM external_refs;
              DELETE FROM issues;
              DELETE FROM projects;",
         )?;

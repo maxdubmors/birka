@@ -13,12 +13,13 @@ use proptest_state_machine::ReferenceStateMachine;
 use uuid::Uuid;
 
 use crate::{
-    AssigneeChange, ClaimTarget, CloseReason, ErrorCode, Issue, IssueChange, IssueEdit, Label,
-    LabelChanges, LabelEdit, ListQuery, MoveTo, ParentChange, Project, RelationEdit, Store,
-    event::Event,
+    AssigneeChange, ClaimTarget, CloseReason, ErrorCode, ExternalRef, Issue, IssueChange,
+    IssueEdit, Label, LabelChanges, LabelEdit, ListQuery, MoveTo, ParentChange, Project,
+    RelationEdit, Store, event::Event,
 };
 
 mod claims;
+mod external_refs;
 mod label_tests;
 mod relations;
 
@@ -44,6 +45,19 @@ struct ModelIssue {
     comments: Vec<(String, String)>,
     children: Vec<i64>,
     blockers: BTreeSet<i64>,
+    external_refs: BTreeMap<(String, String), Option<String>>,
+}
+
+impl ModelIssue {
+    fn add_external_ref(&mut self, reference: &ExternalRef) -> bool {
+        let pair = (reference.system.clone(), reference.key.clone());
+        let std::collections::btree_map::Entry::Vacant(entry) = self.external_refs.entry(pair)
+        else {
+            return false;
+        };
+        entry.insert(reference.url.clone());
+        true
+    }
 }
 
 impl ModelIssue {
@@ -225,6 +239,8 @@ fn some_labels(model: &Model) -> impl Strategy<Value = Vec<String>> + use<> {
 
 fn issue_changes(model: &Model) -> BoxedStrategy<Event> {
     let id = Uuid::nil();
+    let reference = ("[ab]", "[xy]", prop::option::of("[12]"))
+        .prop_map(|(system, key, url)| ExternalRef { system, key, url });
     let labels = (some_labels(model), any::<bool>()).prop_map(|(names, adding)| {
         if adding {
             LabelChanges {
@@ -260,6 +276,10 @@ fn issue_changes(model: &Model) -> BoxedStrategy<Event> {
         Just(Event::ParentChanged { id, parent: None }),
         Just(Event::BlockerAdded { id, blocker: id }),
         Just(Event::BlockerRemoved { id, blocker: id }),
+        reference
+            .clone()
+            .prop_map(move |reference| Event::ExternalRefAdded { id, reference }),
+        reference.prop_map(move |reference| Event::ExternalRefRemoved { id, reference }),
         "[xy]".prop_map(move |body| Event::CommentAdded {
             issue_id: id,
             id,
@@ -402,6 +422,8 @@ impl ReferenceStateMachine for Model {
             | Event::AssigneeChanged { .. }
             | Event::IssueClosed { .. }
             | Event::IssueReopened { .. }
+            | Event::ExternalRefAdded { .. }
+            | Event::ExternalRefRemoved { .. }
             | Event::CommentAdded { .. } => model.issues.contains_key(&step.number),
             Event::ParentChanged { .. }
             | Event::BlockerAdded { .. }
@@ -415,6 +437,7 @@ impl ReferenceStateMachine for Model {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "One arm per Event variant.")]
     fn apply(mut model: Self, step: &Step) -> Self {
         let Ok(number) = model.target_number(step) else {
             return model;
@@ -501,6 +524,13 @@ impl ReferenceStateMachine for Model {
             (Event::IssueMoved { position, .. }, _) => model.move_child(step.number, *position),
             (Event::BlockerAdded { .. }, Some(issue)) => issue.blockers.insert(step.related),
             (Event::BlockerRemoved { .. }, Some(issue)) => issue.blockers.remove(&step.related),
+            (Event::ExternalRefAdded { reference, .. }, Some(issue)) => {
+                issue.add_external_ref(reference)
+            }
+            (Event::ExternalRefRemoved { reference, .. }, Some(issue)) => issue
+                .external_refs
+                .remove(&(reference.system.clone(), reference.key.clone()))
+                .is_some(),
             (Event::CommentAdded { body, .. }, Some(issue)) => {
                 let comment = (step.actor.clone(), body.clone());
                 let changed = !issue.comments.contains(&comment);
@@ -600,6 +630,11 @@ fn check_model(projection: &[ProjectProjection], model: &Model) -> TestCaseResul
                     .collect(),
                 children: issue.children.iter().map(|c| c.issue.number).collect(),
                 blockers: issue.blocked_by.iter().map(|b| b.issue.number).collect(),
+                external_refs: issue
+                    .external_refs
+                    .iter()
+                    .map(|r| ((r.system.clone(), r.key.clone()), r.url.clone()))
+                    .collect(),
             },
         );
     }
@@ -607,6 +642,7 @@ fn check_model(projection: &[ProjectProjection], model: &Model) -> TestCaseResul
     Ok(())
 }
 
+#[expect(clippy::too_many_lines, reason = "One arm per Event variant.")]
 fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate::Result<()> {
     let actor = &step.actor;
     let change = match &step.event {
@@ -654,13 +690,13 @@ fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate:
             body,
             labels,
             ..
-        } => IssueChange::Edit(IssueEdit {
+        } => IssueChange::Edit(Box::new(IssueEdit {
             title: title.clone(),
             body: body.clone(),
             if_revision: model.issues.get(&step.number).map(|i| i.revision),
             labels: labels.clone(),
             ..IssueEdit::default()
-        }),
+        })),
         Event::IssueClaimed { .. } => {
             let reference = step.number.to_string();
             let target = if step.claim_next {
@@ -695,6 +731,14 @@ fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate:
             remove_blocked_by: vec![step.related.to_string()],
             ..RelationEdit::default()
         }),
+        Event::ExternalRefAdded { reference, .. } => edit_relations(RelationEdit {
+            add_refs: vec![reference.clone()],
+            ..RelationEdit::default()
+        }),
+        Event::ExternalRefRemoved { reference, .. } => edit_relations(RelationEdit {
+            remove_refs: vec![reference.clone()],
+            ..RelationEdit::default()
+        }),
         Event::IssueMoved { position, .. } => {
             IssueChange::Move(model.move_target(step.number, *position))
         }
@@ -704,17 +748,17 @@ fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate:
 }
 
 fn edit_relations(relations: RelationEdit) -> IssueChange {
-    IssueChange::Edit(IssueEdit {
+    IssueChange::Edit(Box::new(IssueEdit {
         relations,
         ..IssueEdit::default()
-    })
+    }))
 }
 
 fn edit_assignee(assignee: AssigneeChange) -> IssueChange {
-    IssueChange::Edit(IssueEdit {
+    IssueChange::Edit(Box::new(IssueEdit {
         assignee,
         ..IssueEdit::default()
-    })
+    }))
 }
 
 /// Runs one generated sequence against a fresh Store. After every step the
@@ -776,12 +820,12 @@ fn rejected_edits_and_retries_preserve_the_last_committed_issue()
     let original = store.create(project.id, "owner", "Original".into(), "Draft".into())?;
     let target = store.issue_target(&cwd, None, "Demo#1")?;
     let edit = |title: &str, body: &str, if_revision| {
-        IssueChange::Edit(IssueEdit {
+        IssueChange::Edit(Box::new(IssueEdit {
             title: Some(title.into()),
             body: Some(body.into()),
             if_revision,
             ..IssueEdit::default()
-        })
+        }))
     };
     for title in [" ", "one\ntwo"] {
         let rejected = store.change_issue(&target, "writer", edit(title, "Late", None));

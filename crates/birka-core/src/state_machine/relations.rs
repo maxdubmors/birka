@@ -255,13 +255,14 @@ fn failed_relations_roll_back_content_parent_blockers_and_number_allocation() ->
             parent,
             add_blocked_by: add.into_iter().map(str::to_owned).collect(),
             remove_blocked_by: remove.into_iter().map(str::to_owned).collect(),
+            ..RelationEdit::default()
         };
-        let change = IssueChange::Edit(IssueEdit {
+        let change = IssueChange::Edit(Box::new(IssueEdit {
             title: Some("Lost".into()),
             if_revision: Some(1),
             relations,
             ..IssueEdit::default()
-        });
+        }));
         assert_eq!(
             store
                 .change_issue(target, "actor", change)

@@ -4,7 +4,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 use super::{
-    Blocker, ChildIssue, IssueFields, IssueKey, IssueRef, IssueSelector, issue_state, not_found,
+    Blocker, ChildIssue, ExternalRef, IssueFields, IssueKey, IssueRef, IssueSelector, issue_state,
+    not_found,
 };
 use crate::{ActorName, Error, ErrorCode, Result, event::Event, project::project_by_name};
 
@@ -21,18 +22,23 @@ pub struct RelationEdit {
     pub parent: ParentChange,
     pub add_blocked_by: Vec<String>,
     pub remove_blocked_by: Vec<String>,
+    pub add_refs: Vec<ExternalRef>,
+    pub remove_refs: Vec<ExternalRef>,
 }
 
 impl RelationEdit {
-    /// Records the events that bring Issue `id`, now under `parent`, to this edit.
+    /// Records the changes to existing relations, or attaches them to a new Issue.
     pub(crate) fn record(
         &self,
         tx: &Transaction<'_>,
         project: Uuid,
         actor: ActorName<'_>,
         id: Uuid,
-        parent: Option<Uuid>,
+        current: Option<&IssueFields>,
     ) -> Result<()> {
+        let parent = current
+            .and_then(|issue| issue.parent.as_ref())
+            .map(|p| p.id);
         let new_parent = match &self.parent {
             ParentChange::Keep => parent,
             ParentChange::Set(reference) => Some(related_id(tx, project, &reference.parse()?)?),
@@ -52,6 +58,13 @@ impl RelationEdit {
             id,
             &self.add_blocked_by,
             &self.remove_blocked_by,
+        )?;
+        self.record_external_refs(
+            tx,
+            project,
+            actor,
+            id,
+            current.map_or(&[], |i| &i.external_refs),
         )
     }
 }
