@@ -26,6 +26,8 @@ const CLIPPY: &[&str] = &[
 ];
 const TEST: &[&str] = &["nextest", "run", "--workspace", "--locked"];
 const DOCTEST: &[&str] = &["test", "--workspace", "--doc", "--locked"];
+/// xtask is running while this builds, so it stays out of the rebuild check.
+const BUILD: &[&str] = &["build", "--workspace", "--exclude", "xtask", "--locked"];
 /// The Linux release target that runs natively on Apple silicon.
 const LINUX_TARGET: &str = "aarch64-unknown-linux-musl";
 
@@ -374,6 +376,57 @@ fn mutants(root: &Path, base: &str) -> io::Result<()> {
     )
 }
 
+/// Names the artifacts that a build reported as compiled rather than fresh.
+fn stale_artifacts(messages: &str) -> BTreeSet<String> {
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|m| {
+            m.get("reason").and_then(Value::as_str) == Some("compiler-artifact")
+                && m.get("fresh").and_then(Value::as_bool) == Some(false)
+        })
+        .map(|m| {
+            m.pointer("/target/name")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+                .to_owned()
+        })
+        .collect()
+}
+
+/// A build script that watches a missing path reruns on every build and
+/// recompiles its crate. Tests still pass, so only a second build shows it.
+fn fresh_rebuild(root: &Path) -> io::Result<()> {
+    run(root, &[BUILD])?;
+    eprintln!(
+        "{}: cargo {} (must be fresh)",
+        root.display(),
+        BUILD.join(" ")
+    );
+    let output = cargo(root)
+        .args(BUILD)
+        .arg("--message-format=json")
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "cargo build exited with {}",
+            output.status
+        )));
+    }
+    let stale: Vec<_> = stale_artifacts(&String::from_utf8_lossy(&output.stdout))
+        .into_iter()
+        .collect();
+    if stale.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "a repeated build compiled {} again. Check rerun-if-changed paths in build scripts: \
+             a missing path reruns the script on every build",
+            stale.join(", ")
+        )))
+    }
+}
+
 fn web_ci(root: &Path) -> io::Result<()> {
     if cfg!(target_os = "linux") {
         let status = Command::new("bun")
@@ -403,6 +456,7 @@ fn main() -> ExitCode {
             .and_then(|()| contract::check_ci(&root))
             .and_then(|()| exports::check(&root))
             .and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST]))
+            .and_then(|()| fresh_rebuild(&root))
             .and_then(|()| web_ci(&root)),
         ["install-hooks"] => install_hooks(&root),
         ["schema"] => contract::write_schemas(&root),
@@ -454,6 +508,26 @@ mod tests {
             }
         }
         local
+    }
+
+    #[test]
+    fn only_compiled_artifacts_count_as_stale() {
+        let messages = [
+            r#"{"reason":"compiler-artifact","fresh":true,"target":{"name":"birka_core"}}"#,
+            r#"{"reason":"build-script-executed","package_id":"birka"}"#,
+            r#"{"reason":"compiler-artifact","fresh":false,"target":{"name":"birka"}}"#,
+            "warning: not JSON",
+            r#"{"reason":"build-finished","success":true}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            stale_artifacts(&messages),
+            BTreeSet::from(["birka".to_owned()])
+        );
+        assert_eq!(
+            stale_artifacts(&messages.replace("false", "true")),
+            BTreeSet::new()
+        );
     }
 
     #[test]

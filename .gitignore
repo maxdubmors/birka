@@ -2,5 +2,7 @@
 /.claude/worktrees/
 /target/
 /crates/birka/web-dist/
+# web/scripts/ci.ts hides the bundle here during e2e; a killed run leaves it behind.
+/crates/birka/.bundle-smoke-*/
 /web/node_modules/
 /web/test-results/
