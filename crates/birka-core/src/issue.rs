@@ -358,14 +358,21 @@ impl FromStr for IssueSelector {
 
 impl IssueKey {
     pub(crate) fn lookup(&self, conn: &Connection, project: Uuid) -> Result<IssueFields> {
+        self.find(conn, project)?.ok_or_else(not_found)
+    }
+
+    pub(crate) fn find(
+        &self,
+        conn: &Connection,
+        project: Uuid,
+    ) -> rusqlite::Result<Option<IssueFields>> {
         let (column, value): (_, &dyn ToSql) = match self {
             Self::Id(id) => ("id", id),
             Self::Number(number) => ("number", number),
         };
         let sql = format!("{PROJECT_ISSUES} AND i.{column} = ?2");
         conn.query_row(&sql, params![project, value], IssueFields::from_row)
-            .optional()?
-            .ok_or_else(not_found)
+            .optional()
     }
 }
 
@@ -405,6 +412,10 @@ pub struct IssueEdit {
 }
 
 impl IssueEdit {
+    pub(crate) fn changes_revision(title: Option<&str>, body: Option<&str>) -> bool {
+        title.is_some() || body.is_some()
+    }
+
     fn record(
         self,
         tx: &Transaction<'_>,
@@ -430,7 +441,7 @@ impl IssueEdit {
         let title = self.title.filter(|t| t != &issue.title);
         let body = self.body.filter(|b| b != &issue.body);
         let labels = self.labels.resolve(tx, project, &issue.labels)?;
-        if title.is_some() || body.is_some() || !labels.is_empty() {
+        if Self::changes_revision(title.as_deref(), body.as_deref()) || !labels.is_empty() {
             Event::IssueEdited {
                 id: issue.id,
                 title,

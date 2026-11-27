@@ -102,6 +102,7 @@ impl App {
             )
             .route("/api/sidebar", get(sidebar))
             .route("/api/list", get(list))
+            .route("/api/panel", get(panel))
             .route("/api/events", get(events))
             .with_state(self)
     }
@@ -157,6 +158,35 @@ async fn list(
         &app.identity,
         &headers,
         &format!("list:{scope:?}"),
+        named,
+        view,
+    )
+}
+
+#[derive(Deserialize)]
+struct PanelQuery {
+    project: Option<String>,
+    issue: i64,
+}
+
+async fn panel(
+    State(app): State<App>,
+    Query(query): Query<PanelQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if query.issue < 1 {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let project = query.project.or(app.project);
+    let named = project.is_some();
+    let view = app
+        .db
+        .read(move |store| store.web_issue_panel(Path::new("."), project.as_deref(), query.issue))
+        .await;
+    snapshot_response(
+        &app.identity,
+        &headers,
+        &format!("panel:{}", query.issue),
         named,
         view,
     )

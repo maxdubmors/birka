@@ -6,9 +6,10 @@ export interface Snapshot {
 export interface IssueLink {
   number: string;
   title: string;
+  state: "open" | "closed";
 }
 
-interface Assignee {
+export interface Actor {
   full: string;
   short: string;
 }
@@ -16,14 +17,14 @@ interface Assignee {
 export interface Sidebar extends Snapshot {
   projects: string[];
   trees: IssueLink[];
-  working: (IssueLink & { assignee: Assignee })[];
+  working: (IssueLink & { assignee: Actor })[];
 }
 
 export interface IssueRow extends IssueLink {
   children: { closed: number; total: number };
   open_blockers: string[];
   labels: string[];
-  assignee: Assignee | null;
+  assignee: Actor | null;
   updated_at: string;
 }
 

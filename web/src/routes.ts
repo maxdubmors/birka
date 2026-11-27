@@ -36,10 +36,41 @@ export function treePath(project: string, number: string) {
 }
 
 export function selectIssue(
-  route: Pick<RouteLocationResolved, "path" | "query">,
-  issue: string,
+  route: Pick<RouteLocationResolved, "path" | "query" | "hash">,
+  issue?: string,
 ) {
-  return { path: route.path, query: { ...route.query, issue } };
+  return {
+    path: route.path,
+    query: { ...route.query, issue },
+    hash: route.hash,
+  };
+}
+
+function issueNumber(value: unknown) {
+  if (typeof value !== "string" || !/^\d+$/.test(value)) return undefined;
+  const number = value.replace(/^0+/, "");
+  if (
+    number &&
+    (number.length < 19 ||
+      (number.length === 19 && number <= "9223372036854775807"))
+  )
+    return number;
+  return undefined;
+}
+
+export function panelUrl(page: Page, selection: unknown) {
+  const issue = issueNumber(selection);
+  if (
+    !issue ||
+    page.kind === "home" ||
+    page.kind === "invalid" ||
+    page.kind === "around"
+  )
+    return undefined;
+  return (
+    "/api/panel?" +
+    new URLSearchParams({ project: page.project, issue }).toString()
+  );
 }
 
 export function parseRoute(
@@ -53,19 +84,9 @@ export function parseRoute(
     segment.startsWith("~") && dotNames.has(unescaped) ? unescaped : segment;
   if (route.name === "all" || route.name === "loose")
     return { kind: route.name, project };
-  const n = route.params.n;
-  if (
-    (route.name === "tree" || route.name === "around") &&
-    typeof n === "string"
-  ) {
-    const number = n.replace(/^0+/, "");
-    if (
-      number &&
-      (number.length < 19 ||
-        (number.length === 19 && number <= "9223372036854775807"))
-    ) {
-      return { kind: route.name, project, number };
-    }
+  const number = issueNumber(route.params.n);
+  if ((route.name === "tree" || route.name === "around") && number) {
+    return { kind: route.name, project, number };
   }
   return { kind: "invalid", project };
 }

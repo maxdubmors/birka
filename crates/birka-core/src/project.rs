@@ -88,7 +88,7 @@ fn valid_name(name: &str, hint: &str) -> Result<String> {
     Ok(name)
 }
 
-fn named_project(conn: &Connection, name: &str) -> Result<Option<Project>> {
+pub(crate) fn named_project(conn: &Connection, name: &str) -> Result<Option<Project>> {
     Ok(conn
         .query_row(
             "SELECT id, name FROM projects WHERE name = ?1",

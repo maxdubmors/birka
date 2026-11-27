@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createMemoryHistory, createRouter } from "vue-router";
 import {
   listUrl,
+  panelUrl,
   parseRoute,
   projectPath,
   treePath,
@@ -50,4 +51,25 @@ test("Issue links retain every digit of a SQLite number", () => {
   expect(listUrl(parse(path))).toBe(
     "/api/list?project=Demo&tree=9007199254740993",
   );
+});
+
+test("the panel only fetches valid issue selections in a list context", () => {
+  const panel = (address: string) => {
+    const route = router.resolve(address);
+    return panelUrl(parseRoute(route), route.query.issue);
+  };
+  expect(panel("/p/Demo/tree/3?q=query&issue=09007199254740993")).toBe(
+    "/api/panel?project=Demo&issue=9007199254740993",
+  );
+  for (const query of [
+    "",
+    "?issue",
+    "?issue=0",
+    "?issue=1.5",
+    "?issue=9223372036854775808",
+    "?issue=1&issue=2",
+  ]) {
+    expect(panel("/p/Demo/loose" + query)).toBeUndefined();
+  }
+  expect(panel("/p/Demo/4?issue=1")).toBeUndefined();
 });

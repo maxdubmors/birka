@@ -13,6 +13,7 @@ import {
   type ListResponse,
   type Sidebar,
 } from "./list";
+import type { PanelResponse } from "./panel";
 
 function useRegion<T extends Snapshot>(
   url: Readonly<Ref<string | undefined>>,
@@ -67,16 +68,20 @@ function useRegion<T extends Snapshot>(
 export function useLiveViews(
   sidebarUrl: Readonly<Ref<string>>,
   listUrl: Readonly<Ref<string | undefined>>,
+  panelUrl: Readonly<Ref<string | undefined>>,
 ) {
   const updates = ref(0);
   const connection = ref<"offline" | "schemaChanged" | null>(null);
   const stopped = computed(() => connection.value === "schemaChanged");
   const sidebar = useRegion<Sidebar>(sidebarUrl, updates, stopped);
   const list = useRegion<ListResponse>(listUrl, updates, stopped);
+  const panel = useRegion<PanelResponse>(panelUrl, updates, stopped);
   const notice = computed(
     () =>
       connection.value ??
-      (sidebar.failed.value || list.failed.value ? "loadFailed" : null),
+      (sidebar.failed.value || list.failed.value || panel.failed.value
+        ? "loadFailed"
+        : null),
   );
   let source: EventSource;
   let offlineTimer: number | undefined;
@@ -112,6 +117,7 @@ export function useLiveViews(
   return {
     sidebar: sidebar.view,
     list: list.view,
+    panel: panel.view,
     missingProject: sidebar.missing,
     notice,
   };

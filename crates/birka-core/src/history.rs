@@ -280,6 +280,47 @@ fn read_events(
     Ok(events)
 }
 
+/// Index typed event subjects on the web reader's connection. The journal is
+/// append-only, so refreshing a panel only needs to decode the new tail and
+/// the requested Issue's events. Each Project is indexed on first use.
+pub(crate) fn web_issue_history(
+    conn: &Connection,
+    project: Uuid,
+    id: Uuid,
+) -> Result<Vec<HistoryEvent>> {
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS web_event_subjects (
+             project_id BLOB NOT NULL, seq INTEGER NOT NULL, issue_id BLOB,
+             PRIMARY KEY (project_id, seq)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS temp.web_events_by_issue
+             ON web_event_subjects(project_id, issue_id, seq);",
+    )?;
+    let mut tail = conn.prepare_cached(
+        "SELECT seq, payload FROM events WHERE project_id = ?1 AND seq > (
+             SELECT coalesce(max(seq), 0) FROM temp.web_event_subjects WHERE project_id = ?1
+         ) ORDER BY seq",
+    )?;
+    let mut insert = conn.prepare_cached(
+        "INSERT INTO temp.web_event_subjects (project_id, seq, issue_id) VALUES (?1, ?2, ?3)",
+    )?;
+    let mut rows = tail.query([project])?;
+    while let Some(row) = rows.next()? {
+        let stored: StoredEvent = serde_json::from_str(&row.get::<_, String>("payload")?)?;
+        insert.execute(params![
+            project,
+            row.get::<_, i64>("seq")?,
+            stored.event.issue_id()
+        ])?;
+    }
+    read_events(
+        conn,
+        "seq IN (SELECT seq FROM temp.web_event_subjects WHERE project_id = ?1 AND issue_id = ?2)",
+        params![project, id],
+        None,
+    )
+}
+
 impl Store {
     /// Reads one snapshot of the event log in ascending sequence order.
     /// A feed starts strictly after its cursor. Zero reads from the beginning.

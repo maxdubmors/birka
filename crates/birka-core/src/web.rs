@@ -10,8 +10,24 @@ use crate::{
     project::resolve_project, store::SCHEMA_VERSION,
 };
 
+mod activity;
 mod list;
+mod markdown;
+mod panel;
 pub use list::{IssueList, ListScope};
+pub use panel::IssuePanel;
+
+impl Project {
+    /// Browser URL for the Project. Browsers normalize even percent-encoded
+    /// dot segments, so the router escapes those two Project names with '~'.
+    #[must_use]
+    pub fn web_path(&self) -> String {
+        match self.name.as_str() {
+            name @ ("." | "..") => format!("/p/~{name}"),
+            name => format!("/p/{name}"),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoreRevision {
@@ -32,22 +48,27 @@ pub struct Snapshot<T> {
 type IssueLink = IssueHeading<String>;
 
 #[derive(Serialize)]
-struct Assignee {
+struct ActorView {
     short: String,
     full: String,
 }
 
-impl Assignee {
-    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
-        let full: String = row.get("assignee")?;
-        let name = ActorName {
-            full: &full,
-            prefix_len: row.get("assignee_prefix_len")?,
-        };
-        Ok(Self {
+impl From<ActorName<'_>> for ActorView {
+    fn from(name: ActorName<'_>) -> Self {
+        Self {
             short: name.short(),
-            full,
-        })
+            full: name.full.to_owned(),
+        }
+    }
+}
+
+impl ActorView {
+    fn assignee(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(ActorName {
+            full: row.get_ref("assignee")?.as_str()?,
+            prefix_len: row.get("assignee_prefix_len")?,
+        }
+        .into())
     }
 }
 
@@ -55,7 +76,7 @@ impl Assignee {
 struct WorkingIssue {
     #[serde(flatten)]
     issue: IssueLink,
-    assignee: Assignee,
+    assignee: ActorView,
 }
 
 #[derive(Serialize)]
@@ -133,11 +154,14 @@ impl Store {
             Err(error) if error.code == ErrorCode::ProjectNotFound => None,
             result => result?,
         };
-        Ok(Snapshot {
+        let snapshot = Snapshot {
             seq: latest_seq(&tx)?,
             view: read(&tx, project.as_ref().map(|p| p.id))?,
             project: project.map(|p| p.name),
-        })
+        };
+        // Keep the Issue panel's temporary event index on this connection.
+        tx.commit()?;
+        Ok(snapshot)
     }
 
     /// Reads the Store's Projects and the selected Project's navigation.
@@ -167,7 +191,7 @@ impl Store {
                 .query_map([project], |row| {
                     Ok(WorkingIssue {
                         issue: IssueLink::from_row(row)?,
-                        assignee: Assignee::from_row(row)?,
+                        assignee: ActorView::assignee(row)?,
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
@@ -195,6 +219,21 @@ impl Store {
                 breadcrumbs: vec![],
                 groups: vec![],
             }),
+        })
+    }
+
+    /// Reads an Issue panel at the same Store cursor as its rendered contents.
+    ///
+    /// # Errors
+    /// Returns an error if the Store or the launch directory cannot be read.
+    pub fn web_issue_panel(
+        &self,
+        cwd: &Path,
+        name: Option<&str>,
+        number: i64,
+    ) -> Result<Snapshot<IssuePanel>> {
+        self.web_snapshot(cwd, name, |tx, project| {
+            IssuePanel::read(tx, project, number)
         })
     }
 }
