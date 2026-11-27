@@ -171,7 +171,7 @@ where
         .status()
         .map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => io::Error::other(format!(
-                "{program} is not installed (CI installs it in .github/workflows/ci.yml)"
+                "{program} is not installed (CI pins its version in .github/workflows/ci.yml)"
             )),
             _ => error,
         })?;
