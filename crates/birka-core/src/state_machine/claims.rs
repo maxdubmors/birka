@@ -1,13 +1,30 @@
+use std::path::Path;
+
 use birka_testkit::Sandbox;
 use serde_json::json;
+use uuid::Uuid;
 
 use super::edit_assignee;
 use crate::{
     ActorName, AssigneeChange, ClaimTarget, CloseReason, ErrorCode, HistoryQuery, IssueChange,
-    ParentChange, RelationEdit, Store,
+    ListQuery, ParentChange, RelationEdit, Store,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn frontier(
+    store: &Store,
+    cwd: &Path,
+    project: Option<&str>,
+    map: &str,
+) -> crate::Result<Vec<Uuid>> {
+    let issues = store.list(cwd, project, &ListQuery::frontier(map.parse()?))?;
+    Ok(issues.into_iter().map(|i| i.fields.id).collect())
+}
+
+fn next(map: &str) -> crate::Result<ClaimTarget<'static>> {
+    Ok(ClaimTarget::Next(map.parse()?))
+}
 
 #[test]
 fn a_map_must_be_local_but_a_named_claim_can_select_another_project() -> TestResult {
@@ -43,30 +60,33 @@ fn a_map_must_be_local_but_a_named_claim_can_select_another_project() -> TestRes
     let actor = "worker".into();
     for reference in ["Other#1", &map.id.to_string()] {
         assert_eq!(
-            store.frontier(&cwd, None, reference).err().map(|e| e.code),
-            Some(ErrorCode::Invalid)
-        );
-        assert_eq!(
-            store
-                .claim(&cwd, None, ClaimTarget::Next(reference), actor)
+            frontier(&store, &cwd, None, reference)
                 .err()
                 .map(|e| e.code),
             Some(ErrorCode::Invalid)
         );
-        assert!(
+        assert_eq!(
             store
-                .frontier(&cwd, Some("Other"), reference)?
-                .iter()
-                .eq([&child])
+                .claim(&cwd, None, next(reference)?, actor)
+                .err()
+                .map(|e| e.code),
+            Some(ErrorCode::Invalid)
+        );
+        assert_eq!(
+            frontier(&store, &cwd, Some("Other"), reference)?,
+            [child.id]
         );
     }
-    let claimed = store.claim(&cwd, Some("Other"), ClaimTarget::Next("1"), actor)?;
+    let claimed = store.claim(&cwd, Some("Other"), next("1")?, actor)?;
     assert_eq!(claimed.id, child.id);
     assert_eq!(claimed.body, "Body");
-    assert_eq!(store.frontier(&cwd, Some("Other"), "1")?, []);
+    assert_eq!(
+        frontier(&store, &cwd, Some("Other"), "1")?,
+        Vec::<Uuid>::new()
+    );
     assert_eq!(
         store
-            .claim(&cwd, Some("Other"), ClaimTarget::Next("1"), actor)
+            .claim(&cwd, Some("Other"), next("1")?, actor)
             .err()
             .map(|e| e.code),
         Some(ErrorCode::FrontierEmpty)
@@ -79,7 +99,7 @@ fn a_map_must_be_local_but_a_named_claim_can_select_another_project() -> TestRes
     );
     assert_eq!(
         store
-            .claim(&cwd, None, ClaimTarget::Next("1"), actor)
+            .claim(&cwd, None, next("1")?, actor)
             .err()
             .map(|e| e.code),
         Some(ErrorCode::NotFound)
@@ -188,5 +208,36 @@ fn assignments_replay_with_the_recorded_time_and_actor() -> TestResult {
     );
     assert_eq!(store.rebuild()?, 6);
     assert_eq!(target.read(&store)?, closed);
+    Ok(())
+}
+
+#[test]
+fn claim_next_takes_the_frontier_in_position_order() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let cwd = sandbox.root().join("project");
+    let mut store = Store::open(&sandbox.root().join("data"))?;
+    let project = store.init(&cwd, Some("Demo"), "owner")?;
+    store.create(project.id, "owner", "Map".into(), String::new())?;
+    let under_map = RelationEdit {
+        parent: ParentChange::Set("1".into()),
+        ..RelationEdit::default()
+    };
+    let mut child = |title: &str| {
+        store.create_with(
+            project.id,
+            "owner",
+            title.into(),
+            String::new(),
+            &[],
+            &under_map,
+        )
+    };
+    let first = child("First")?.id;
+    let second = child("Second")?.id;
+    assert_eq!(frontier(&store, &cwd, None, "1")?, [first, second]);
+    for expected in [first, second] {
+        let claimed = store.claim(&cwd, None, next("1")?, "worker".into())?;
+        assert_eq!(claimed.id, expected);
+    }
     Ok(())
 }

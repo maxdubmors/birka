@@ -12,8 +12,10 @@ use crate::{
 };
 
 pub(crate) mod claim;
+mod list;
 pub(crate) mod relations;
 pub use claim::{AssigneeChange, ClaimTarget};
+pub use list::{AssigneeFilter, LabelFilter, ListQuery, ListState, ListedIssue};
 pub use relations::{MoveTo, ParentChange, RelationEdit};
 
 pub(crate) const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number,
@@ -102,7 +104,7 @@ pub struct ExternalRef {
 }
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
-pub struct Issue {
+pub struct IssueFields {
     pub id: Uuid,
     pub number: i64,
     pub title: String,
@@ -124,11 +126,43 @@ pub struct Issue {
     pub blocked_by: Vec<Blocker>,
     pub open_blockers: u64,
     pub external_refs: Vec<ExternalRef>,
+}
+
+#[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
+pub struct Issue {
+    #[serde(flatten)]
+    pub fields: IssueFields,
     pub comments: Vec<Comment>,
     pub children: Vec<ChildIssue>,
 }
 
-impl Issue {
+impl std::ops::Deref for Issue {
+    type Target = IssueFields;
+
+    fn deref(&self) -> &Self::Target {
+        &self.fields
+    }
+}
+
+fn comments(conn: &Connection, issue: Uuid) -> rusqlite::Result<Vec<Comment>> {
+    let mut select = conn.prepare_cached(
+        "SELECT id, author, at, body, author_prefix_len
+         FROM comments WHERE issue_id = ?1 ORDER BY position",
+    )?;
+    select
+        .query_map([issue], |row| {
+            Ok(Comment {
+                id: row.get(0)?,
+                author: row.get(1)?,
+                at: row.get(2)?,
+                body: row.get(3)?,
+                author_prefix_len: row.get(4)?,
+            })
+        })?
+        .collect()
+}
+
+impl IssueFields {
     #[must_use]
     pub fn assignee_name(&self) -> Option<ActorName<'_>> {
         self.assignee.as_deref().map(|full| ActorName {
@@ -137,23 +171,16 @@ impl Issue {
         })
     }
 
-    pub(crate) fn with_details(mut self, conn: &Connection) -> rusqlite::Result<Self> {
-        self.children = relations::children(conn, self.id)?;
+    pub(crate) fn with_details(self, conn: &Connection) -> rusqlite::Result<Issue> {
+        Ok(Issue {
+            children: relations::children(conn, self.id)?,
+            comments: comments(conn, self.id)?,
+            fields: self.with_blockers(conn)?,
+        })
+    }
+
+    fn with_blockers(mut self, conn: &Connection) -> rusqlite::Result<Self> {
         (self.blocked_by, self.open_blockers) = relations::blockers(conn, self.id)?;
-        let mut select = conn.prepare_cached(
-            "SELECT id, author, at, body, author_prefix_len FROM comments WHERE issue_id = ?1 ORDER BY position",
-        )?;
-        self.comments = select
-            .query_map([self.id], |row| {
-                Ok(Comment {
-                    id: row.get(0)?,
-                    author: row.get(1)?,
-                    author_prefix_len: row.get(4)?,
-                    at: row.get(2)?,
-                    body: row.get(3)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
         Ok(self)
     }
 
@@ -187,15 +214,21 @@ impl Issue {
             blocked_by: vec![],
             open_blockers: 0,
             external_refs: vec![],
-            comments: vec![],
-            children: vec![],
         })
     }
 }
 
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum IssueKey {
     Id(Uuid),
     Number(i64),
+}
+
+/// A syntactically valid Issue reference, before resolving it in a Store.
+#[derive(Clone, Debug)]
+pub struct IssueSelector {
+    qualifier: Option<String>,
+    key: IssueKey,
 }
 
 /// An Issue reference scoped to a particular Project, even if its binding changes.
@@ -212,11 +245,11 @@ impl IssueTarget {
         reference: &str,
         rules: &[RootRule],
     ) -> Result<Self> {
-        let (qualified, key) = IssueKey::parse(reference)?;
-        let explicit = ProjectOverride::select(qualified.or(project), None);
+        let selector: IssueSelector = reference.parse()?;
+        let explicit = ProjectOverride::select(selector.qualifier.as_deref().or(project), None);
         Ok(Self {
             project: resolve_project(conn, cwd, explicit, rules)?.project.id,
-            key,
+            key: selector.key,
         })
     }
 
@@ -236,12 +269,17 @@ impl IssueTarget {
     }
 }
 
-impl IssueKey {
-    pub(crate) fn parse(reference: &str) -> Result<(Option<&str>, Self)> {
+impl FromStr for IssueSelector {
+    type Err = Error;
+
+    fn from_str(reference: &str) -> Result<Self> {
         if reference.len() == 36
             && let Ok(id) = Uuid::parse_str(reference)
         {
-            return Ok((None, Self::Id(id)));
+            return Ok(Self {
+                qualifier: None,
+                key: IssueKey::Id(id),
+            });
         }
         let (project, digits) = match reference.split_once('#') {
             None => (None, reference),
@@ -251,7 +289,10 @@ impl IssueKey {
         if digits.bytes().all(|b| b.is_ascii_digit())
             && let Ok(number @ 1..) = digits.parse::<i64>()
         {
-            return Ok((project, Self::Number(number)));
+            return Ok(Self {
+                qualifier: project.map(str::to_owned),
+                key: IssueKey::Number(number),
+            });
         }
         Err(Error::new(
             ErrorCode::Usage,
@@ -261,14 +302,16 @@ impl IssueKey {
             "Replace the Issue reference in your command with a value such as 1 or 'Demo#1'.",
         ))
     }
+}
 
-    pub(crate) fn lookup(&self, conn: &Connection, project: Uuid) -> Result<Issue> {
+impl IssueKey {
+    pub(crate) fn lookup(&self, conn: &Connection, project: Uuid) -> Result<IssueFields> {
         let (column, value): (_, &dyn ToSql) = match self {
             Self::Id(id) => ("id", id),
             Self::Number(number) => ("number", number),
         };
         let sql = format!("{PROJECT_ISSUES} AND i.{column} = ?2");
-        conn.query_row(&sql, params![project, value], Issue::from_row)
+        conn.query_row(&sql, params![project, value], IssueFields::from_row)
             .optional()?
             .ok_or_else(not_found)
     }
@@ -315,7 +358,7 @@ impl IssueEdit {
         tx: &Transaction<'_>,
         project: Uuid,
         actor: ActorName<'_>,
-        issue: &Issue,
+        issue: &IssueFields,
     ) -> Result<()> {
         if self
             .if_revision
@@ -371,7 +414,7 @@ impl IssueChange {
         self,
         tx: &Transaction<'_>,
         project: Uuid,
-        issue: &Issue,
+        issue: &IssueFields,
         actor: ActorName<'_>,
     ) -> Result<()> {
         if let Self::Comment { body }

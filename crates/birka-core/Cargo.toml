@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 chrono.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["functions"] }
 rustix = { workspace = true, features = ["fs"] }
 schemars.workspace = true
 serde.workspace = true

@@ -14,7 +14,8 @@ use uuid::Uuid;
 
 use crate::{
     AssigneeChange, ClaimTarget, CloseReason, ErrorCode, Issue, IssueChange, IssueEdit, Label,
-    LabelChanges, LabelEdit, MoveTo, ParentChange, Project, RelationEdit, Store, event::Event,
+    LabelChanges, LabelEdit, ListQuery, MoveTo, ParentChange, Project, RelationEdit, Store,
+    event::Event,
 };
 
 mod claims;
@@ -663,7 +664,7 @@ fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate:
         Event::IssueClaimed { .. } => {
             let reference = step.number.to_string();
             let target = if step.claim_next {
-                ClaimTarget::Next(&reference)
+                ClaimTarget::Next(reference.parse()?)
             } else {
                 ClaimTarget::Issue(&reference)
             };
@@ -741,9 +742,13 @@ fn check_sequence(
         let live = projection(&store)?;
         check_model(&live, &model)?;
         for map in model.issues.keys() {
-            let frontier = store.frontier(&cwd, None, &map.to_string())?;
+            let frontier = ListQuery::frontier(map.to_string().parse()?);
             prop_assert_eq!(
-                frontier.iter().map(|i| i.number).collect::<Vec<_>>(),
+                store
+                    .list(&cwd, None, &frontier)?
+                    .iter()
+                    .map(|i| i.fields.number)
+                    .collect::<Vec<_>>(),
                 model.frontier(*map)
             );
         }

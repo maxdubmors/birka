@@ -1,27 +1,15 @@
 use std::path::Path;
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Transaction, TransactionBehavior};
 use uuid::Uuid;
 
-use super::{Issue, IssueKey, IssueTarget, PROJECT_ISSUES, relations::related_id};
-use crate::{
-    ActorName, Error, ErrorCode, ProjectOverride, Result, Store, event::Event,
-    project::resolve_project,
-};
+use super::{Issue, IssueFields, IssueKey, IssueSelector, IssueTarget, ListQuery};
+use crate::{ActorName, Error, ErrorCode, Result, Store, event::Event};
 
-/// Selects open, unassigned children of `?2` without open blockers, in position order.
-fn frontier_sql(limit: &str) -> String {
-    format!(
-        "{PROJECT_ISSUES} AND i.parent_id = ?2 AND i.close_reason IS NULL AND i.assignee IS NULL
-         AND NOT EXISTS (SELECT 1 FROM blocker_states b WHERE b.issue_id = i.id AND b.is_open)
-         ORDER BY i.position{limit}"
-    )
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum ClaimTarget<'a> {
     Issue(&'a str),
-    Next(&'a str),
+    Next(IssueSelector),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -38,7 +26,7 @@ impl AssigneeChange {
         tx: &Transaction<'_>,
         project: Uuid,
         actor: ActorName<'_>,
-        issue: &Issue,
+        issue: &IssueFields,
     ) -> Result<()> {
         let assignee = match self {
             Self::Keep => return Ok(()),
@@ -62,7 +50,7 @@ impl AssigneeChange {
     }
 }
 
-fn claim_conflict(issue: &Issue) -> Error {
+fn claim_conflict(issue: &IssueFields) -> Error {
     let mut error = Error::new(
         ErrorCode::ClaimConflict,
         "The Issue is closed or already assigned.",
@@ -79,35 +67,6 @@ fn claim_conflict(issue: &Issue) -> Error {
 }
 
 impl Store {
-    fn resolve_map(
-        &self,
-        tx: &Transaction<'_>,
-        cwd: &Path,
-        project: Option<&str>,
-        map: &str,
-    ) -> Result<(Uuid, Uuid)> {
-        let selected = ProjectOverride::select(project, None);
-        let project = resolve_project(tx, cwd, selected, &self.root_rules)?
-            .project
-            .id;
-        Ok((project, related_id(tx, project, map)?))
-    }
-
-    /// Lists the immediately claimable children of a map in position order.
-    ///
-    /// # Errors
-    /// Returns an error if the map is missing, belongs to another Project or cannot be read.
-    pub fn frontier(&self, cwd: &Path, project: Option<&str>, map: &str) -> Result<Vec<Issue>> {
-        let tx = self.transaction(TransactionBehavior::Deferred)?;
-        let (project, map) = self.resolve_map(&tx, cwd, project, map)?;
-        let mut select = tx.prepare_cached(&frontier_sql(""))?;
-        Ok(select
-            .query_map(params![project, map], |row| {
-                Issue::from_row(row)?.with_details(&tx)
-            })?
-            .collect::<rusqlite::Result<_>>()?)
-    }
-
     /// Claims a named Issue or the first Issue in a map's Frontier for the current Actor.
     ///
     /// # Errors
@@ -131,19 +90,13 @@ impl Store {
                 (target.project, issue)
             }
             ClaimTarget::Next(map) => {
-                let (project, map) = self.resolve_map(&tx, cwd, project, map)?;
-                let issue = tx
-                    .query_row(
-                        &frontier_sql(" LIMIT 1"),
-                        params![project, map],
-                        Issue::from_row,
-                    )
-                    .optional()?
-                    .ok_or_else(|| {
-                        Error::new(ErrorCode::FrontierEmpty, "The map's Frontier is empty.")
-                            .with_hint("Run birka view <map> --json to inspect its children.")
-                    })?;
-                (project, issue)
+                let project = self.selected_project(&tx, cwd, project)?;
+                let frontier = ListQuery::frontier(map).select(&tx, project)?;
+                let issue = frontier.into_iter().next().ok_or_else(|| {
+                    Error::new(ErrorCode::FrontierEmpty, "The map's Frontier is empty.")
+                        .with_hint("Run birka view <map> --json to inspect its children.")
+                })?;
+                (project, issue.fields)
             }
         };
         Event::IssueClaimed { id: issue.id }.record(&tx, project, actor)?;

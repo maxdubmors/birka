@@ -39,6 +39,41 @@ fn init_binds_the_directory_outside_the_working_copy() -> TestResult {
 }
 
 #[test]
+fn list_returns_the_issue_fields_and_includes_comments_only_on_request() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let call =
+        |args: &[&str]| success(&sandbox.run(sandbox.command(&*BIRKA).arg("--json").args(args))?);
+    call(&["init", "Demo"])?;
+    call(&["create", "--title", "Parent"])?;
+    call(&[
+        "create",
+        "--title",
+        "Child",
+        "--parent",
+        "1",
+        "--blocked-by",
+        "1",
+    ])?;
+    call(&["comment", "1", "--body", "First comment"])?;
+    call(&["comment", "1", "--body", "Second comment"])?;
+
+    let mut expected = [call(&["view", "1"])?, call(&["view", "2"])?];
+    for item in &mut expected {
+        item.as_object_mut()
+            .ok_or("expected an Issue")?
+            .remove("children");
+    }
+    assert_eq!(call(&["list", "--comments"])?, serde_json::json!(expected));
+    for item in &mut expected {
+        item.as_object_mut()
+            .ok_or("expected an Issue")?
+            .remove("comments");
+    }
+    assert_eq!(call(&["list"])?, serde_json::json!(expected));
+    Ok(())
+}
+
+#[test]
 fn store_info_reports_the_database_file_version_and_size_without_a_project() -> TestResult {
     let sandbox = Sandbox::new()?;
     let info = success(&sandbox.run(sandbox.command(&*BIRKA).args(["store", "info", "--json"]))?)?;

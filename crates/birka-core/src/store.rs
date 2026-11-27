@@ -5,8 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior, functions::FunctionFlags};
 use serde::{Serialize, Serializer};
+use unicase::UniCase;
 use uuid::Uuid;
 
 use crate::{
@@ -14,7 +15,7 @@ use crate::{
     config::RootRule,
     event::Event,
     filesystem::Filesystem,
-    issue::{IssueKey, IssueTarget, PROJECT_ISSUES, RelationEdit, validate_title},
+    issue::{IssueFields, IssueKey, IssueTarget, PROJECT_ISSUES, RelationEdit, validate_title},
     label::resolve_names,
 };
 
@@ -116,6 +117,13 @@ impl Store {
         }
         let path = crate::filesystem::prepare_store_path(dir, classify_fs)?;
         let mut conn = Connection::open(path)?;
+        // SQLite's lower() and NOCASE only fold ASCII. list searches literal Unicode text.
+        conn.create_scalar_function(
+            "birka_casefold",
+            1,
+            FunctionFlags::SQLITE_UTF8.union(FunctionFlags::SQLITE_DETERMINISTIC),
+            |ctx| Ok(UniCase::new(ctx.get::<String>(0)?).to_folded_case()),
+        )?;
         let timeout = busy_timeout();
         conn.busy_timeout(timeout)?;
         // Check before enabling WAL: a newer binary owns the journal mode of its Store.
@@ -214,7 +222,7 @@ impl Store {
             .prepare(&format!("{PROJECT_ISSUES} ORDER BY i.number"))?;
         Ok(select
             .query_map([project], |row| {
-                Issue::from_row(row)?.with_details(&self.conn)
+                IssueFields::from_row(row)?.with_details(&self.conn)
             })?
             .collect::<rusqlite::Result<_>>()?)
     }

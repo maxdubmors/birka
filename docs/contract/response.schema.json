@@ -772,47 +772,6 @@
           "body": {
             "type": "string"
           },
-          "children": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "assignee": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "id": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "number": {
-                  "type": "integer",
-                  "format": "int64"
-                },
-                "open_blockers": {
-                  "type": "integer",
-                  "format": "uint64",
-                  "minimum": 0
-                },
-                "state": {
-                  "type": "string"
-                },
-                "title": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "id",
-                "number",
-                "title",
-                "state",
-                "assignee",
-                "open_blockers"
-              ]
-            }
-          },
           "claimed_at": {
             "type": [
               "string",
@@ -966,9 +925,7 @@
           "position",
           "blocked_by",
           "open_blockers",
-          "external_refs",
-          "comments",
-          "children"
+          "external_refs"
         ]
       }
     },

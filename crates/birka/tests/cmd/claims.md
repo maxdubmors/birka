@@ -29,8 +29,8 @@ $ birka move 4 --first
 Parent: #1 (position 1)
 
 $ birka frontier 'demo#1'
-#4 Review
-#2 Build
+#4 Review [open]
+#2 Build [open]
 
 $ birka --actor reviewer claim 4
 #4 Review [open]

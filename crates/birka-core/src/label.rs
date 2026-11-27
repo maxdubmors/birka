@@ -63,7 +63,7 @@ impl LabelChanges {
 
 // SQLite's built-in NOCASE only folds ASCII. Surrounding spaces would let two
 // Labels look identical. Keep the display spelling separately.
-fn name_key(name: &str) -> String {
+pub(crate) fn name_key(name: &str) -> String {
     UniCase::new(name.trim()).to_folded_case()
 }
 

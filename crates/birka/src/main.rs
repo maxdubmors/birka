@@ -15,9 +15,10 @@ use birka::{
     report, terminal_text,
 };
 use birka_core::{
-    ActorCandidate, ActorName, ActorResolution, AssigneeChange, Binding, ClaimTarget, Error,
-    ErrorCode, Issue, IssueChange, IssueEdit, Label, LabelChanges, LabelEdit, ParentChange,
-    ProjectOverride, ProjectSource, RelationEdit, Result, Store, config::Config,
+    ActorCandidate, ActorName, ActorResolution, AssigneeChange, Binding, ClaimTarget, Comment,
+    Error, ErrorCode, Issue, IssueChange, IssueEdit, IssueFields, Label, LabelChanges, LabelEdit,
+    ListQuery, ParentChange, ProjectOverride, ProjectSource, RelationEdit, Result, Store,
+    config::Config,
 };
 use clap::Parser;
 
@@ -34,7 +35,7 @@ fn change_issue(
             let target = reference
                 .as_deref()
                 .map(ClaimTarget::Issue)
-                .or(next.as_deref().map(ClaimTarget::Next))
+                .or(next.map(ClaimTarget::Next))
                 .ok_or_else(|| {
                     Error::new(ErrorCode::Usage, "A Claim target is required.")
                         .with_hint("Pass an Issue number or --next <map>.")
@@ -56,7 +57,7 @@ fn change_issue(
             remove_blocked_by,
         } => {
             let target = resolve(&reference)?;
-            let body = body::read(body, || Ok(target.read(store)?.body))?;
+            let body = body::read(body, || Ok(target.read(store)?.fields.body))?;
             (
                 target,
                 IssueChange::Edit(IssueEdit {
@@ -240,8 +241,10 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
         Command::View { reference } => {
             Response::Issue(Box::new(open_store()?.view(cwd, project, &reference)?))
         }
+        Command::List(args) => Response::Issues(open_store()?.list(cwd, project, &args.into())?),
         Command::Frontier { map } => {
-            Response::Frontier(open_store()?.frontier(cwd, project, &map)?)
+            let frontier = ListQuery::frontier(map);
+            Response::Issues(open_store()?.list(cwd, project, &frontier)?)
         }
         Command::History(args) => {
             let query = args.query(cli.json)?;
@@ -284,12 +287,21 @@ fn write_label(out: &mut impl Write, label: &Label) -> io::Result<()> {
     writeln!(out)
 }
 
-fn write_issue(out: &mut impl Write, i: &Issue, cyan: &str, reset: &str) -> io::Result<()> {
+fn write_issue_heading(
+    out: &mut impl Write,
+    i: &IssueFields,
+    cyan: &str,
+    reset: &str,
+) -> io::Result<()> {
     write!(out, "{cyan}#{}{reset} {} [{}", i.number, i.title, i.state)?;
     if let Some(reason) = &i.close_reason {
         write!(out, ": {reason}")?;
     }
-    writeln!(out, "]")?;
+    writeln!(out, "]")
+}
+
+fn write_issue(out: &mut impl Write, i: &Issue, cyan: &str, reset: &str) -> io::Result<()> {
+    write_issue_heading(out, i, cyan, reset)?;
     if let (Some(assignee), Some(at)) = (i.assignee_name(), &i.claimed_at) {
         writeln!(out, "Assignee: {} (since {at})", assignee.short())?;
     }
@@ -322,7 +334,11 @@ fn write_issue(out: &mut impl Write, i: &Issue, cyan: &str, reset: &str) -> io::
             )?;
         }
     }
-    for comment in &i.comments {
+    write_comments(out, &i.comments)
+}
+
+fn write_comments(out: &mut impl Write, comments: &[Comment]) -> io::Result<()> {
+    for comment in comments {
         writeln!(
             out,
             "\n{} ({})",
@@ -416,9 +432,12 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
             }
             Response::History(events) => history::write_issue_history(&mut out, events)?,
             Response::Issue(i) => write_issue(&mut out, i, cyan, reset)?,
-            Response::Frontier(issues) => {
+            Response::Issues(issues) => {
                 for issue in issues {
-                    writeln!(out, "{cyan}#{}{reset} {}", issue.number, issue.title)?;
+                    write_issue_heading(&mut out, &issue.fields, cyan, reset)?;
+                    if let Some(comments) = &issue.comments {
+                        write_comments(&mut out, comments)?;
+                    }
                 }
             }
         }
