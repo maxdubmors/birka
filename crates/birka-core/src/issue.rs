@@ -299,30 +299,6 @@ impl FromStr for CloseReason {
     }
 }
 
-pub(crate) fn apply_close_reason(
-    tx: &Transaction<'_>,
-    project: Uuid,
-    id: Uuid,
-    reason: Option<CloseReason>,
-    at: &str,
-) -> rusqlite::Result<()> {
-    match reason {
-        Some(reason) => tx.query_row(
-            "UPDATE issues SET close_reason = ?3, closed_at = ?4, updated_at = ?4
-             WHERE project_id = ?1 AND id = ?2 RETURNING id",
-            params![project, id, reason.as_str(), at],
-            |_| Ok(()),
-        ),
-        None => tx.query_row(
-            "UPDATE issues SET close_reason = NULL, closed_at = NULL, assignee = NULL,
-             assignee_prefix_len = NULL, claimed_at = NULL, updated_at = ?3
-             WHERE project_id = ?1 AND id = ?2 RETURNING id",
-            params![project, id, at],
-            |_| Ok(()),
-        ),
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct IssueEdit {
     pub title: Option<String>,

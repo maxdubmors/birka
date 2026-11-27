@@ -9,9 +9,14 @@ use crate::{
     project::resolve_project,
 };
 
-const FRONTIER: &str = "i.parent_id = ?2 AND i.close_reason IS NULL AND i.assignee IS NULL
-    AND NOT EXISTS (SELECT 1 FROM blocker_states b WHERE b.issue_id = i.id AND b.is_open)
-    ORDER BY i.position";
+/// Selects open, unassigned children of `?2` without open blockers, in position order.
+fn frontier_sql(limit: &str) -> String {
+    format!(
+        "{PROJECT_ISSUES} AND i.parent_id = ?2 AND i.close_reason IS NULL AND i.assignee IS NULL
+         AND NOT EXISTS (SELECT 1 FROM blocker_states b WHERE b.issue_id = i.id AND b.is_open)
+         ORDER BY i.position{limit}"
+    )
+}
 
 #[derive(Clone, Copy)]
 pub enum ClaimTarget<'a> {
@@ -37,9 +42,15 @@ impl AssigneeChange {
     ) -> Result<()> {
         let assignee = match self {
             Self::Keep => return Ok(()),
-            Self::Set(name) => Some(name),
+            Self::Set(name) => {
+                ActorName::from(&name).validate(
+                    "Pass a single-line Actor with --assignee or clear it with --no-assignee.",
+                )?;
+                Some(name)
+            }
             Self::Clear => None,
         };
+        // Reassigning the current assignee keeps its original claimed_at.
         if assignee != issue.assignee {
             Event::AssigneeChanged {
                 id: issue.id,
@@ -49,6 +60,22 @@ impl AssigneeChange {
         }
         Ok(())
     }
+}
+
+fn claim_conflict(issue: &Issue) -> Error {
+    let mut error = Error::new(
+        ErrorCode::ClaimConflict,
+        "The Issue is closed or already assigned.",
+    )
+    .with_hint("Read its current assignment with birka view <number>.");
+    error.data.insert("state".into(), issue.state.into());
+    error
+        .data
+        .insert("assignee".into(), issue.assignee.clone().into());
+    error
+        .data
+        .insert("claimed_at".into(), issue.claimed_at.clone().into());
+    error
 }
 
 impl Store {
@@ -73,7 +100,7 @@ impl Store {
     pub fn frontier(&self, cwd: &Path, project: Option<&str>, map: &str) -> Result<Vec<Issue>> {
         let tx = self.transaction(TransactionBehavior::Deferred)?;
         let (project, map) = self.resolve_map(&tx, cwd, project, map)?;
-        let mut select = tx.prepare_cached(&format!("{PROJECT_ISSUES} AND {FRONTIER}"))?;
+        let mut select = tx.prepare_cached(&frontier_sql(""))?;
         Ok(select
             .query_map(params![project, map], |row| {
                 Issue::from_row(row)?.with_details(&tx)
@@ -92,85 +119,38 @@ impl Store {
         target: ClaimTarget<'_>,
         actor: ActorName<'_>,
     ) -> Result<Issue> {
+        // IMMEDIATE holds the write lock from selection to assignment.
         let tx = self.transaction(TransactionBehavior::Immediate)?;
-        let (project, id) = match target {
+        let (project, issue) = match target {
             ClaimTarget::Issue(reference) => {
                 let target = IssueTarget::resolve(&tx, cwd, project, reference, &self.root_rules)?;
-                (target.project, target.id(&tx)?)
+                let issue = target.key.lookup(&tx, target.project)?;
+                if issue.close_reason.is_some() || issue.assignee.is_some() {
+                    return Err(claim_conflict(&issue));
+                }
+                (target.project, issue)
             }
             ClaimTarget::Next(map) => {
                 let (project, map) = self.resolve_map(&tx, cwd, project, map)?;
-                let sql = format!(
-                    "SELECT i.id FROM issues i WHERE i.project_id = ?1 AND {FRONTIER} LIMIT 1"
-                );
-                let id = tx
-                    .query_row(&sql, params![project, map], |r| r.get(0))
+                let issue = tx
+                    .query_row(
+                        &frontier_sql(" LIMIT 1"),
+                        params![project, map],
+                        Issue::from_row,
+                    )
                     .optional()?
                     .ok_or_else(|| {
                         Error::new(ErrorCode::FrontierEmpty, "The map's Frontier is empty.")
                             .with_hint("Run birka view <map> --json to inspect its children.")
                     })?;
-                (project, id)
+                (project, issue)
             }
         };
-        Event::IssueClaimed { id }.record(&tx, project, actor)?;
-        let issue = IssueKey::Id(id).lookup(&tx, project)?.with_details(&tx)?;
+        Event::IssueClaimed { id: issue.id }.record(&tx, project, actor)?;
+        let issue = IssueKey::Id(issue.id)
+            .lookup(&tx, project)?
+            .with_details(&tx)?;
         tx.commit()?;
         Ok(issue)
-    }
-}
-
-pub(crate) enum Assignment<'a> {
-    Claim(ActorName<'a>),
-    Edit(Option<&'a str>),
-}
-
-impl Assignment<'_> {
-    pub(crate) fn apply(
-        self,
-        tx: &Transaction<'_>,
-        project: Uuid,
-        id: Uuid,
-        at: &str,
-    ) -> Result<()> {
-        let is_claim = matches!(self, Self::Claim(_));
-        let assignee = match self {
-            Self::Claim(actor) => Some(actor),
-            Self::Edit(name) => name.map(ActorName::from),
-        };
-        if let Some(name) = assignee {
-            name.validate(
-                "Pass a single-line Actor with --assignee or clear it with --no-assignee.",
-            )?;
-        }
-        let changed = tx.execute(
-            "UPDATE issues SET assignee = ?3, assignee_prefix_len = ?4,
-             claimed_at = CASE WHEN ?3 IS NOT NULL THEN ?5 END, updated_at = ?5
-             WHERE project_id = ?1 AND id = ?2
-               AND (NOT ?6 OR (close_reason IS NULL AND assignee IS NULL))",
-            params![
-                project,
-                id,
-                assignee.map(|n| n.full),
-                assignee.and_then(|n| n.prefix_len),
-                at,
-                is_claim,
-            ],
-        )?;
-        if changed == 0 {
-            let issue = IssueKey::Id(id).lookup(tx, project)?;
-            let mut error = Error::new(
-                ErrorCode::ClaimConflict,
-                "The Issue is closed or already assigned.",
-            )
-            .with_hint("Read its current assignment with birka view <number>.");
-            error.data.insert("state".into(), issue.state.into());
-            error.data.insert("assignee".into(), issue.assignee.into());
-            error
-                .data
-                .insert("claimed_at".into(), issue.claimed_at.into());
-            return Err(error);
-        }
-        Ok(())
     }
 }

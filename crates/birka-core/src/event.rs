@@ -4,8 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ActorName, CloseReason, Label, LabelChanges, Result,
-    issue::{apply_close_reason, claim::Assignment, relations},
+    ActorName, CloseReason, Label, LabelChanges, Result, issue::relations,
     label::update_issue_labels,
 };
 
@@ -251,16 +250,18 @@ impl Event {
                 )?;
                 touch_issue(tx, project, *id, at)?;
             }
-            Self::IssueClaimed { id } => {
-                Assignment::Claim(actor).apply(tx, project, *id, at)?;
-            }
+            Self::IssueClaimed { id } => set_assignee(tx, project, *id, Some(actor), at)?,
             Self::AssigneeChanged { id, assignee } => {
-                Assignment::Edit(assignee.as_deref()).apply(tx, project, *id, at)?;
+                let assignee = assignee.as_deref().map(ActorName::from);
+                set_assignee(tx, project, *id, assignee, at)?;
             }
             Self::IssueClosed { id, reason } => {
-                apply_close_reason(tx, project, *id, Some(*reason), at)?;
+                set_close_reason(tx, project, *id, Some(*reason), at)?;
             }
-            Self::IssueReopened { id } => apply_close_reason(tx, project, *id, None, at)?,
+            Self::IssueReopened { id } => {
+                set_close_reason(tx, project, *id, None, at)?;
+                set_assignee(tx, project, *id, None, at)?;
+            }
             Self::CommentAdded {
                 issue_id,
                 id,
@@ -277,6 +278,46 @@ impl Event {
         }
         Ok(())
     }
+}
+
+/// Projects a close or reopen. `closed_at` follows the reason.
+fn set_close_reason(
+    tx: &Transaction<'_>,
+    project: Uuid,
+    id: Uuid,
+    reason: Option<CloseReason>,
+    at: &str,
+) -> rusqlite::Result<()> {
+    tx.query_row(
+        "UPDATE issues SET close_reason = ?3,
+         closed_at = CASE WHEN ?3 IS NOT NULL THEN ?4 END, updated_at = ?4
+         WHERE project_id = ?1 AND id = ?2 RETURNING id",
+        params![project, id, reason.map(CloseReason::as_str), at],
+        |_| Ok(()),
+    )
+}
+
+/// Projects a Claim or reassignment. `claimed_at` follows the assignee.
+fn set_assignee(
+    tx: &Transaction<'_>,
+    project: Uuid,
+    id: Uuid,
+    assignee: Option<ActorName<'_>>,
+    at: &str,
+) -> rusqlite::Result<()> {
+    tx.query_row(
+        "UPDATE issues SET assignee = ?3, assignee_prefix_len = ?4,
+         claimed_at = CASE WHEN ?3 IS NOT NULL THEN ?5 END, updated_at = ?5
+         WHERE project_id = ?1 AND id = ?2 RETURNING id",
+        params![
+            project,
+            id,
+            assignee.map(|a| a.full),
+            assignee.and_then(|a| a.prefix_len),
+            at
+        ],
+        |_| Ok(()),
+    )
 }
 
 fn touch_issue(tx: &Transaction<'_>, project: Uuid, id: Uuid, at: &str) -> rusqlite::Result<()> {
