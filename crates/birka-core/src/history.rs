@@ -6,8 +6,8 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
-    CloseReason, IssueRef, IssueTarget, ProjectOverride, Result, Store, event::Event,
-    project::resolve_project,
+    CloseReason, IssueRef, IssueTarget, Label, LabelChanges, ProjectOverride, Result, Store,
+    event::Event, project::resolve_project,
 };
 
 #[cfg(test)]
@@ -35,7 +35,7 @@ pub struct HistoryEvent {
 #[derive(Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HistoryKind {
-    // Project events carry `"issue": null` so every kind has the field, while
+    // Project and Label events carry `"issue": null` so every kind has the field, while
     // the schema still requires an Issue reference on Issue events.
     ProjectCreated {
         issue: (),
@@ -46,15 +46,30 @@ pub enum HistoryKind {
         old_name: String,
         name: String,
     },
+    LabelCreated {
+        issue: (),
+        label: Label,
+    },
+    LabelEdited {
+        issue: (),
+        old_name: String,
+        label: Label,
+    },
+    LabelDeleted {
+        issue: (),
+        name: String,
+    },
     IssueCreated {
         issue: IssueRef,
         title: String,
         body: String,
+        labels: Vec<String>,
     },
     IssueEdited {
         issue: IssueRef,
         title: Option<String>,
         body: Option<String>,
+        labels: LabelChanges,
     },
     ParentChanged {
         issue: IssueRef,
@@ -104,17 +119,35 @@ impl HistoryKind {
                 old_name,
                 name,
             },
+            Event::LabelCreated { label } => Self::LabelCreated { issue: (), label },
+            Event::LabelEdited { old_name, label } => Self::LabelEdited {
+                issue: (),
+                old_name,
+                label,
+            },
+            Event::LabelDeleted { name } => Self::LabelDeleted { issue: (), name },
             Event::IssueCreated {
-                id, title, body, ..
+                id,
+                title,
+                body,
+                labels,
+                ..
             } => Self::IssueCreated {
                 issue: issue(id)?,
                 title,
                 body,
+                labels,
             },
-            Event::IssueEdited { id, title, body } => Self::IssueEdited {
+            Event::IssueEdited {
+                id,
+                title,
+                body,
+                labels,
+            } => Self::IssueEdited {
                 issue: issue(id)?,
                 title,
                 body,
+                labels,
             },
             Event::ParentChanged { id, parent } => Self::ParentChanged {
                 issue: issue(id)?,

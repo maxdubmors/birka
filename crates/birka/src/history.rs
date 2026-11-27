@@ -7,15 +7,39 @@ pub(super) fn write_issue_history(out: &mut impl Write, events: &[HistoryEvent])
     for event in events {
         let header = format_args!("{}  {}  ", event.at, event.actor);
         match &event.kind {
-            HistoryKind::ProjectCreated { .. } | HistoryKind::ProjectRenamed { .. } => {}
-            HistoryKind::IssueCreated { issue, title, body } => {
+            // An Issue's history holds only Issue events.
+            HistoryKind::ProjectCreated { .. }
+            | HistoryKind::ProjectRenamed { .. }
+            | HistoryKind::LabelCreated { .. }
+            | HistoryKind::LabelEdited { .. }
+            | HistoryKind::LabelDeleted { .. } => {}
+            HistoryKind::IssueCreated {
+                issue,
+                title,
+                body,
+                labels,
+            } => {
                 writeln!(out, "{header}#{} created: {title}", issue.number)?;
+                if !labels.is_empty() {
+                    writeln!(out, "Labels: {}", labels.join(", "))?;
+                }
                 if !body.is_empty() {
                     writeln!(out, "{}", terminal_text(body.as_bytes(), true))?;
                 }
             }
-            HistoryKind::IssueEdited { issue, title, body } => {
+            HistoryKind::IssueEdited {
+                issue,
+                title,
+                body,
+                labels,
+            } => {
                 writeln!(out, "{header}#{} edited", issue.number)?;
+                if !labels.add.is_empty() {
+                    writeln!(out, "Added labels: {}", labels.add.join(", "))?;
+                }
+                if !labels.remove.is_empty() {
+                    writeln!(out, "Removed labels: {}", labels.remove.join(", "))?;
+                }
                 if let Some(title) = title {
                     writeln!(out, "Title: {title}")?;
                 }

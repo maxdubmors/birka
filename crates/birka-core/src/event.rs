@@ -3,7 +3,10 @@ use rusqlite::{Connection, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{CloseReason, Error, ErrorCode, Result, issue::relations};
+use crate::{
+    CloseReason, Error, ErrorCode, Label, LabelChanges, Result, issue::relations,
+    label::update_issue_labels,
+};
 
 #[cfg(test)]
 mod payload_tests;
@@ -20,16 +23,30 @@ pub(crate) enum Event {
         old_name: String,
         name: String,
     },
+    LabelCreated {
+        label: Label,
+    },
+    LabelEdited {
+        old_name: String,
+        label: Label,
+    },
+    LabelDeleted {
+        name: String,
+    },
     IssueCreated {
         id: Uuid,
         number: i64,
         title: String,
         body: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        labels: Vec<String>,
     },
     IssueEdited {
         id: Uuid,
         title: Option<String>,
         body: Option<String>,
+        #[serde(default, skip_serializing_if = "LabelChanges::is_empty")]
+        labels: LabelChanges,
     },
     ParentChanged {
         id: Uuid,
@@ -64,10 +81,14 @@ pub(crate) enum Event {
 }
 
 impl Event {
-    /// The Issue this event changes. Project events have none.
+    /// The Issue this event changes. Project and Label events have none.
     pub(crate) fn issue_id(&self) -> Option<Uuid> {
         match self {
-            Self::ProjectCreated { .. } | Self::ProjectRenamed { .. } => None,
+            Self::ProjectCreated { .. }
+            | Self::ProjectRenamed { .. }
+            | Self::LabelCreated { .. }
+            | Self::LabelEdited { .. }
+            | Self::LabelDeleted { .. } => None,
             Self::IssueCreated { id, .. }
             | Self::IssueEdited { id, .. }
             | Self::ParentChanged { id, .. }
@@ -155,25 +176,37 @@ impl Event {
                     params![project, name],
                 )?;
             }
+            Self::LabelCreated { label } => label.insert(tx, project)?,
+            Self::LabelEdited { old_name, label } => label.update(tx, project, old_name, at)?,
+            Self::LabelDeleted { name } => Label::delete(tx, project, name, at)?,
             Self::IssueCreated {
                 id,
                 number,
                 title,
                 body,
+                labels,
             } => {
                 tx.execute(
                     "INSERT INTO issues (id, project_id, number, title, body, author, created_at, updated_at, revision)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 1)",
                     params![id, project, number, title, body, actor, at],
                 )?;
+                update_issue_labels(tx, project, *id, labels, &[])?;
             }
-            Self::IssueEdited { id, title, body } => {
+            Self::IssueEdited {
+                id,
+                title,
+                body,
+                labels,
+            } => {
                 tx.query_row(
                     "UPDATE issues SET title = COALESCE(?3, title), body = COALESCE(?4, body),
-                     updated_at = ?5, revision = revision + 1 WHERE project_id = ?1 AND id = ?2 RETURNING id",
+                     updated_at = ?5, revision = revision + (?3 IS NOT NULL OR ?4 IS NOT NULL)
+                     WHERE project_id = ?1 AND id = ?2 RETURNING id",
                     params![project, id, title, body, at],
                     |_| Ok(()),
                 )?;
+                update_issue_labels(tx, project, *id, &labels.add, &labels.remove)?;
             }
             Self::ParentChanged { id, parent } => {
                 relations::apply_parent(tx, project, *id, *parent, at)?;

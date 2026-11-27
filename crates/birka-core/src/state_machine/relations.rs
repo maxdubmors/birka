@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use super::edit_relations;
 use crate::{
-    CloseReason, ErrorCode, Issue, IssueChange, MoveTo, ParentChange, RelationEdit, Store,
-    event::Event,
+    CloseReason, ErrorCode, Issue, IssueChange, LabelChanges, MoveTo, ParentChange, RelationEdit,
+    Store, event::Event,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -112,11 +112,12 @@ fn invalid_relation_events_roll_back_rebuild() -> TestResult {
             .create(project, "actor", "Map".into(), String::new())?
             .id;
         let child = store
-            .create_with_relations(
+            .create_with(
                 project,
                 "actor",
                 "Child".into(),
                 String::new(),
+                &[],
                 &linked(Some("1"), &["1".into()]),
             )?
             .id;
@@ -131,6 +132,7 @@ fn invalid_relation_events_roll_back_rebuild() -> TestResult {
                 id: root,
                 title: Some("Partial rebuild".into()),
                 body: None,
+                labels: LabelChanges::default(),
             },
         )?;
         append_event(&store, project, "2026-01-03T00:00:00.000Z", &event)?;
@@ -152,11 +154,12 @@ fn moves_and_reparenting_preserve_sibling_order_across_replay() -> TestResult {
     let project = store.init(&cwd, Some("Demo"), "actor")?.id;
     let root = store.create(project, "actor", "Map".into(), String::new())?;
     for title in ["A", "B", "C", "D"] {
-        store.create_with_relations(
+        store.create_with(
             project,
             "actor",
             title.into(),
             String::new(),
+            &[],
             &linked(Some("1"), &[]),
         )?;
     }
@@ -213,11 +216,12 @@ fn failed_relations_roll_back_content_parent_blockers_and_number_allocation() ->
         .id;
     let foreign = store.create(other, "actor", "Other Issue".into(), String::new())?;
     store.create(project, "actor", "Map".into(), String::new())?;
-    store.create_with_relations(
+    store.create_with(
         project,
         "actor",
         "Child".into(),
         String::new(),
+        &[],
         &linked(Some("1"), &["1".into()]),
     )?;
     let target = store.issue_target(&cwd, None, "2")?;
@@ -230,11 +234,12 @@ fn failed_relations_roll_back_content_parent_blockers_and_number_allocation() ->
         ("3", ErrorCode::Invalid), // The pending create cannot block itself.
         ("10", ErrorCode::NotFound),
     ] {
-        let result = store.create_with_relations(
+        let result = store.create_with(
             project,
             "actor",
             "Rejected".into(),
             String::new(),
+            &[],
             &linked(Some("1"), &[reference.into()]),
         );
         assert_eq!(result.err().map(|e| e.code), Some(code));
@@ -255,6 +260,7 @@ fn failed_relations_roll_back_content_parent_blockers_and_number_allocation() ->
             title: Some("Lost".into()),
             body: None,
             if_revision: Some(1),
+            labels: LabelChanges::default(),
             relations,
         };
         assert_eq!(
@@ -299,18 +305,20 @@ fn blocker_counts_follow_direct_blockers_through_close_reopen_and_removal() -> T
     let mut store = Store::open(&sandbox.root().join("data"))?;
     let project = store.init(&cwd, Some("Demo"), "actor")?.id;
     let map = store.create(project, "actor", "Map".into(), String::new())?;
-    let gate = store.create_with_relations(
+    let gate = store.create_with(
         project,
         "actor",
         "Gate".into(),
         String::new(),
+        &[],
         &linked(None, &["1".into()]),
     )?;
-    let child = store.create_with_relations(
+    let child = store.create_with(
         project,
         "actor",
         "Child".into(),
         String::new(),
+        &[],
         &linked(
             Some(&map.id.to_string()),
             &["demo#1".into(), "2".into(), map.id.to_string()],

@@ -7,7 +7,7 @@ use std::{
 
 use birka_core::{
     Binding, CloseReason, CurrentProject, Error, ErrorCode, HistoryEvent, HistoryQuery, Issue,
-    Project, ProjectWithBindings, StoreInfo,
+    Label, Project, ProjectWithBindings, StoreInfo,
 };
 use clap::{Args, Parser, Subcommand, builder::NonEmptyStringValueParser};
 use serde::Serialize;
@@ -35,7 +35,7 @@ pub enum Invocation {
     /// Print issue tracker instructions for agents.
     Adapter,
     #[command(flatten)]
-    Command(Command),
+    Command(Box<Command>),
 }
 
 #[derive(Subcommand)]
@@ -47,10 +47,16 @@ pub enum Command {
     /// Manage Projects and their directory bindings.
     #[command(subcommand)]
     Project(ProjectCommand),
+    /// Manage the selected Project's Labels.
+    #[command(subcommand)]
+    Label(LabelCommand),
     /// Create an Issue in the selected Project.
     Create {
         #[arg(long)]
         title: String,
+        /// Attach a Project Label (repeatable).
+        #[arg(long = "label", value_name = "NAME")]
+        labels: Vec<String>,
         #[command(flatten)]
         body: BodyArgs,
         /// Append the new Issue to this parent's children.
@@ -109,13 +115,19 @@ impl HistoryArgs {
 
 #[derive(Subcommand)]
 pub enum ChangeCommand {
-    /// Change an Issue's content or relations.
+    /// Change an Issue's content, Labels or relations.
     Edit {
         reference: String,
-        #[arg(long, required_unless_present_any = ["BodyArgs", "parent", "no_parent", "add_blocked_by", "remove_blocked_by"])]
+        #[arg(long, required_unless_present_any = ["BodyArgs", "add_label", "remove_label", "parent", "no_parent", "add_blocked_by", "remove_blocked_by"])]
         title: Option<String>,
         #[command(flatten)]
         body: BodyArgs,
+        /// Attach a Project Label (repeatable).
+        #[arg(long, value_name = "NAME")]
+        add_label: Vec<String>,
+        /// Detach a Project Label (repeatable).
+        #[arg(long, value_name = "NAME")]
+        remove_label: Vec<String>,
         /// Apply the edit only at this content revision.
         #[arg(long)]
         if_revision: Option<u64>,
@@ -215,6 +227,39 @@ pub enum StoreCommand {
 }
 
 #[derive(Subcommand)]
+pub enum LabelCommand {
+    /// List the Project's Labels.
+    List,
+    /// Add a Label to the Project's vocabulary.
+    Create {
+        name: String,
+        #[arg(long)]
+        color: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// Rename a Label or change its metadata.
+    Edit {
+        label: String,
+        #[arg(long, required_unless_present_any = ["color", "description"])]
+        name: Option<String>,
+        /// Set the color; an empty value clears it.
+        #[arg(long)]
+        color: Option<String>,
+        /// Set the description; an empty value clears it.
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// Remove a Label from the Project and all its Issues.
+    Delete {
+        name: String,
+        /// Confirm deletion.
+        #[arg(long, required = true)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum ProjectCommand {
     /// List all Projects and their bindings.
     List,
@@ -243,6 +288,11 @@ pub enum Response {
     },
     Project(Project),
     Projects(Vec<ProjectWithBindings>),
+    Label(Label),
+    Labels(Vec<Label>),
+    DeletedLabel {
+        deleted: String,
+    },
     Current(CurrentProject),
     Unbound(Binding),
     Issue(Box<Issue>),

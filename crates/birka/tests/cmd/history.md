@@ -12,7 +12,7 @@ $ birka create --title Second
 #2 Second [open]
 
 $ birka history 'Demo#1' --json
-[{"seq":2,"at":"[..]","actor":"test-actor","project":"[..]","kind":"issue_created","issue":{"id":"[..]","number":1},"title":"First","body":"Draft"}]
+[{"seq":2,"at":"[..]","actor":"test-actor","project":"[..]","kind":"issue_created","issue":{"id":"[..]","number":1},"title":"First","body":"Draft","labels":[]}]
 
 ```
 
@@ -23,7 +23,7 @@ $ birka project unbind
 Unbound [..]
 
 $ birka --json history --since 2 --all-projects
-[{"seq":3,"at":"[..]","actor":"test-actor","project":"[..]","kind":"issue_created","issue":{"id":"[..]","number":2},"title":"Second","body":""}]
+[{"seq":3,"at":"[..]","actor":"test-actor","project":"[..]","kind":"issue_created","issue":{"id":"[..]","number":2},"title":"Second","body":"","labels":[]}]
 
 $ birka init Other
 Project Other

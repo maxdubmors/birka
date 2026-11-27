@@ -22,7 +22,7 @@ fn resuming_a_feed_preserves_identity_across_projects_and_renames()
         json!({
             "seq": 2, "at": issue.created_at, "actor": "writer", "project": first.id,
             "issue": {"id": issue.id, "number": 1}, "kind": "issue_created",
-            "title": "First Issue", "body": "Draft"
+            "title": "First Issue", "body": "Draft", "labels": []
         })
     );
     let cursor = opened.seq;

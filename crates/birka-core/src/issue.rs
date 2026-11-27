@@ -7,15 +7,28 @@ use serde::{Deserialize, Serialize, de::IntoDeserializer};
 use uuid::Uuid;
 
 use crate::{
-    Error, ErrorCode, ProjectOverride, Result, Store, config::RootRule, event::Event,
+    Error, ErrorCode, LabelChanges, ProjectOverride, Result, Store, config::RootRule, event::Event,
     project::resolve_project,
 };
 
 pub(crate) mod relations;
 pub use relations::{MoveTo, ParentChange, RelationEdit};
 
-pub(crate) const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number FROM issues i
-    LEFT JOIN issues p ON p.id = i.parent_id WHERE i.project_id = ?1";
+pub(crate) const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number,
+    (SELECT json_group_array(l.name ORDER BY l.name_key) FROM issue_labels il
+     JOIN labels l USING (project_id, name_key) WHERE il.issue_id = i.id) AS labels
+    FROM issues i LEFT JOIN issues p ON p.id = i.parent_id WHERE i.project_id = ?1";
+
+fn json_column<T: serde::de::DeserializeOwned>(row: &Row<'_>, name: &str) -> rusqlite::Result<T> {
+    let text: String = row.get(name)?;
+    serde_json::from_str(&text).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(
+            row.as_ref().column_index(name).unwrap_or_default(),
+            rusqlite::types::Type::Text,
+            e.into(),
+        )
+    })
+}
 
 fn issue_state(open: bool) -> &'static str {
     if open { "open" } else { "closed" }
@@ -142,7 +155,7 @@ impl Issue {
             closed_at: row.get("closed_at")?,
             assignee: row.get("assignee")?,
             claimed_at: row.get("claimed_at")?,
-            labels: vec![],
+            labels: json_column(row, "labels")?,
             parent,
             position: row.get("position")?,
             blocked_by: vec![],
@@ -266,6 +279,7 @@ pub enum IssueChange {
         title: Option<String>,
         body: Option<String>,
         if_revision: Option<u64>,
+        labels: LabelChanges,
         relations: RelationEdit,
     },
     Move(MoveTo),
@@ -306,6 +320,7 @@ impl IssueChange {
                 title,
                 body,
                 if_revision,
+                labels,
                 relations,
             } => {
                 if if_revision.is_some_and(|expected| expected != issue.revision) {
@@ -324,8 +339,15 @@ impl IssueChange {
                 }
                 let title = title.filter(|t| t != &issue.title);
                 let body = body.filter(|b| b != &issue.body);
-                if title.is_some() || body.is_some() {
-                    Event::IssueEdited { id, title, body }.record(tx, project, actor)?;
+                let labels = labels.resolve(tx, project, &issue.labels)?;
+                if title.is_some() || body.is_some() || !labels.is_empty() {
+                    Event::IssueEdited {
+                        id,
+                        title,
+                        body,
+                        labels,
+                    }
+                    .record(tx, project, actor)?;
                 }
                 let parent = issue.parent.as_ref().map(|p| p.id);
                 relations.record(tx, project, actor, id, parent)?;

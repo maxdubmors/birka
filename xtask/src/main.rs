@@ -149,6 +149,19 @@ fn check(root: &Path) -> io::Result<()> {
     run(root, &[FMT, &tests])
 }
 
+/// Points every worktree of this clone at the tracked hooks in `.githooks`.
+fn install_hooks(root: &Path) -> io::Result<()> {
+    let status = Command::new("git")
+        .current_dir(root)
+        .args(["config", "core.hooksPath", ".githooks"])
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("git config exited with {status}")));
+    }
+    eprintln!("Git hooks now run from .githooks in every worktree of this clone.");
+    Ok(())
+}
+
 /// Fails before the slow steps start, with the command that fixes the problem.
 fn require(root: &Path, tool: &str) -> io::Result<()> {
     let found = cargo(root)
@@ -350,6 +363,7 @@ fn main() -> ExitCode {
         ["ci"] => require(&root, "nextest")
             .and_then(|()| contract::check_ci(&root))
             .and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST])),
+        ["install-hooks"] => install_hooks(&root),
         ["schema"] => contract::write_schemas(&root),
         ["check-contract", base] => contract::check(&root, base),
         ["linux-check"] => linux_check(&root),
@@ -359,7 +373,7 @@ fn main() -> ExitCode {
         ["base-bin", base] => base_bin(&root, base),
         _ => {
             eprintln!(
-                "Usage: cargo xtask <check|ci|schema|check-contract BASE|linux-check|mutants [base]|base-bin [base]>"
+                "Usage: cargo xtask <check|ci|install-hooks|schema|check-contract BASE|linux-check|mutants [base]|base-bin [base]>"
             );
             return ExitCode::from(2);
         }

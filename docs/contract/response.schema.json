@@ -331,6 +331,70 @@
     {
       "type": "object",
       "properties": {
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "color",
+        "description"
+      ]
+    },
+    {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "color",
+          "description"
+        ]
+      }
+    },
+    {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deleted"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
         "binding": {
           "description": "A directory, or a subtree shared by all checkouts of one repository.",
           "type": [
@@ -703,6 +767,114 @@
           {
             "type": "object",
             "properties": {
+              "issue": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "string",
+                "const": "label_created"
+              },
+              "label": {
+                "type": "object",
+                "properties": {
+                  "color": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "description": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "color",
+                  "description"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "label"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "string",
+                "const": "label_edited"
+              },
+              "label": {
+                "type": "object",
+                "properties": {
+                  "color": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "description": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "color",
+                  "description"
+                ]
+              },
+              "old_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "old_name",
+              "label"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "string",
+                "const": "label_deleted"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "name"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
               "body": {
                 "type": "string"
               },
@@ -727,6 +899,12 @@
                 "type": "string",
                 "const": "issue_created"
               },
+              "labels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
               "title": {
                 "type": "string"
               }
@@ -735,7 +913,8 @@
               "kind",
               "issue",
               "title",
-              "body"
+              "body",
+              "labels"
             ]
           },
           {
@@ -768,6 +947,27 @@
                 "type": "string",
                 "const": "issue_edited"
               },
+              "labels": {
+                "type": "object",
+                "properties": {
+                  "add": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "remove": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "add",
+                  "remove"
+                ]
+              },
               "title": {
                 "type": [
                   "string",
@@ -779,7 +979,8 @@
               "kind",
               "issue",
               "title",
-              "body"
+              "body",
+              "labels"
             ]
           },
           {
