@@ -12,4 +12,7 @@ exclude_re = [
     # SQLite answers `wal` for every local file, so the refusal branch is
     # unreachable through Store::open.
     "replace match guard mode == \"wal\" with true in enable_wal",
+    # std::ops::Range has no new, from or from_iter constructor, so these
+    # guesses for a returned Range never compile and only cost a build.
+    "with .*Range::(new|from|from_iter)\\(",
 ]
