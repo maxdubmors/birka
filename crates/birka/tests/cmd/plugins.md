@@ -1,6 +1,6 @@
 # Calling a Plugin from PATH
 
-The test Plugin is a shell so each call can show exactly what it received.
+The test Plugin is a shell so each call can show exactly what it received. The other test Plugins are scripts, because a multi-call coreutils such as uutils on Ubuntu refuses to run under a name like `birka-where`.
 
 ```console
 $ sh -c '/bin/ln -s /bin/sh ../birka-probe'
@@ -17,7 +17,7 @@ $ birka probe -c 'printf "<%s>\n" "$@"' probe 'two words' '' --actor untouched -
 <-->
 <--json>
 
-$ sh -c '/bin/ln -s /bin/pwd ../birka-where && : > birka-where'
+$ sh -c 'printf "#!/bin/sh\npwd\n" > ../birka-where && /bin/chmod +x ../birka-where && : > birka-where'
 
 $ sh -c 'PATH=.:$PATH birka where'
 [CWD]
@@ -53,7 +53,7 @@ $ birka history 1
 ## Built-in commands take precedence, including their usage errors
 
 ```console
-$ sh -c '/bin/ln -s /bin/echo ../birka-whoami && /bin/ln -s /bin/echo ../birka-project'
+$ sh -c 'printf "#!/bin/sh\necho \"\$@\"\n" > ../birka-whoami && /bin/chmod +x ../birka-whoami && /bin/ln -s birka-whoami ../birka-project'
 
 $ sh -c 'birka-whoami shadow && birka-project shadow'
 shadow
