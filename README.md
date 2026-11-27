@@ -6,6 +6,8 @@ Created in [T3 Code](https://t3.codes).
 
 The Store needs a local filesystem. Set `BIRKA_DATA_DIR` to a local directory if your home is on a network mount or birka cannot identify a FUSE mount as local.
 
+To add a command as an executable on `PATH`, see the [Plugin author guide](docs/plugins.md).
+
 ## Live Issue list
 
 Run `birka serve` in a bound Project and open the URL it prints. The list updates as other CLI processes write to the Store. Leave the command running while you browse. Set `[serve] port` in your config or pass `--port` to override the default of 8080.
