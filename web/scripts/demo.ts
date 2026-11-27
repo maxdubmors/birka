@@ -61,7 +61,8 @@ async function serve(
 interface Demo {
   url: string;
   dataDir: string;
-  cli: (...args: string[]) => void;
+  /** Runs the CLI against the demo Store and returns its stdout. */
+  cli: (...args: string[]) => string;
   stop: () => Promise<void>;
   restart: () => Promise<void>;
 }
@@ -80,9 +81,13 @@ export async function withDemo(use: (demo: Demo) => Promise<void>) {
     BIRKA_CONFIG_DIR: join(cwd, "config"),
     BIRKA_ACTOR: "demo",
   };
-  const cli = (...args: string[]) => {
-    execFileSync(binary, args, { cwd, env, timeout: remaining() });
-  };
+  const cli = (...args: string[]) =>
+    execFileSync(binary, args, {
+      cwd,
+      env,
+      timeout: remaining(),
+      encoding: "utf8",
+    });
   try {
     cli("init", "Demo");
     cli("create", "--title", "Review the release notes");

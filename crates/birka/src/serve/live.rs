@@ -16,8 +16,11 @@ use axum::{
     routing::{get, head},
 };
 use birka::ErrorResponse;
-use birka_core::{Error, ErrorCode, Result, Store, web::StoreRevision};
-use serde::Deserialize;
+use birka_core::{
+    Error, ErrorCode, Result, Store,
+    web::{ListScope, Snapshot, StoreRevision},
+};
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
@@ -97,6 +100,7 @@ impl App {
                     )
                 }),
             )
+            .route("/api/sidebar", get(sidebar))
             .route("/api/list", get(list))
             .route("/api/events", get(events))
             .with_state(self)
@@ -104,8 +108,31 @@ impl App {
 }
 
 #[derive(Deserialize)]
+struct ProjectQuery {
+    project: Option<String>,
+}
+
+async fn sidebar(
+    State(app): State<App>,
+    Query(query): Query<ProjectQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let project = query.project.or(app.project);
+    let named = project.is_some();
+    let view = app
+        .db
+        .read(move |store| store.web_sidebar(Path::new("."), project.as_deref()))
+        .await;
+    snapshot_response(&app.identity, &headers, "sidebar", named, view)
+}
+
+#[derive(Deserialize)]
 struct ListQuery {
     project: Option<String>,
+    #[serde(default)]
+    loose: bool,
+    tree: Option<i64>,
+    around: Option<i64>,
 }
 
 async fn list(
@@ -113,12 +140,35 @@ async fn list(
     Query(query): Query<ListQuery>,
     headers: HeaderMap,
 ) -> Response {
+    let scope = match (query.loose, query.tree, query.around) {
+        (false, None, None) => ListScope::All,
+        (true, None, None) => ListScope::Loose,
+        (false, Some(n @ 1..), None) => ListScope::Tree(n),
+        (false, None, Some(n @ 1..)) => ListScope::Around(n),
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
     let project = query.project.or(app.project);
     let named = project.is_some();
     let view = app
         .db
-        .read(move |store| store.web_issue_list(Path::new("."), project.as_deref()))
+        .read(move |store| store.web_issue_list(Path::new("."), project.as_deref(), scope))
         .await;
+    snapshot_response(
+        &app.identity,
+        &headers,
+        &format!("list:{scope:?}"),
+        named,
+        view,
+    )
+}
+
+fn snapshot_response<T: Serialize>(
+    identity: &str,
+    headers: &HeaderMap,
+    region: &str,
+    named: bool,
+    view: Result<Snapshot<T>>,
+) -> Response {
     let view = match view {
         Ok(view) => view,
         Err(error) => {
@@ -130,8 +180,7 @@ async fn list(
         }
     };
     let tag = format!(
-        "\"{}:{}:{}\"",
-        app.identity,
+        "\"{identity}:{region}:{}:{}\"",
         view.project.as_deref().unwrap_or_default(),
         view.seq
     );
@@ -152,7 +201,7 @@ async fn list(
     (
         [
             (header::ETAG.as_str(), tag),
-            (super::STORE_HEADER, app.identity),
+            (super::STORE_HEADER, identity.to_owned()),
         ],
         response,
     )

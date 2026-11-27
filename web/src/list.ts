@@ -1,18 +1,53 @@
-export interface IssueList {
+export interface Snapshot {
   seq: number;
   project: string | null;
-  issues: { number: number; title: string; state: "open" | "closed" }[];
 }
 
-type RequestList = (url: string, init: RequestInit) => Promise<Response>;
+export interface IssueLink {
+  number: string;
+  title: string;
+}
+
+interface Assignee {
+  full: string;
+  short: string;
+}
+
+export interface Sidebar extends Snapshot {
+  projects: string[];
+  trees: IssueLink[];
+  working: (IssueLink & { assignee: Assignee })[];
+}
+
+export interface IssueRow extends IssueLink {
+  children: { closed: number; total: number };
+  open_blockers: string[];
+  labels: string[];
+  assignee: Assignee | null;
+  updated_at: string;
+}
+
+export type GroupKind = "frontier" | "in_progress" | "blocked" | "closed";
+
+export interface IssueList extends Snapshot {
+  kind: "groups";
+  breadcrumbs: IssueLink[];
+  groups: { kind: GroupKind; issues: IssueRow[] }[];
+}
+
+export type ListResponse =
+  | IssueList
+  | (Snapshot & { kind: "location"; parent: string | null })
+  | (Snapshot & { kind: "missing_issue" });
+
+type RequestView = (url: string, init: RequestInit) => Promise<Response>;
 
 /** The validator belongs to the last displayed snapshot of this region. */
-export function createListLoader(
-  project: string | undefined,
-  display: (view: IssueList, missing: boolean) => void,
-  request: RequestList = fetch,
+export function createViewLoader(
+  url: string,
+  display: (view: Snapshot, missing: boolean) => void,
+  request: RequestView = fetch,
 ) {
-  let selected = project;
   let seq = -1;
   let tag: string | null = null;
   let store: string | null = null;
@@ -20,10 +55,6 @@ export function createListLoader(
   let lastApplied = 0;
   return async (signal: AbortSignal) => {
     const order = ++requested;
-    const url =
-      selected === undefined
-        ? "/api/list"
-        : `/api/list?${new URLSearchParams({ project: selected }).toString()}`;
     const response = await request(url, {
       signal,
       headers: tag === null ? {} : { "If-None-Match": tag },
@@ -32,7 +63,7 @@ export function createListLoader(
     const missing = response.status === 404;
     if (!response.ok && !missing)
       throw new Error(`HTTP ${String(response.status)}`);
-    const view = (await response.json()) as IssueList;
+    const view = (await response.json()) as Snapshot;
     const identity = response.headers.get("birka-store");
     // Sequence numbers are comparable only within a Store. A late reply
     // from a former listener must not switch the page back to that Store.
@@ -45,7 +76,6 @@ export function createListLoader(
     tag = response.headers.get("ETag");
     store = identity;
     lastApplied = Math.max(lastApplied, order);
-    selected ??= view.project ?? undefined;
     display(view, missing);
   };
 }

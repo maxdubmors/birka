@@ -1,13 +1,17 @@
 //! Short Store snapshots for the read-only web UI.
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior};
 use serde::Serialize;
+use uuid::Uuid;
 
 use crate::{
-    ErrorCode, Project, ProjectOverride, Result, Store, issue::IssueHeading,
+    ActorName, ErrorCode, Project, ProjectOverride, Result, Store, issue::IssueHeading,
     project::resolve_project, store::SCHEMA_VERSION,
 };
+
+mod list;
+pub use list::{IssueList, ListScope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoreRevision {
@@ -16,10 +20,49 @@ pub enum StoreRevision {
 }
 
 #[derive(Serialize)]
-pub struct IssueList {
+pub struct Snapshot<T> {
     pub seq: i64,
     pub project: Option<String>,
-    pub issues: Vec<IssueHeading>,
+    #[serde(flatten)]
+    pub view: T,
+}
+
+// The CLI serializes SQLite integers directly. Browsers need exact decimal
+// strings for links above Number.MAX_SAFE_INTEGER.
+type IssueLink = IssueHeading<String>;
+
+#[derive(Serialize)]
+struct Assignee {
+    short: String,
+    full: String,
+}
+
+impl Assignee {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let full: String = row.get("assignee")?;
+        let name = ActorName {
+            full: &full,
+            prefix_len: row.get("assignee_prefix_len")?,
+        };
+        Ok(Self {
+            short: name.short(),
+            full,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct WorkingIssue {
+    #[serde(flatten)]
+    issue: IssueLink,
+    assignee: Assignee,
+}
+
+#[derive(Serialize)]
+pub struct Sidebar {
+    projects: Vec<String>,
+    trees: Vec<IssueLink>,
+    working: Vec<WorkingIssue>,
 }
 
 fn latest_seq(conn: &Connection) -> Result<i64> {
@@ -79,106 +122,82 @@ impl Store {
         }
     }
 
-    /// Reads the Project, rows and global cursor from one WAL snapshot.
-    ///
-    /// # Errors
-    /// Returns an error if the Store cannot be read. A Project that no longer
-    /// exists produces an empty snapshot at the current sequence.
-    pub fn web_issue_list(&self, cwd: &Path, name: Option<&str>) -> Result<IssueList> {
+    fn web_snapshot<T>(
+        &self,
+        cwd: &Path,
+        name: Option<&str>,
+        read: impl FnOnce(&Connection, Option<Uuid>) -> Result<T>,
+    ) -> Result<Snapshot<T>> {
         let tx = self.transaction(TransactionBehavior::Deferred)?;
         let project = match self.web_project(&tx, cwd, name) {
             Err(error) if error.code == ErrorCode::ProjectNotFound => None,
             result => result?,
         };
-        let issues = if let Some(project) = &project {
-            tx.prepare(
-                "SELECT number, title, close_reason FROM issues
-                 WHERE project_id = ?1 ORDER BY number",
-            )?
-            .query_map([project.id], IssueHeading::from_row)?
-            .collect::<rusqlite::Result<_>>()?
-        } else {
-            Vec::new()
-        };
-        Ok(IssueList {
+        Ok(Snapshot {
             seq: latest_seq(&tx)?,
+            view: read(&tx, project.as_ref().map(|p| p.id))?,
             project: project.map(|p| p.name),
-            issues,
+        })
+    }
+
+    /// Reads the Store's Projects and the selected Project's navigation.
+    ///
+    /// # Errors
+    /// Returns an error if the Store or the launch directory cannot be read.
+    pub fn web_sidebar(&self, cwd: &Path, name: Option<&str>) -> Result<Snapshot<Sidebar>> {
+        self.web_snapshot(cwd, name, |tx, project| {
+            let projects = tx
+                .prepare("SELECT name FROM projects ORDER BY name")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let trees = tx
+                .prepare(
+                    "SELECT CAST(i.number AS TEXT) AS number, title, close_reason
+                     FROM issues i WHERE project_id = ?1 AND parent_id IS NULL
+                     AND EXISTS (SELECT 1 FROM issues c WHERE c.parent_id = i.id) ORDER BY i.number",
+                )?
+                .query_map([project], IssueLink::from_row)?
+                .collect::<rusqlite::Result<_>>()?;
+            let working = tx
+                .prepare(
+                    "SELECT CAST(number AS TEXT) AS number, title, close_reason, assignee, assignee_prefix_len
+                     FROM issues WHERE project_id = ?1 AND close_reason IS NULL AND assignee IS NOT NULL
+                     ORDER BY updated_at DESC, number DESC",
+                )?
+                .query_map([project], |row| {
+                    Ok(WorkingIssue {
+                        issue: IssueLink::from_row(row)?,
+                        assignee: Assignee::from_row(row)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(Sidebar {
+                projects,
+                trees,
+                working,
+            })
+        })
+    }
+
+    /// Reads the Project, rows and global cursor from one WAL snapshot.
+    ///
+    /// # Errors
+    /// Returns an error if the Store or the launch directory cannot be read.
+    pub fn web_issue_list(
+        &self,
+        cwd: &Path,
+        name: Option<&str>,
+        scope: ListScope,
+    ) -> Result<Snapshot<IssueList>> {
+        self.web_snapshot(cwd, name, |tx, project| match project {
+            Some(id) => scope.list(tx, id),
+            None => Ok(IssueList::Groups {
+                breadcrumbs: vec![],
+                groups: vec![],
+            }),
         })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
-
-    #[test]
-    fn external_commits_invalidate_the_connection_but_only_events_advance_seq() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path())?;
-        let mut writer = Store::open(dir.path())?;
-        let before = store.data_version()?;
-        assert_eq!(store.web_revision()?, StoreRevision::Seq(0));
-        writer.init(dir.path(), Some("One"), "agent")?;
-        let after = store.data_version()?;
-        assert_ne!(before, after);
-        assert_eq!(store.web_revision()?, StoreRevision::Seq(1));
-        let other = tempfile::tempdir()?;
-        writer.bind("One", other.path())?;
-        assert_ne!(after, store.data_version()?);
-        assert_eq!(store.web_revision()?, StoreRevision::Seq(1));
-        writer
-            .conn
-            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)?;
-        assert_eq!(store.web_revision()?, StoreRevision::SchemaChanged);
-        Ok(())
-    }
-
-    #[test]
-    fn list_uses_the_selected_project_and_falls_back_only_for_an_unbound_directory() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let first = tempfile::tempdir()?;
-        let second = tempfile::tempdir()?;
-        let mut store = Store::open(dir.path())?;
-        let view = |store: &Store, cwd: &Path, project| -> Result<_> {
-            Ok(serde_json::to_value(store.web_issue_list(cwd, project)?)?)
-        };
-        assert_eq!(
-            view(&store, dir.path(), None)?,
-            serde_json::json!({"project": null, "issues": [], "seq": 0})
-        );
-        let one = store.init(first.path(), Some("One"), "agent")?;
-        store.init(second.path(), Some("Two"), "agent")?;
-        store.create(one.id, "agent", "One Issue".into(), String::new())?;
-        let expected = serde_json::json!({"seq": 3, "project": "One", "issues": [{"number": 1, "title": "One Issue", "state": "open"}]});
-        assert_eq!(view(&store, dir.path(), None)?, expected);
-        assert_eq!(view(&store, second.path(), Some("one"))?, expected);
-        assert_eq!(
-            view(&store, second.path(), None)?,
-            serde_json::json!({"seq": 3, "project": "Two", "issues": []})
-        );
-        assert_eq!(
-            view(&store, first.path(), Some("absent"))?,
-            serde_json::json!({"seq": 3, "project": null, "issues": []})
-        );
-        assert_eq!(store.web_launch_project(dir.path(), None)?, Some(one));
-        assert_eq!(
-            store
-                .web_launch_project(first.path(), Some("absent"))
-                .err()
-                .ok_or("opened an unknown Project")?
-                .code,
-            ErrorCode::ProjectNotFound
-        );
-        assert_eq!(
-            view(&store, &dir.path().join("gone"), None)
-                .err()
-                .ok_or("masked an inaccessible directory")?
-                .code,
-            ErrorCode::Invalid
-        );
-        Ok(())
-    }
-}
+mod tests;

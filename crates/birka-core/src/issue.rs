@@ -2,6 +2,7 @@ use std::{path::Path, str::FromStr};
 
 use rusqlite::{
     Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior, params,
+    types::Value,
 };
 use serde::{Deserialize, Serialize, de::IntoDeserializer};
 use uuid::Uuid;
@@ -27,7 +28,15 @@ pub(crate) const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number,
      FROM external_refs WHERE issue_id = i.id) AS external_refs
     FROM issues i LEFT JOIN issues p ON p.id = i.parent_id WHERE i.project_id = ?1";
 
-fn json_column<T: serde::de::DeserializeOwned>(row: &Row<'_>, name: &str) -> rusqlite::Result<T> {
+pub(crate) fn bind(values: &mut Vec<Value>, value: Value) -> String {
+    values.push(value);
+    format!("?{}", values.len())
+}
+
+pub(crate) fn json_column<T: serde::de::DeserializeOwned>(
+    row: &Row<'_>,
+    name: &str,
+) -> rusqlite::Result<T> {
     let text: String = row.get(name)?;
     serde_json::from_str(&text).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -101,13 +110,13 @@ impl Comment {
 }
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
-pub struct IssueHeading {
-    pub number: i64,
+pub struct IssueHeading<Number = i64> {
+    pub number: Number,
     pub title: String,
     pub state: &'static str,
 }
 
-impl IssueHeading {
+impl<Number: rusqlite::types::FromSql> IssueHeading<Number> {
     pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             number: row.get("number")?,
