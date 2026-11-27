@@ -167,3 +167,22 @@ fn list_contexts_use_live_parents_blockers_and_session_names() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn project_paths_escape_only_the_dot_segment_names() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    for (name, path) in [
+        ("Demo", "/p/Demo"),
+        (".", "/p/~."),
+        ("..", "/p/~.."),
+        ("...", "/p/..."),
+    ] {
+        let cwd = tempfile::tempdir()?;
+        assert_eq!(
+            store.init(cwd.path(), Some(name), "owner")?.web_path(),
+            path
+        );
+    }
+    Ok(())
+}

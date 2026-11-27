@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ActorName, CloseReason, ExternalRef, Label, LabelChanges, Result,
+    ActorName, CloseReason, ExternalRef, IssueEdit, Label, LabelChanges, Result,
     issue::relations::{apply_blocker, apply_move, apply_parent},
     label::update_issue_labels,
 };
@@ -90,8 +90,8 @@ impl<'a> EventWriter<'a> {
         };
         let payload = StoredEvent { import, event };
         self.tx.execute(
-            "INSERT INTO events (id, project_id, at, actor, actor_prefix_len, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![Uuid::now_v7(), self.project, at, self.actor.full, self.actor.prefix_len, serde_json::to_string(&payload)?],
+            "INSERT INTO events (id, project_id, at, actor, actor_prefix_len, payload, issue_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![Uuid::now_v7(), self.project, at, self.actor.full, self.actor.prefix_len, serde_json::to_string(&payload)?, payload.event.issue_id()],
         )?;
         #[cfg(feature = "testing")]
         fail::fail_point!("after-event");
@@ -310,11 +310,12 @@ impl Event {
                 body,
                 labels,
             } => {
+                let revises = IssueEdit::changes_revision(title.as_deref(), body.as_deref());
                 tx.query_row(
                     "UPDATE issues SET title = COALESCE(?3, title), body = COALESCE(?4, body),
-                     updated_at = ?5, revision = revision + (?3 IS NOT NULL OR ?4 IS NOT NULL)
+                     updated_at = ?5, revision = revision + ?6
                      WHERE project_id = ?1 AND id = ?2 RETURNING id",
-                    params![project, id, title, body, at],
+                    params![project, id, title, body, at, revises],
                     |_| Ok(()),
                 )?;
                 update_issue_labels(tx, project, *id, &labels.add, &labels.remove)?;

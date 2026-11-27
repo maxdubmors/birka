@@ -99,10 +99,13 @@ CREATE TABLE events (
     at         TEXT NOT NULL CHECK (at GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-6][0-9].[0-9][0-9][0-9]Z'),
     actor      TEXT NOT NULL,
     actor_prefix_len INTEGER,
-    payload    TEXT NOT NULL
+    payload    TEXT NOT NULL,
+    -- Event::issue_id of the payload, so one Issue's history is read without decoding the log.
+    issue_id   BLOB
 );
--- Within each Project the index is ordered by rowid (the Store sequence).
+-- Within each Project or Issue the index is ordered by rowid (the Store sequence).
 CREATE INDEX events_by_project ON events(project_id);
+CREATE INDEX events_by_issue ON events(issue_id) WHERE issue_id IS NOT NULL;
 CREATE TRIGGER events_no_update BEFORE UPDATE ON events
 BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events
