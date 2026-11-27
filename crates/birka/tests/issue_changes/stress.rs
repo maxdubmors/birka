@@ -29,7 +29,7 @@ fn seeded_writers_preserve_every_confirmed_claim_and_edit() -> TestResult {
         eprintln!(
             "Replay: BIRKA_STRESS_SEED={seed} cargo test -p birka --test issue_changes stress::seeded_writers"
         );
-        check_writer_history(seed)?;
+        check_writer_history(&setup()?, seed, 3)?;
     }
     assert!(
         start.elapsed() <= Duration::from_secs(30),
@@ -38,37 +38,47 @@ fn seeded_writers_preserve_every_confirmed_claim_and_edit() -> TestResult {
     Ok(())
 }
 
-fn check_writer_history(seed: u64) -> TestResult {
+#[cfg(feature = "nightly-tests")]
+#[test]
+fn long_writer_history() -> TestResult {
+    let seed: u64 = env::var("BIRKA_STRESS_SEED")?.parse()?;
+    eprintln!(
+        "Replay: BIRKA_STRESS_SEED={seed} cargo test -p birka --features nightly-tests --test issue_changes stress::long_writer_history -- --exact"
+    );
+    let sandbox = super::setup_in(Sandbox::with_timeout(Duration::from_secs(90))?)?;
+    check_writer_history(&sandbox, seed, 24)
+}
+
+fn check_writer_history(sandbox: &Sandbox, seed: u64, revisions: u64) -> TestResult {
     let mut rng = Rng::with_seed(seed);
-    let sandbox = setup()?;
     let mut actors = ["alice", "bob", "carol", "dan"];
     rng.shuffle(&mut actors);
-    let mut observed = race_claims(&sandbox, &actors)?;
+    let mut observed = race_claims(sandbox, &actors)?;
     let assignee = text(&observed, "assignee")?.to_owned();
     let mut confirmed_body = String::from("Draft");
-    for revision in 1..=3 {
-        confirmed_body = race_edits(&sandbox, &mut rng, &confirmed_body, revision)?;
-        observed = success(&run(&sandbox, &["view", "1"])?)?;
+    for revision in 1..=revisions {
+        confirmed_body = race_edits(sandbox, &mut rng, &confirmed_body, revision)?;
+        observed = success(&run(sandbox, &["view", "1"])?)?;
         assert_eq!(text(&observed, "body")?, confirmed_body);
         assert_eq!(text(&observed, "assignee")?, assignee);
         assert_eq!(observed.get("revision"), Some(&json!(revision + 1)));
     }
-    let mut recorded = 6; // Project, Issue, one Claim and three confirmed edits.
+    let mut recorded = 3 + revisions; // Project, Issue, one Claim and every confirmed edit.
     for interruption in [
         Interruption::AfterRead,
         Interruption::MidReply(rng.usize(1..=256)),
     ] {
-        let after = interrupt_edit(&sandbox, &observed, interruption)?;
+        let after = interrupt_edit(sandbox, &observed, interruption)?;
         recorded += u64::from(after != observed);
         observed = after;
     }
-    check_integrity(&sandbox)?;
+    check_integrity(sandbox)?;
     assert_eq!(
-        success(&run(&sandbox, &["store", "rebuild"])?)?,
+        success(&run(sandbox, &["store", "rebuild"])?)?,
         json!({"events_replayed": recorded})
     );
     assert!(
-        success(&run(&sandbox, &["view", "1"])?)? == observed,
+        success(&run(sandbox, &["view", "1"])?)? == observed,
         "replay changed the Issue"
     );
     Ok(())
