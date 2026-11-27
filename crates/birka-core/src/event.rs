@@ -90,8 +90,8 @@ impl<'a> EventWriter<'a> {
         };
         let payload = StoredEvent { import, event };
         self.tx.execute(
-            "INSERT INTO events (id, project_id, at, actor, actor_prefix_len, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![Uuid::now_v7(), self.project, at, self.actor.full, self.actor.prefix_len, serde_json::to_string(&payload)?],
+            "INSERT INTO events (id, project_id, at, actor, actor_prefix_len, payload, issue_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![Uuid::now_v7(), self.project, at, self.actor.full, self.actor.prefix_len, serde_json::to_string(&payload)?, payload.event.issue_id()],
         )?;
         #[cfg(feature = "testing")]
         fail::fail_point!("after-event");

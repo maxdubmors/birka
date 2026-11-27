@@ -1,11 +1,10 @@
 use std::{
+    ops::Range,
     path::{Component, Path, PathBuf},
-    sync::LazyLock,
 };
 
 use comrak::{Arena, Options, format_html, nodes::NodeValue, parse_document};
 use dom_query::{Document, NodeRef};
-use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
@@ -14,7 +13,7 @@ use crate::{Error, ErrorCode, Result, project::named_project};
 
 pub(super) struct Markdown<'a> {
     pub tx: &'a Connection,
-    pub project: Uuid,
+    project: Uuid,
     scratch_file: Option<String>,
 }
 
@@ -37,10 +36,36 @@ impl Target {
     }
 }
 
-static MENTIONS: LazyLock<std::result::Result<Regex, regex::Error>> =
-    LazyLock::new(|| Regex::new(r"[a-zA-Z0-9._-]*#[0-9]+\b"));
+/// Spans of `#N` and `project#N` in `text`. The Project part takes every
+/// preceding name character, and the number must end at a word boundary.
+fn mentions(text: &str) -> impl Iterator<Item = Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut taken = 0;
+    text.match_indices('#').filter_map(move |(hash, _)| {
+        let digits = bytes.get(hash + 1..)?;
+        let end = hash + 1 + digits.iter().take_while(|b| b.is_ascii_digit()).count();
+        if end == hash + 1
+            || text
+                .get(end..)?
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            return None;
+        }
+        let name = bytes.get(taken..hash)?;
+        let start = hash
+            - name
+                .iter()
+                .rev()
+                .take_while(|b| b.is_ascii_alphanumeric() || b"._-".contains(b))
+                .count();
+        taken = end;
+        Some(start..end)
+    })
+}
 
-fn gfm_fragment(source: &str, mentions: &Regex) -> Result<Document> {
+fn gfm_fragment(source: &str) -> Result<Document> {
     let mut options = Options::default();
     options.extension.strikethrough = true;
     options.extension.table = true;
@@ -60,7 +85,7 @@ fn gfm_fragment(source: &str, mentions: &Regex) -> Result<Document> {
             if let NodeValue::Link(_) = node.data().value
                 && let NodeValue::Text(ref label) = data.value
                 && data.sourcepos == node.data().sourcepos
-                && mentions.find(label).is_some_and(|m| m.as_str() == label)
+                && mentions(label).next() == Some(0..label.len())
             {
                 Some((node, child))
             } else {
@@ -178,17 +203,18 @@ impl<'a> Markdown<'a> {
         }))
     }
 
-    fn link_mentions(&self, node: NodeRef<'_>, pattern: &Regex) -> Result<()> {
+    fn link_mentions(&self, node: NodeRef<'_>) -> Result<()> {
         let text = node.text();
         let mut tail = None;
-        for m in pattern.find_iter(&text) {
-            if let Some(target) = self.mention(m.as_str())? {
-                node.insert_before(&node.tree.new_text(&text[tail.unwrap_or(0)..m.start()]));
+        for span in mentions(&text) {
+            let reference = &text[span.clone()];
+            if let Some(target) = self.mention(reference)? {
+                node.insert_before(&node.tree.new_text(&text[tail.unwrap_or(0)..span.start]));
                 let anchor = node.tree.new_element("a");
-                anchor.set_text(m.as_str());
+                anchor.set_text(reference);
                 target.apply(anchor);
                 node.insert_before(&anchor);
-                tail = Some(m.end());
+                tail = Some(span.end);
             }
         }
         if let Some(start) = tail {
@@ -207,16 +233,13 @@ impl<'a> Markdown<'a> {
     }
 
     pub(super) fn render(&self, source: &str) -> Result<String> {
-        let pattern = MENTIONS
-            .as_ref()
-            .map_err(|e| Error::library(ErrorCode::Internal, "Cannot parse Issue mentions.", e))?;
-        let doc = gfm_fragment(source, pattern)?;
+        let doc = gfm_fragment(source)?;
         let mut pending = vec![doc.root()];
         while let Some(node) = pending.pop() {
             match node.node_name().as_deref() {
                 Some("a") => self.link_destination(node)?,
                 Some("code" | "pre") => {}
-                None if node.is_text() => self.link_mentions(node, pattern)?,
+                None if node.is_text() => self.link_mentions(node)?,
                 _ => pending.extend(node.children()),
             }
         }
@@ -227,5 +250,21 @@ impl<'a> Markdown<'a> {
             .set_tag_attribute_value("input", "disabled", "")
             .clean(&doc.html_root().inner_html())
             .to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mentions;
+
+    #[test]
+    fn mentions_take_the_whole_project_name_and_end_at_a_word_boundary() {
+        fn spans(text: &str) -> Vec<&str> {
+            mentions(text).filter_map(|span| text.get(span)).collect()
+        }
+        assert_eq!(spans("#1, a.b-c_d#22."), ["#1", "a.b-c_d#22"]);
+        assert_eq!(spans("#1#2 x#3.y#4"), ["#1", "#2", "x#3", ".y#4"]);
+        assert_eq!(spans("/p#5 é#6"), ["p#5", "#6"]);
+        assert_eq!(spans("# #x #1a #2_ #3é a#"), [] as [&str; 0]);
     }
 }

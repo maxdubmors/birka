@@ -154,14 +154,11 @@ impl Store {
             Err(error) if error.code == ErrorCode::ProjectNotFound => None,
             result => result?,
         };
-        let snapshot = Snapshot {
+        Ok(Snapshot {
             seq: latest_seq(&tx)?,
             view: read(&tx, project.as_ref().map(|p| p.id))?,
             project: project.map(|p| p.name),
-        };
-        // Keep the Issue panel's temporary event index on this connection.
-        tx.commit()?;
-        Ok(snapshot)
+        })
     }
 
     /// Reads the Store's Projects and the selected Project's navigation.

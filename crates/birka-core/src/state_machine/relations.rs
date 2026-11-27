@@ -28,8 +28,8 @@ fn child_numbers(issue: &Issue) -> Vec<i64> {
 // distinct from the originals without waiting for the wall clock to advance.
 fn append_event(store: &Store, project: Uuid, at: &str, event: &Event) -> TestResult {
     store.conn.execute(
-        "INSERT INTO events(id, project_id, at, actor, payload) VALUES (?1, ?2, ?3, 'actor', ?4)",
-        params![Uuid::now_v7(), project, at, serde_json::to_string(event)?],
+        "INSERT INTO events(id, project_id, at, actor, payload, issue_id) VALUES (?1, ?2, ?3, 'actor', ?4, ?5)",
+        params![Uuid::now_v7(), project, at, serde_json::to_string(event)?, event.issue_id()],
     )?;
     Ok(())
 }

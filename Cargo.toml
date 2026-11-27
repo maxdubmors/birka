@@ -23,7 +23,6 @@ linux-raw-sys = "0.12"
 percent-encoding = "2"
 proptest = "1"
 proptest-state-machine = "0.9"
-regex = "1"
 rusqlite = { version = "0.43", features = ["bundled", "fallible_uint", "uuid"] }
 rust-embed = { version = "8", features = ["debug-embed", "mime-guess"] }
 rustix = { version = "1", features = ["process"] }

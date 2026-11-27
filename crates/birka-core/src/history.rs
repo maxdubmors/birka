@@ -246,13 +246,11 @@ impl HistoryKind {
     }
 }
 
-/// Reads the events matching `predicate` in sequence order. With `issue`,
-/// keeps only the events that change that Issue.
+/// Reads the events matching `predicate` in sequence order.
 fn read_events(
     conn: &Connection,
     predicate: &str,
     params: impl Params,
-    issue: Option<Uuid>,
 ) -> Result<Vec<HistoryEvent>> {
     let mut numbers = conn.prepare("SELECT number FROM issues WHERE id = ?1")?;
     let mut select = conn.prepare(&format!(
@@ -263,9 +261,6 @@ fn read_events(
     while let Some(row) = rows.next()? {
         let StoredEvent { import, event } =
             serde_json::from_str(&row.get::<_, String>("payload")?)?;
-        if issue.is_some_and(|id| event.issue_id() != Some(id)) {
-            continue;
-        }
         let kind = HistoryKind::new(event, |id| Ok(numbers.query_row([id], |r| r.get(0))?))?;
         events.push(HistoryEvent {
             seq: row.get("seq")?,
@@ -280,45 +275,9 @@ fn read_events(
     Ok(events)
 }
 
-/// Index typed event subjects on the web reader's connection. The journal is
-/// append-only, so refreshing a panel only needs to decode the new tail and
-/// the requested Issue's events. Each Project is indexed on first use.
-pub(crate) fn web_issue_history(
-    conn: &Connection,
-    project: Uuid,
-    id: Uuid,
-) -> Result<Vec<HistoryEvent>> {
-    conn.execute_batch(
-        "CREATE TEMP TABLE IF NOT EXISTS web_event_subjects (
-             project_id BLOB NOT NULL, seq INTEGER NOT NULL, issue_id BLOB,
-             PRIMARY KEY (project_id, seq)
-         ) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS temp.web_events_by_issue
-             ON web_event_subjects(project_id, issue_id, seq);",
-    )?;
-    let mut tail = conn.prepare_cached(
-        "SELECT seq, payload FROM events WHERE project_id = ?1 AND seq > (
-             SELECT coalesce(max(seq), 0) FROM temp.web_event_subjects WHERE project_id = ?1
-         ) ORDER BY seq",
-    )?;
-    let mut insert = conn.prepare_cached(
-        "INSERT INTO temp.web_event_subjects (project_id, seq, issue_id) VALUES (?1, ?2, ?3)",
-    )?;
-    let mut rows = tail.query([project])?;
-    while let Some(row) = rows.next()? {
-        let stored: StoredEvent = serde_json::from_str(&row.get::<_, String>("payload")?)?;
-        insert.execute(params![
-            project,
-            row.get::<_, i64>("seq")?,
-            stored.event.issue_id()
-        ])?;
-    }
-    read_events(
-        conn,
-        "seq IN (SELECT seq FROM temp.web_event_subjects WHERE project_id = ?1 AND issue_id = ?2)",
-        params![project, id],
-        None,
-    )
+/// Reads the events that change one Issue in sequence order.
+pub(crate) fn issue_history(conn: &Connection, id: Uuid) -> Result<Vec<HistoryEvent>> {
+    read_events(conn, "issue_id = ?1", [id])
 }
 
 impl Store {
@@ -337,8 +296,7 @@ impl Store {
         match query {
             HistoryQuery::Issue(reference) => {
                 let target = IssueTarget::resolve(&tx, cwd, project, reference, &self.root_rules)?;
-                let id = target.id(&tx)?;
-                read_events(&tx, "project_id = ?1", [target.project], Some(id))
+                issue_history(&tx, target.id(&tx)?)
             }
             HistoryQuery::ProjectSince(seq) => {
                 let selected = ProjectOverride::select(project, None);
@@ -347,10 +305,9 @@ impl Store {
                     &tx,
                     "project_id = ?1 AND seq > ?2",
                     params![current.project.id, seq],
-                    None,
                 )
             }
-            HistoryQuery::StoreSince(seq) => read_events(&tx, "seq > ?1", [seq], None),
+            HistoryQuery::StoreSince(seq) => read_events(&tx, "seq > ?1", [seq]),
         }
     }
 }

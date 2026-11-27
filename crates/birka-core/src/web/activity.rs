@@ -2,9 +2,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::{ActorView, markdown::Markdown};
-use crate::{
-    CloseReason, HistoryKind, IssueEdit, LabelChanges, Result, history::web_issue_history,
-};
+use crate::{CloseReason, HistoryKind, IssueEdit, LabelChanges, Result, history::issue_history};
 
 #[derive(Serialize)]
 pub(super) struct ActivityEntry {
@@ -61,7 +59,7 @@ enum Detail {
 }
 
 pub(super) fn read(md: &Markdown<'_>, id: Uuid) -> Result<Vec<ActivityEntry>> {
-    let events = web_issue_history(md.tx, md.project, id)?;
+    let events = issue_history(md.tx, id)?;
     let mut entries = Vec::with_capacity(events.len());
     let mut revision = 1;
     for event in events {
