@@ -19,6 +19,8 @@ const CLIPPY: &[&str] = &[
     "clippy",
     "--workspace",
     "--all-targets",
+    "--features",
+    "birka/nightly-tests",
     "--locked",
     "--",
     "-D",
@@ -143,12 +145,27 @@ fn check(root: &Path) -> io::Result<()> {
     let selection = changed_paths(root)
         .zip(packages(root))
         .and_then(|(changed, packages)| affected(root, &packages, &changed));
+    test_hygiene(root)?;
     exports::check(root)?;
     run(root, &[FMT])?;
     check_steps(selection).iter().try_for_each(|step| {
         let step: Vec<&str> = step.iter().map(String::as_str).collect();
         run_with(root, &step, &[])
     })
+}
+
+fn test_hygiene(root: &Path) -> io::Result<()> {
+    let status = Command::new("python3")
+        .arg("scripts/test_hygiene.py")
+        .current_dir(root)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "test hygiene check exited with {status}"
+        )))
+    }
 }
 
 /// Clippy and tests for the selected packages, or the workspace for `None`.
@@ -401,6 +418,7 @@ fn mutants(root: &Path, base: &str) -> io::Result<()> {
             "mutants",
             "--package",
             "birka-core",
+            "--cargo-arg=--lib",
             "--in-diff",
             "target/mutants.diff",
             "--output",
@@ -488,6 +506,7 @@ fn main() -> ExitCode {
     let result = match args.as_deref().unwrap_or_default() {
         ["check"] => check(&root),
         ["ci"] => require(&root, "nextest")
+            .and_then(|()| test_hygiene(&root))
             .and_then(|()| contract::check_ci(&root))
             .and_then(|()| exports::check(&root))
             .and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST]))

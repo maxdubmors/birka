@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 include = ["src/**", "build.rs", "web-placeholder/**", "web-dist/**", "tests/**"]
 
+[features]
+# Enables integration scenarios that need the nightly runner's private tmpfs.
+nightly-tests = []
+
 [dependencies]
 axum.workspace = true
 birka-core.workspace = true

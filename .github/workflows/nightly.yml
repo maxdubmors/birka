@@ -1,0 +1,96 @@
+name: Nightly
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      failed-seed: ${{ steps.stress.outcome != 'success' && steps.stress.outputs.seed || '' }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Core properties and state machine
+        env:
+          PROPTEST_CASES: '1024'
+          PROPTEST_RNG_SEED: ${{ github.run_id }}
+        run: cargo test --locked -p birka-core --lib
+
+      - name: Long writer histories on 32 random seeds
+        id: stress
+        shell: python
+        run: |
+          import os, random, subprocess
+          rng = random.Random(int(os.environ["GITHUB_RUN_ID"]))
+          for _ in range(32):
+              seed = str(rng.getrandbits(64))
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  print(f"seed={seed}", file=out)
+              print(f"BIRKA_STRESS_SEED={seed}", flush=True)
+              subprocess.run(
+                  ["cargo", "nextest", "run", "--locked", "-p", "birka", "--features", "nightly-tests",
+                   "--test", "issue_changes", "--no-tests=fail", "-E", "test(=stress::long_writer_history)"],
+                  env={**os.environ, "BIRKA_STRESS_SEED": seed}, check=True,
+              )
+      - name: Interrupted WAL checkpoint and ENOSPC on tmpfs
+        run: bash scripts/test-tmpfs.sh
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Embedded UI in Chromium and WebKit
+        working-directory: web
+        env:
+          BIRKA_NIGHTLY: '1'
+        run: |
+          bun install --frozen-lockfile
+          bunx --bun playwright install --with-deps --only-shell chromium webkit
+          bun run ci
+
+  report:
+    needs: nightly
+    if: always() && (needs.nightly.result == 'failure' || needs.nightly.result == 'cancelled')
+    runs-on: ubuntu-latest
+    concurrency: nightly-red
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update nightly red
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILED_SEED: ${{ needs.nightly.outputs.failed-seed }}
+        run: |
+          body="$RUNNER_TEMP/nightly-red.md"
+          {
+            echo "Failed [nightly run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) at \`$GITHUB_SHA\`."
+            echo "The suite seed was \`$GITHUB_RUN_ID\`. This command replays the same commit and seeds."
+            echo
+            echo '```sh'
+            echo "gh run rerun $GITHUB_RUN_ID --repo $GITHUB_REPOSITORY"
+            echo '```'
+            if [[ -n "$FAILED_SEED" ]]; then
+              echo
+              echo "The writer history failed with seed \`$FAILED_SEED\`. To replay it locally, run"
+              echo
+              echo '```sh'
+              echo "BIRKA_STRESS_SEED=$FAILED_SEED cargo test --locked -p birka --features nightly-tests --test issue_changes stress::long_writer_history -- --exact"
+              echo '```'
+            fi
+          } > "$body"
+          issue=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
+            --jq '[.[][] | select(.pull_request == null and .title == "nightly red")][0].number // empty')
+          if [[ -n "$issue" ]]; then
+            gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "nightly red" --body-file "$body"
+          fi

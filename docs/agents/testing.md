@@ -46,3 +46,21 @@
 Создавайте `Sandbox` из `birka-testkit` для каждого сценария. Его `command` очищает окружение и задаёт тестовые `HOME`, `TMPDIR`, `BIRKA_DATA_DIR`, `BIRKA_CONFIG_DIR`, `BIRKA_ACTOR` и `USER`. Устанавливайте дополнительные переменные явно. Сценарий `busy` задаёт `BIRKA_TEST_BUSY_TIMEOUT_MS=0`, чтобы получить отказ сразу, а не ждать пять секунд. Ядро читает переменные `BIRKA_TEST_*` только через макрос `test_knob!`. Он срабатывает, если `fail/failpoints` включён, а это делает только dev-зависимость CLI. Поэтому даже релиз с `--all-features` их не читает. `cargo xtask release-knobs`, шаг `ci`, проверяет, что в таком бинаре нет ни одного имени `BIRKA_TEST_`. Один Sandbox позволяет нескольким процессам работать с одним временным Store.
 
 Запускайте команду через `Sandbox::run`. Если сценарию нужен PID, запускайте дочерний процесс из `Sandbox::command` в собственной группе и дожидайтесь его через `Sandbox::wait`. Все процессы сценария делят один дедлайн. Ждите событие завершения процесса. Clippy запрещает `thread::sleep`, а nextest запускает тесты с нулём повторов.
+
+`cargo xtask check` и `ci` запускают `python3 scripts/test_hygiene.py`. Проверка ищет фиксированные задержки в тестах, включая shell-команды в сценариях CLI и таймеры в Playwright. Причину пропуска Rust-теста указывайте в атрибуте `#[ignore = "quarantine: #123"]` с номером Issue.
+
+## Производительность CLI
+
+На каждом PR тест `cargo test -p birka --test issue_changes performance:: -- --nocapture` импортирует 10 000 открытых Issue в новый Store. У корневого Issue 9 999 детей. Измеряется время процесса от запуска до получения полного JSON. Подготовка Store и разбор результата в тесте исключены из замера. На macOS arm64 в debug-сборке `claim --next 1` занял около 0,35 с, а `list` около 0,46 с. Пороги равны 4 и 5 с соответственно.
+
+## Ночной CI
+
+Workflow `Nightly` стартует на чистом Linux-раннере в 02:17 UTC. Номер прогона служит сидом state machine (`PROPTEST_RNG_SEED`, 1024 примера) и генератора 32 сидов стресса. На каждом сиде выполняются 24 раунда конкурентных правок, оба сценария прерывания писателя и проверка целостности Store. Чтобы повторить одну историю на том же коммите, подставьте в команду сид из строки `BIRKA_STRESS_SEED` в логе или из открытой Issue `nightly red`.
+
+```sh
+BIRKA_STRESS_SEED=37 cargo test -p birka --features nightly-tests --test issue_changes stress::long_writer_history -- --exact
+```
+
+Для повтора state machine задайте `PROPTEST_RNG_SEED=<номер прогона> PROPTEST_CASES=1024` при запуске `cargo test -p birka-core --lib`. Команда `bash scripts/test-tmpfs.sh` проверяет восстановление после SIGKILL внутри WAL checkpoint и после настоящего ENOSPC. На Linux ей нужен `sudo mount` для отдельной tmpfs на 4 МиБ. Скрипт размонтирует её при выходе. Ночные e2e можно повторить из `web/` командами `bunx --bun playwright install --with-deps --only-shell chromium webkit` и `BIRKA_NIGHTLY=1 bun run ci`.
+
+При падении CI создаёт Issue `nightly red` или добавляет комментарий к открытой Issue с этим заголовком. В отчёте есть коммит, сид и команда для повтора прогона. Для упавшего стресса там же указан сид конкретной истории.
