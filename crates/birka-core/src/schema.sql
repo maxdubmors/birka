@@ -3,6 +3,15 @@ CREATE TABLE projects (
     name TEXT NOT NULL COLLATE NOCASE UNIQUE
 );
 
+CREATE TABLE labels (
+    project_id  BLOB NOT NULL REFERENCES projects(id),
+    name_key    TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    color       TEXT,
+    description TEXT,
+    PRIMARY KEY (project_id, name_key)
+);
+
 -- Bindings are local to this machine and are never replayed from events.
 -- `repo` is the Git common directory and `path` the subtree inside it ('' for
 -- the root). Outside a repository, `repo` is empty and `path` is absolute.
@@ -27,8 +36,36 @@ CREATE TABLE issues (
     closed_at    TEXT,
     assignee     TEXT,
     claimed_at   TEXT,
-    UNIQUE (project_id, number)
+    parent_id    BLOB REFERENCES issues(id),
+    position     INTEGER,
+    CHECK ((parent_id IS NULL) = (position IS NULL)),
+    CHECK (position > 0),
+    UNIQUE (project_id, number),
+    UNIQUE (project_id, id)
 );
+CREATE INDEX children_by_position ON issues(parent_id, position);
+
+CREATE TABLE issue_blockers (
+    issue_id   BLOB NOT NULL REFERENCES issues(id),
+    blocker_id BLOB NOT NULL REFERENCES issues(id),
+    PRIMARY KEY (issue_id, blocker_id),
+    CHECK (issue_id != blocker_id)
+);
+
+CREATE VIEW blocker_states AS
+    SELECT edge.issue_id, b.id, b.number, b.close_reason IS NULL AS is_open
+    FROM issue_blockers edge JOIN issues b ON b.id = edge.blocker_id;
+
+CREATE TABLE issue_labels (
+    project_id BLOB NOT NULL,
+    issue_id   BLOB NOT NULL,
+    name_key   TEXT NOT NULL,
+    PRIMARY KEY (issue_id, name_key),
+    FOREIGN KEY (project_id, issue_id) REFERENCES issues(project_id, id),
+    FOREIGN KEY (project_id, name_key) REFERENCES labels(project_id, name_key)
+        ON UPDATE CASCADE ON DELETE CASCADE
+);
+CREATE INDEX issue_labels_by_label ON issue_labels(project_id, name_key);
 
 CREATE TABLE comments (
     position INTEGER PRIMARY KEY,
@@ -50,6 +87,8 @@ CREATE TABLE events (
     actor      TEXT NOT NULL,
     payload    TEXT NOT NULL
 );
+-- Within each Project the index is ordered by rowid (the Store sequence).
+CREATE INDEX events_by_project ON events(project_id);
 CREATE TRIGGER events_no_update BEFORE UPDATE ON events
 BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events

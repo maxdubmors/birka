@@ -1,5 +1,6 @@
 mod body;
 mod config_output;
+mod history;
 
 use std::{
     env,
@@ -10,12 +11,13 @@ use std::{
 };
 
 use birka::{
-    ChangeCommand, Cli, Command, Invocation, ProjectCommand, Response, StoreCommand, report,
-    terminal_text,
+    ChangeCommand, Cli, Command, Invocation, LabelCommand, ProjectCommand, Response, StoreCommand,
+    report, terminal_text,
 };
 use birka_core::{
     ActorCandidate, ActorName, ActorResolution, Binding, Error, ErrorCode, Issue, IssueChange,
-    ProjectOverride, ProjectSource, Result, Store, config::Config,
+    Label, LabelChanges, LabelEdit, ParentChange, ProjectOverride, ProjectSource, RelationEdit,
+    Result, Store, config::Config,
 };
 use clap::Parser;
 
@@ -33,6 +35,12 @@ fn change_issue(
             title,
             body,
             if_revision,
+            add_label,
+            remove_label,
+            parent,
+            no_parent,
+            add_blocked_by,
+            remove_blocked_by,
         } => {
             let target = resolve(&reference)?;
             let body = body::read(body, || Ok(target.read(store)?.body))?;
@@ -42,8 +50,24 @@ fn change_issue(
                     title,
                     body,
                     if_revision,
+                    labels: LabelChanges {
+                        add: add_label,
+                        remove: remove_label,
+                    },
+                    relations: RelationEdit {
+                        parent: if no_parent {
+                            ParentChange::Clear
+                        } else {
+                            parent.map_or(ParentChange::Keep, ParentChange::Set)
+                        },
+                        add_blocked_by,
+                        remove_blocked_by,
+                    },
                 },
             )
+        }
+        ChangeCommand::Move { reference, to } => {
+            (resolve(&reference)?, IssueChange::Move(to.into()))
         }
         ChangeCommand::Close {
             reference,
@@ -63,6 +87,51 @@ fn change_issue(
     store.change_issue(&target, actor, change)
 }
 
+fn label_command(
+    store: &mut Store,
+    cwd: &Path,
+    project: Option<&str>,
+    mut actor: impl FnMut() -> Result<String>,
+    command: LabelCommand,
+) -> Result<Response> {
+    let project = store.project(cwd, project)?;
+    match command {
+        LabelCommand::List => Ok(Response::Labels(store.labels(project)?)),
+        LabelCommand::Create {
+            name,
+            color,
+            description,
+        } => Ok(Response::Label(store.create_label(
+            project,
+            &actor()?,
+            Label {
+                name,
+                color,
+                description,
+            },
+        )?)),
+        LabelCommand::Edit {
+            label,
+            name,
+            color,
+            description,
+        } => Ok(Response::Label(store.edit_label(
+            project,
+            &actor()?,
+            &label,
+            LabelEdit {
+                name,
+                color,
+                description,
+            },
+        )?)),
+        LabelCommand::Delete { name, yes: _ } => {
+            store.delete_label(project, &actor()?, &name)?;
+            Ok(Response::DeletedLabel { deleted: name })
+        }
+    }
+}
+
 fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
     let command = match cli.command {
         Invocation::Adapter => {
@@ -71,7 +140,7 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
             });
         }
         Invocation::Config => return config_output::inspect(cli.json),
-        Invocation::Command(command) => command,
+        Invocation::Command(command) => *command,
     };
     let config = Config::load()?;
     config.validate()?;
@@ -118,12 +187,32 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
             let actor = resolve_actor()?.selected.actor;
             Response::Project(open_store()?.rename_project(&old, &new, &actor)?)
         }
-        Command::Create { title, body } => {
+        Command::Label(command) => label_command(
+            &mut open_store()?,
+            cwd,
+            project,
+            || Ok(resolve_actor()?.selected.actor),
+            command,
+        )?,
+        Command::Create {
+            title,
+            body,
+            parent,
+            blocked_by,
+            labels,
+        } => {
             let mut store = open_store()?;
             let project = store.project(cwd, project)?;
             let actor = resolve_actor()?.selected.actor;
             let body = body::read_new(body)?;
-            Response::Issue(Box::new(store.create(project, &actor, title, body)?))
+            let relations = RelationEdit {
+                parent: parent.map_or(ParentChange::Keep, ParentChange::Set),
+                add_blocked_by: blocked_by,
+                ..RelationEdit::default()
+            };
+            Response::Issue(Box::new(
+                store.create_with(project, &actor, title, body, &labels, &relations)?,
+            ))
         }
         Command::Change(command) => {
             let actor = resolve_actor()?.selected;
@@ -137,6 +226,10 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
         }
         Command::View { reference } => {
             Response::Issue(Box::new(open_store()?.view(cwd, project, &reference)?))
+        }
+        Command::History(args) => {
+            let query = args.query(cli.json)?;
+            Response::History(open_store()?.history(cwd, project, query)?)
         }
     };
     Ok(response)
@@ -162,6 +255,64 @@ fn write_actor(out: &mut impl Write, candidate: &ActorCandidate) -> io::Result<(
         terminal_text(candidate.name().short().as_bytes(), false),
         terminal_text(candidate.source.as_bytes(), false)
     )
+}
+
+fn write_label(out: &mut impl Write, label: &Label) -> io::Result<()> {
+    write!(out, "{}", label.name)?;
+    if let Some(color) = &label.color {
+        write!(out, " ({color})")?;
+    }
+    if let Some(description) = &label.description {
+        write!(out, " — {}", terminal_text(description.as_bytes(), false))?;
+    }
+    writeln!(out)
+}
+
+fn write_issue(out: &mut impl Write, i: &Issue, cyan: &str, reset: &str) -> io::Result<()> {
+    write!(out, "{cyan}#{}{reset} {} [{}", i.number, i.title, i.state)?;
+    if let Some(reason) = &i.close_reason {
+        write!(out, ": {reason}")?;
+    }
+    writeln!(out, "]")?;
+    if !i.labels.is_empty() {
+        writeln!(out, "Labels: {}", i.labels.join(", "))?;
+    }
+    if let (Some(parent), Some(position)) = (&i.parent, i.position) {
+        writeln!(out, "Parent: #{} (position {position})", parent.number)?;
+    }
+    if !i.blocked_by.is_empty() {
+        write!(out, "Blocked by: ")?;
+        for (index, blocker) in i.blocked_by.iter().enumerate() {
+            if index > 0 {
+                write!(out, ", ")?;
+            }
+            write!(out, "#{} [{}]", blocker.issue.number, blocker.state)?;
+        }
+        writeln!(out)?;
+    }
+    if !i.body.is_empty() {
+        writeln!(out, "{}", terminal_text(i.body.as_bytes(), true))?;
+    }
+    if !i.children.is_empty() {
+        writeln!(out, "Children:")?;
+        for child in &i.children {
+            writeln!(
+                out,
+                "  #{} {} [{}]",
+                child.issue.number, child.title, child.state
+            )?;
+        }
+    }
+    for comment in &i.comments {
+        writeln!(
+            out,
+            "\n{} ({})",
+            terminal_text(comment.author_name().short().as_bytes(), false),
+            comment.at
+        )?;
+        writeln!(out, "{}", terminal_text(comment.body.as_bytes(), true))?;
+    }
+    Ok(())
 }
 
 fn write_response(response: &Response, json: bool) -> io::Result<()> {
@@ -213,6 +364,13 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                 writeln!(out, "Events replayed: {events_replayed}")?;
             }
             Response::Project(p) => writeln!(out, "Project {cyan}{}{reset}", p.name)?,
+            Response::Label(label) => write_label(&mut out, label)?,
+            Response::DeletedLabel { deleted } => writeln!(out, "Deleted label {deleted}")?,
+            Response::Labels(labels) => {
+                for label in labels {
+                    write_label(&mut out, label)?;
+                }
+            }
             Response::Projects(projects) => {
                 for entry in projects {
                     writeln!(out, "Project {cyan}{}{reset}", entry.project.name)?;
@@ -237,25 +395,8 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                     writeln!(out, "  {}", binding_text(binding))?;
                 }
             }
-            Response::Issue(i) => {
-                write!(out, "{cyan}#{}{reset} {} [{}", i.number, i.title, i.state)?;
-                if let Some(reason) = &i.close_reason {
-                    write!(out, ": {reason}")?;
-                }
-                writeln!(out, "]")?;
-                if !i.body.is_empty() {
-                    writeln!(out, "{}", terminal_text(i.body.as_bytes(), true))?;
-                }
-                for comment in &i.comments {
-                    writeln!(
-                        out,
-                        "\n{} ({})",
-                        terminal_text(comment.author_name().short().as_bytes(), false),
-                        comment.at
-                    )?;
-                    writeln!(out, "{}", terminal_text(comment.body.as_bytes(), true))?;
-                }
-            }
+            Response::History(events) => history::write_issue_history(&mut out, events)?,
+            Response::Issue(i) => write_issue(&mut out, i, cyan, reset)?,
         }
     }
     Ok(())

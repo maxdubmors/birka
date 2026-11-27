@@ -365,6 +365,70 @@
     {
       "type": "object",
       "properties": {
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "color",
+        "description"
+      ]
+    },
+    {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "color",
+          "description"
+        ]
+      }
+    },
+    {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deleted"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
         "binding": {
           "description": "A directory, or a subtree shared by all checkouts of one repository.",
           "type": [
@@ -666,6 +730,608 @@
         "comments",
         "children"
       ]
+    },
+    {
+      "type": "array",
+      "items": {
+        "description": "An entry in the public history, ordered by its Store-local cursor.",
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          },
+          "project": {
+            "description": "The Project UUID stays the same across renames.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "string",
+                "const": "project_created"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "name"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "string",
+                "const": "project_renamed"
+              },
+              "name": {
+                "type": "string"
+              },
+              "old_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "old_name",
+              "name"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "string",
+                "const": "label_created"
+              },
+              "label": {
+                "type": "object",
+                "properties": {
+                  "color": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "description": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "color",
+                  "description"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "label"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "string",
+                "const": "label_edited"
+              },
+              "label": {
+                "type": "object",
+                "properties": {
+                  "color": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "description": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "color",
+                  "description"
+                ]
+              },
+              "old_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "old_name",
+              "label"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "string",
+                "const": "label_deleted"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "name"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "issue_created"
+              },
+              "labels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "title",
+              "body",
+              "labels"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "body": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "issue_edited"
+              },
+              "labels": {
+                "type": "object",
+                "properties": {
+                  "add": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "remove": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "add",
+                  "remove"
+                ]
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "title",
+              "body",
+              "labels"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "parent_changed"
+              },
+              "parent": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "parent"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "issue_moved"
+              },
+              "parent": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "position": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "parent",
+              "position"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "blocker": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "blocker_added"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "blocker"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "blocker": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "blocker_removed"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "blocker"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "issue_closed"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "completed",
+                  "not_planned"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "issue_reopened"
+              }
+            },
+            "required": [
+              "kind",
+              "issue"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "comment_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "comment_added"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "comment_id",
+              "body"
+            ]
+          }
+        ],
+        "required": [
+          "seq",
+          "at",
+          "actor",
+          "project"
+        ]
+      }
     },
     {
       "type": "object",

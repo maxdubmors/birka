@@ -1,10 +1,15 @@
 use chrono::{SecondsFormat, Utc};
-use rusqlite::{Row, Transaction, params};
+use rusqlite::{Connection, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{CloseReason, Error, ErrorCode, Result};
+use crate::{
+    CloseReason, Error, ErrorCode, Label, LabelChanges, Result, issue::relations,
+    label::update_issue_labels,
+};
 
+#[cfg(test)]
+mod payload_tests;
 #[cfg(test)]
 mod project_tests;
 
@@ -18,16 +23,47 @@ pub(crate) enum Event {
         old_name: String,
         name: String,
     },
+    LabelCreated {
+        label: Label,
+    },
+    LabelEdited {
+        old_name: String,
+        label: Label,
+    },
+    LabelDeleted {
+        name: String,
+    },
     IssueCreated {
         id: Uuid,
         number: i64,
         title: String,
         body: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        labels: Vec<String>,
     },
     IssueEdited {
         id: Uuid,
         title: Option<String>,
         body: Option<String>,
+        #[serde(default, skip_serializing_if = "LabelChanges::is_empty")]
+        labels: LabelChanges,
+    },
+    ParentChanged {
+        id: Uuid,
+        parent: Option<Uuid>,
+    },
+    IssueMoved {
+        id: Uuid,
+        parent: Uuid,
+        position: i64,
+    },
+    BlockerAdded {
+        id: Uuid,
+        blocker: Uuid,
+    },
+    BlockerRemoved {
+        id: Uuid,
+        blocker: Uuid,
     },
     IssueClosed {
         id: Uuid,
@@ -47,6 +83,41 @@ pub(crate) enum Event {
 }
 
 impl Event {
+    /// The Issue this event changes. Project and Label events have none.
+    pub(crate) fn issue_id(&self) -> Option<Uuid> {
+        match self {
+            Self::ProjectCreated { .. }
+            | Self::ProjectRenamed { .. }
+            | Self::LabelCreated { .. }
+            | Self::LabelEdited { .. }
+            | Self::LabelDeleted { .. } => None,
+            Self::IssueCreated { id, .. }
+            | Self::IssueEdited { id, .. }
+            | Self::ParentChanged { id, .. }
+            | Self::IssueMoved { id, .. }
+            | Self::BlockerAdded { id, .. }
+            | Self::BlockerRemoved { id, .. }
+            | Self::IssueClosed { id, .. }
+            | Self::IssueReopened { id }
+            | Self::CommentAdded { issue_id: id, .. } => Some(*id),
+        }
+    }
+
+    /// The name a Project had before its latest rename, if it was ever renamed.
+    pub(crate) fn previous_name(conn: &Connection, project: Uuid) -> Result<Option<String>> {
+        let mut select =
+            conn.prepare("SELECT payload FROM events WHERE project_id = ?1 ORDER BY seq DESC")?;
+        let mut rows = select.query([project])?;
+        while let Some(row) = rows.next()? {
+            if let Self::ProjectRenamed { old_name, .. } =
+                serde_json::from_str(&row.get::<_, String>(0)?)?
+            {
+                return Ok(Some(old_name));
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) fn replay(tx: &Transaction<'_>) -> Result<u64> {
         let mut select =
             tx.prepare("SELECT seq, project_id, actor, at, payload FROM events ORDER BY seq")?;
@@ -107,25 +178,59 @@ impl Event {
                     params![project, name],
                 )?;
             }
+            Self::LabelCreated { label } => label.insert(tx, project)?,
+            Self::LabelEdited { old_name, label } => label.update(tx, project, old_name, at)?,
+            Self::LabelDeleted { name } => Label::delete(tx, project, name, at)?,
             Self::IssueCreated {
                 id,
                 number,
                 title,
                 body,
+                labels,
             } => {
                 tx.execute(
                     "INSERT INTO issues (id, project_id, number, title, body, author, created_at, updated_at, revision)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 1)",
                     params![id, project, number, title, body, actor, at],
                 )?;
+                update_issue_labels(tx, project, *id, labels, &[])?;
             }
-            Self::IssueEdited { id, title, body } => {
+            Self::IssueEdited {
+                id,
+                title,
+                body,
+                labels,
+            } => {
                 tx.query_row(
                     "UPDATE issues SET title = COALESCE(?3, title), body = COALESCE(?4, body),
-                     updated_at = ?5, revision = revision + 1 WHERE project_id = ?1 AND id = ?2 RETURNING id",
+                     updated_at = ?5, revision = revision + (?3 IS NOT NULL OR ?4 IS NOT NULL)
+                     WHERE project_id = ?1 AND id = ?2 RETURNING id",
                     params![project, id, title, body, at],
                     |_| Ok(()),
                 )?;
+                update_issue_labels(tx, project, *id, &labels.add, &labels.remove)?;
+            }
+            Self::ParentChanged { id, parent } => {
+                relations::apply_parent(tx, project, *id, *parent, at)?;
+            }
+            Self::IssueMoved {
+                id,
+                parent,
+                position,
+            } => {
+                relations::apply_move(tx, project, *id, *parent, *position, at)?;
+            }
+            Self::BlockerAdded { id, blocker } => {
+                relations::apply_blocker(tx, project, *id, *blocker)?;
+                touch_issue(tx, project, *id, at)?;
+            }
+            Self::BlockerRemoved { id, blocker } => {
+                tx.query_row(
+                    "DELETE FROM issue_blockers WHERE issue_id = ?1 AND blocker_id = ?2 RETURNING issue_id",
+                    params![id, blocker],
+                    |_| Ok(()),
+                )?;
+                touch_issue(tx, project, *id, at)?;
             }
             Self::IssueClosed { id, reason } => {
                 tx.query_row(
@@ -150,11 +255,7 @@ impl Event {
                 standalone,
                 author_prefix_len,
             } => {
-                tx.query_row(
-                    "UPDATE issues SET updated_at = ?3 WHERE project_id = ?1 AND id = ?2 RETURNING id",
-                    params![project, issue_id, at],
-                    |_| Ok(()),
-                )?;
+                touch_issue(tx, project, *issue_id, at)?;
                 tx.execute(
                     "INSERT INTO comments (id, issue_id, author, at, body, standalone, author_prefix_len)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -164,4 +265,12 @@ impl Event {
         }
         Ok(())
     }
+}
+
+fn touch_issue(tx: &Transaction<'_>, project: Uuid, id: Uuid, at: &str) -> rusqlite::Result<()> {
+    tx.query_row(
+        "UPDATE issues SET updated_at = ?3 WHERE project_id = ?1 AND id = ?2 RETURNING id",
+        params![project, id, at],
+        |_| Ok(()),
+    )
 }
