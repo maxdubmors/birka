@@ -68,6 +68,15 @@ CREATE TABLE issue_labels (
 );
 CREATE INDEX issue_labels_by_label ON issue_labels(project_id, name_key);
 
+CREATE TABLE external_refs (
+    issue_id BLOB NOT NULL REFERENCES issues(id),
+    system   TEXT NOT NULL,
+    key      TEXT NOT NULL,
+    url      TEXT,
+    PRIMARY KEY (issue_id, system, key)
+);
+CREATE INDEX external_refs_by_key ON external_refs(system, key, issue_id);
+
 CREATE TABLE comments (
     position INTEGER PRIMARY KEY,
     id       BLOB NOT NULL UNIQUE,

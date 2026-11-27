@@ -4,6 +4,7 @@ mod history;
 
 use std::{
     env,
+    error::Error as _,
     io::{self, IsTerminal, Write},
     os::unix::ffi::OsStrExt,
     path::Path,
@@ -16,9 +17,9 @@ use birka::{
 };
 use birka_core::{
     ActorCandidate, ActorName, ActorResolution, AssigneeChange, Binding, ClaimTarget, Comment,
-    Error, ErrorCode, Issue, IssueChange, IssueEdit, IssueFields, Label, LabelChanges, LabelEdit,
-    ListQuery, ParentChange, ProjectOverride, ProjectSource, RelationEdit, Result, Store,
-    config::Config,
+    Error, ErrorCode, ExternalRef, Issue, IssueChange, IssueEdit, IssueFields, Label, LabelChanges,
+    LabelEdit, ListQuery, ParentChange, ProjectOverride, ProjectSource, RelationEdit, Result,
+    Store, config::Config,
 };
 use clap::Parser;
 
@@ -51,16 +52,18 @@ fn change_issue(
             if_revision,
             add_label,
             remove_label,
+            add_ref,
+            remove_ref,
             parent,
             no_parent,
             add_blocked_by,
             remove_blocked_by,
         } => {
             let target = resolve(&reference)?;
-            let body = body::read(body, || Ok(target.read(store)?.fields.body))?;
+            let body = body::read(*body, || Ok(target.read(store)?.fields.body))?;
             (
                 target,
-                IssueChange::Edit(IssueEdit {
+                IssueChange::Edit(Box::new(IssueEdit {
                     title,
                     assignee: if no_assignee {
                         AssigneeChange::Clear
@@ -81,8 +84,10 @@ fn change_issue(
                         },
                         add_blocked_by,
                         remove_blocked_by,
+                        add_refs: add_ref,
+                        remove_refs: remove_ref,
                     },
-                }),
+                })),
             )
         }
         ChangeCommand::Move { reference, to } => {
@@ -213,24 +218,25 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
             || Ok(resolve_actor()?.selected.actor),
             command,
         )?,
-        Command::Create {
-            title,
-            body,
-            parent,
-            blocked_by,
-            labels,
-        } => {
+        Command::Create(args) => {
             let mut store = open_store()?;
             let project = store.project(cwd, project)?;
             let actor = resolve_actor()?.selected;
-            let body = body::read_new(body)?;
+            let body = body::read_new(args.body)?;
             let relations = RelationEdit {
-                parent: parent.map_or(ParentChange::Keep, ParentChange::Set),
-                add_blocked_by: blocked_by,
+                parent: args.parent.map_or(ParentChange::Keep, ParentChange::Set),
+                add_blocked_by: args.blocked_by,
+                add_refs: args.refs,
                 ..RelationEdit::default()
             };
-            let issue =
-                store.create_with(project, actor.name(), title, body, &labels, &relations)?;
+            let issue = store.create_with(
+                project,
+                actor.name(),
+                args.title,
+                body,
+                &args.labels,
+                &relations,
+            )?;
             Response::Issue(Box::new(issue))
         }
         Command::Change(command) => {
@@ -308,6 +314,9 @@ fn write_issue(out: &mut impl Write, i: &Issue, cyan: &str, reset: &str) -> io::
     if !i.labels.is_empty() {
         writeln!(out, "Labels: {}", i.labels.join(", "))?;
     }
+    for reference in &i.external_refs {
+        writeln!(out, "Ref: {}", external_ref_text(reference))?;
+    }
     if let (Some(parent), Some(position)) = (&i.parent, i.position) {
         writeln!(out, "Parent: #{} (position {position})", parent.number)?;
     }
@@ -335,6 +344,10 @@ fn write_issue(out: &mut impl Write, i: &Issue, cyan: &str, reset: &str) -> io::
         }
     }
     write_comments(out, &i.comments)
+}
+
+fn external_ref_text(reference: &ExternalRef) -> String {
+    terminal_text(reference.to_string().as_bytes(), false)
 }
 
 fn write_comments(out: &mut impl Write, comments: &[Comment]) -> io::Result<()> {
@@ -455,6 +468,11 @@ fn usage_error(error: &clap::Error) -> Error {
     // Some messages list arguments on indented lines; the contract keeps one line.
     let message = message.strip_prefix("error: ").unwrap_or(message);
     let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    let hint = error
+        .source()
+        .and_then(|source| source.downcast_ref::<Error>())
+        .and_then(|source| source.hint.as_deref())
+        .unwrap_or(hint);
     let error = Error::new(ErrorCode::Usage, message);
     match hint.trim() {
         "" => error,

@@ -1504,6 +1504,112 @@
               },
               "kind": {
                 "type": "string",
+                "const": "external_ref_added"
+              },
+              "reference": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "system": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "system",
+                  "key",
+                  "url"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "reference"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "external_ref_removed"
+              },
+              "reference": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "system": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "system",
+                  "key",
+                  "url"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "reference"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
                 "const": "issue_closed"
               },
               "reason": {

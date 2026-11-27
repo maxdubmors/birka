@@ -3,6 +3,9 @@ use std::io::{self, Write};
 use birka::terminal_text;
 use birka_core::{HistoryEvent, HistoryKind};
 
+use super::external_ref_text;
+
+#[expect(clippy::too_many_lines, reason = "One arm per HistoryKind variant.")]
 pub(super) fn write_issue_history(out: &mut impl Write, events: &[HistoryEvent]) -> io::Result<()> {
     for event in events {
         let header = format_args!("{}  {}  ", event.at, event.actor_name().short());
@@ -87,6 +90,14 @@ pub(super) fn write_issue_history(out: &mut impl Write, events: &[HistoryEvent])
                 Some(name) => writeln!(out, "{header}#{} assigned to {name}", issue.number)?,
                 None => writeln!(out, "{header}#{} unassigned", issue.number)?,
             },
+            HistoryKind::ExternalRefAdded { issue, reference } => {
+                let reference = external_ref_text(reference);
+                writeln!(out, "{header}#{} added ref {reference}", issue.number)?;
+            }
+            HistoryKind::ExternalRefRemoved { issue, reference } => {
+                let reference = external_ref_text(reference);
+                writeln!(out, "{header}#{} removed ref {reference}", issue.number)?;
+            }
             HistoryKind::IssueClosed { issue, reason } => {
                 writeln!(
                     out,

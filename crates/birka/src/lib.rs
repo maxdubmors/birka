@@ -7,8 +7,8 @@ use std::{
 
 use birka_core::{
     ActorResolution, AssigneeFilter, Binding, CloseReason, CurrentProject, Error, ErrorCode,
-    HistoryEvent, HistoryQuery, Issue, IssueSelector, Label, LabelFilter, ListQuery, ListState,
-    ListedIssue, Project, ProjectWithBindings, StoreInfo,
+    ExternalRef, HistoryEvent, HistoryQuery, Issue, IssueSelector, Label, LabelFilter, ListQuery,
+    ListState, ListedIssue, Project, ProjectWithBindings, StoreInfo,
 };
 use clap::{
     Args, Parser, Subcommand,
@@ -57,21 +57,7 @@ pub enum Command {
     #[command(subcommand)]
     Label(LabelCommand),
     /// Create an Issue in the selected Project.
-    Create {
-        #[arg(long)]
-        title: String,
-        /// Attach a Project Label (repeatable).
-        #[arg(long = "label", value_name = "NAME")]
-        labels: Vec<String>,
-        #[command(flatten)]
-        body: BodyArgs,
-        /// Append the new Issue to this parent's children.
-        #[arg(long)]
-        parent: Option<String>,
-        /// An Issue that blocks the new Issue (repeat for multiple blockers).
-        #[arg(long)]
-        blocked_by: Vec<String>,
-    },
+    Create(CreateArgs),
     #[command(flatten)]
     Change(ChangeCommand),
     /// Read an Issue by number, Project-qualified number or full UUID.
@@ -85,6 +71,30 @@ pub enum Command {
     /// Inspect and maintain the Store.
     #[command(subcommand)]
     Store(StoreCommand),
+}
+
+#[derive(Args)]
+pub struct CreateArgs {
+    #[arg(long)]
+    pub title: String,
+    /// Attach a Project Label (repeatable).
+    #[arg(long = "label", value_name = "NAME")]
+    pub labels: Vec<String>,
+    /// Attach an external reference (repeatable).
+    #[arg(
+        long = "ref",
+        value_name = "SYSTEM:KEY[=URL]",
+        allow_hyphen_values = true
+    )]
+    pub refs: Vec<ExternalRef>,
+    #[command(flatten)]
+    pub body: BodyArgs,
+    /// Append the new Issue to this parent's children.
+    #[arg(long)]
+    pub parent: Option<String>,
+    /// An Issue that blocks the new Issue (repeat for multiple blockers).
+    #[arg(long)]
+    pub blocked_by: Vec<String>,
 }
 
 #[derive(Args)]
@@ -122,12 +132,27 @@ pub struct ListArgs {
     /// Match a literal substring in the title or body, ignoring case.
     #[arg(long, value_name = "TEXT")]
     search: Option<String>,
+    /// Match an external reference by its exact system and key.
+    #[arg(long = "ref", value_name = "SYSTEM:KEY", allow_hyphen_values = true, value_parser = parse_ref_filter)]
+    external_ref: Option<ExternalRef>,
     /// Return at most N matching Issues (default: unlimited).
     #[arg(long, value_name = "N")]
     limit: Option<usize>,
     /// Include each Issue's comments.
     #[arg(long)]
     comments: bool,
+}
+
+fn parse_ref_filter(value: &str) -> birka_core::Result<ExternalRef> {
+    let reference: ExternalRef = value.parse()?;
+    if reference.url.is_some() {
+        return Err(Error::new(
+            ErrorCode::Usage,
+            "The external reference filter takes a system and key.",
+        )
+        .with_hint("Pass SYSTEM:KEY without a URL to list --ref."));
+    }
+    Ok(reference)
 }
 
 impl From<ListArgs> for ListQuery {
@@ -148,6 +173,7 @@ impl From<ListArgs> for ListQuery {
             },
             blocked: (args.blocked || args.unblocked).then_some(args.blocked),
             search: args.search,
+            external_ref: args.external_ref,
             limit: args.limit,
             comments: args.comments,
         }
@@ -205,9 +231,14 @@ pub enum ChangeCommand {
         next: Option<IssueSelector>,
     },
     /// Change an Issue's content, assignee, Labels or relations.
+    #[command(group(clap::ArgGroup::new("changes").required(true).multiple(true).args([
+        "title", "body", "body_file", "editor", "assignee", "no_assignee", "add_label",
+        "remove_label", "add_ref", "remove_ref", "parent", "no_parent", "add_blocked_by",
+        "remove_blocked_by",
+    ])))]
     Edit {
         reference: String,
-        #[arg(long, required_unless_present_any = ["BodyArgs", "assignee", "no_assignee", "add_label", "remove_label", "parent", "no_parent", "add_blocked_by", "remove_blocked_by"])]
+        #[arg(long)]
         title: Option<String>,
         /// Assign this Issue to the named Actor.
         #[arg(long, value_name = "ACTOR", conflicts_with = "no_assignee", value_parser = NonEmptyStringValueParser::new())]
@@ -215,14 +246,21 @@ pub enum ChangeCommand {
         /// Release the current assignment.
         #[arg(long)]
         no_assignee: bool,
+        // Keep Edit's optional body inputs off the enum's stack frame (clippy::large_enum_variant).
         #[command(flatten)]
-        body: BodyArgs,
+        body: Box<BodyArgs>,
         /// Attach a Project Label (repeatable).
         #[arg(long, value_name = "NAME")]
         add_label: Vec<String>,
         /// Detach a Project Label (repeatable).
         #[arg(long, value_name = "NAME")]
         remove_label: Vec<String>,
+        /// Attach an external reference (repeatable).
+        #[arg(long, value_name = "SYSTEM:KEY[=URL]", allow_hyphen_values = true)]
+        add_ref: Vec<ExternalRef>,
+        /// Detach an external reference by system and key (repeatable).
+        #[arg(long, value_name = "SYSTEM:KEY[=URL]", allow_hyphen_values = true)]
+        remove_ref: Vec<ExternalRef>,
         /// Apply the edit only at this content revision.
         #[arg(long)]
         if_revision: Option<u64>,

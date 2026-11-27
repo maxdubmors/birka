@@ -54,6 +54,98 @@ fn winning_label<'a>(names: &[&'a str], results: &[Output]) -> Result<&'a str, B
 }
 
 #[test]
+fn external_path_keys_round_trip_through_json_and_are_escaped_in_the_terminal() -> TestResult {
+    let sandbox = setup()?;
+    let key = "dir\tname\nchild";
+    let url = "local:\u{1b}[2J";
+    let pair = format!("scratch:{key}");
+    let reference = format!("{pair}={url}");
+    let call = |args: &[&str]| success(&run(&sandbox, args)?);
+    let added = call(&["edit", "1", "--add-ref", &reference])?;
+    let expected = json!([{"system": "scratch", "key": key, "url": url}]);
+    assert_eq!(added.get("external_refs"), Some(&expected));
+    assert_eq!(
+        call(&["list", "--ref", &pair])?.pointer("/0/external_refs"),
+        Some(&expected)
+    );
+    let human = |args: &[&str]| -> Result<String, Box<dyn Error>> {
+        let out = sandbox.run(sandbox.command(&*BIRKA).args(args))?;
+        assert!(out.status.success());
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    let escaped = r"scratch:dir\tname\nchild=local:\u{1b}[2J";
+    assert!(
+        human(&["view", "1"])?
+            .lines()
+            .any(|line| line == format!("Ref: {escaped}"))
+    );
+    call(&["edit", "1", "--remove-ref", &pair])?;
+    let history = human(&["history", "1"])?;
+    assert_eq!(history.matches(escaped).count(), 2);
+    assert!(!history.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn concurrent_external_refs_are_recorded_once_per_issue_and_pair() -> TestResult {
+    let sandbox = setup()?;
+    let add = ["edit", "1", "--add-ref", "pr:9=first"];
+    let other_url = ["edit", "1", "--add-ref", "pr:9=second"];
+    let outputs = race(
+        &sandbox,
+        &[
+            &add,
+            &other_url,
+            &["edit", "1", "--add-ref", "branch:9"],
+            &["create", "--title", "Second", "--ref", "pr:9"],
+        ],
+    )?;
+    let mut urls = std::collections::BTreeSet::new();
+    for output in outputs.iter().take(2) {
+        let result = success(output)?;
+        let reference = result
+            .get("external_refs")
+            .and_then(Value::as_array)
+            .and_then(|refs| refs.iter().find(|r| r.get("system") == Some(&json!("pr"))))
+            .ok_or("confirmed PR reference missing")?;
+        urls.insert(text(reference, "url")?.to_owned());
+    }
+    assert_eq!(urls.len(), 1);
+    let url = urls.first().ok_or("missing URL")?;
+    assert!(matches!(url.as_str(), "first" | "second"));
+    for output in outputs.iter().skip(2) {
+        success(output)?;
+    }
+    let call = |args: &[&str]| success(&run(&sandbox, args)?);
+    let branch = json!({"system":"branch", "key":"9", "url":null});
+    assert_eq!(
+        call(&["view", "1"])?.get("external_refs"),
+        Some(&json!([
+            branch, {"system":"pr", "key":"9", "url":url}
+        ]))
+    );
+    let remove = ["edit", "1", "--remove-ref", "pr:9"];
+    for output in race(&sandbox, &[&remove, &remove])? {
+        assert_eq!(
+            success(&output)?.get("external_refs"),
+            Some(&json!([branch]))
+        );
+    }
+    assert_eq!(call(&["store", "rebuild"])?, json!({"events_replayed": 7}));
+    assert_eq!(
+        call(&["view", "1"])?.get("external_refs"),
+        Some(&json!([branch]))
+    );
+    assert_eq!(
+        call(&["view", "2"])?.get("external_refs"),
+        Some(&json!([
+            {"system":"pr", "key":"9", "url":null}
+        ]))
+    );
+    check_integrity(&sandbox)
+}
+
+#[test]
 fn concurrent_label_writes_preserve_the_confirmed_vocabulary_and_memberships() -> TestResult {
     let sandbox = setup()?;
     let names = ["Bug", "BUG", "bug"];

@@ -12,15 +12,19 @@ use crate::{
 };
 
 pub(crate) mod claim;
+mod external_ref;
 mod list;
 pub(crate) mod relations;
 pub use claim::{AssigneeChange, ClaimTarget};
+pub use external_ref::ExternalRef;
 pub use list::{AssigneeFilter, LabelFilter, ListQuery, ListState, ListedIssue};
 pub use relations::{MoveTo, ParentChange, RelationEdit};
 
 pub(crate) const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number,
     (SELECT json_group_array(l.name ORDER BY l.name_key) FROM issue_labels il
-     JOIN labels l USING (project_id, name_key) WHERE il.issue_id = i.id) AS labels
+     JOIN labels l USING (project_id, name_key) WHERE il.issue_id = i.id) AS labels,
+    (SELECT json_group_array(json_object('system', system, 'key', key, 'url', url) ORDER BY system, key)
+     FROM external_refs WHERE issue_id = i.id) AS external_refs
     FROM issues i LEFT JOIN issues p ON p.id = i.parent_id WHERE i.project_id = ?1";
 
 fn json_column<T: serde::de::DeserializeOwned>(row: &Row<'_>, name: &str) -> rusqlite::Result<T> {
@@ -94,13 +98,6 @@ impl Comment {
             prefix_len: self.author_prefix_len,
         }
     }
-}
-
-#[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
-pub struct ExternalRef {
-    pub system: String,
-    pub key: String,
-    pub url: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
@@ -213,7 +210,7 @@ impl IssueFields {
             position: row.get("position")?,
             blocked_by: vec![],
             open_blockers: 0,
-            external_refs: vec![],
+            external_refs: json_column(row, "external_refs")?,
         })
     }
 }
@@ -388,14 +385,15 @@ impl IssueEdit {
             .record(tx, project, actor)?;
         }
         self.assignee.record(tx, project, actor, issue)?;
-        let parent = issue.parent.as_ref().map(|p| p.id);
-        self.relations.record(tx, project, actor, issue.id, parent)
+        self.relations
+            .record(tx, project, actor, issue.id, Some(issue))
     }
 }
 
 #[derive(Clone, Debug)]
 pub enum IssueChange {
-    Edit(IssueEdit),
+    // Keeps the other variants small (clippy::large_enum_variant).
+    Edit(Box<IssueEdit>),
     Move(MoveTo),
     Close {
         reason: CloseReason,
