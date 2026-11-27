@@ -928,3 +928,71 @@ fn stdin_and_file_bodies_keep_exact_markdown_and_comments_escape_terminal_contro
     assert_eq!(cleared.get("revision"), Some(&json!(3)));
     Ok(())
 }
+
+#[test]
+fn parallel_imports_of_the_documented_snapshot_commit_one_run() -> TestResult {
+    let sandbox = setup()?;
+    let snapshot = include_str!("../../../docs/import.md")
+        .split_once("```json\n")
+        .and_then(|(_, rest)| rest.split_once("\n```"))
+        .map(|(example, _)| example)
+        .ok_or("missing version 1 snapshot in docs/import.md")?;
+    fs::write(sandbox.root().join("project/issues.json"), snapshot)?;
+    let import = ["import", "issues.json"];
+    let mut created_counts = Vec::new();
+    for output in race(&sandbox, &[&import, &import])? {
+        let result = success(&output)?;
+        assert_eq!(result.get("mapping"), Some(&json!({"guide":17,"intro":18})));
+        let created = result
+            .get("created")
+            .and_then(Value::as_array)
+            .ok_or("missing created")?;
+        let skipped = result
+            .get("skipped")
+            .and_then(Value::as_array)
+            .ok_or("missing skipped")?;
+        assert_eq!(created.len() + skipped.len(), 2);
+        created_counts.push(created.len());
+    }
+    created_counts.sort_unstable();
+    assert_eq!(created_counts, [0, 2]);
+    let call = |args: &[&str]| success(&run(&sandbox, args)?);
+    let history = call(&["history", "--since", "0"])?;
+    let events = history.as_array().ok_or("missing events")?;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.get("kind") == Some(&json!("imported")))
+            .count(),
+        1
+    );
+    let summary = events.last().ok_or("missing imported event")?;
+    let run_id = text(summary, "import")?;
+    for event in events.iter().skip(2) {
+        // Local Project and Issue were created before the import.
+        assert_eq!(text(event, "import")?, run_id);
+    }
+    assert_eq!(
+        call(&["store", "rebuild"])?,
+        json!({"events_replayed":events.len()})
+    );
+    let root = call(&["view", "17"])?;
+    assert_eq!(
+        text(&root, "body")?.as_bytes(),
+        "# План\r\nРаздел о café".as_bytes()
+    );
+    let child = call(&["view", "18"])?;
+    assert_eq!(child.pointer("/parent/number"), Some(&json!(17)));
+    assert_eq!(child.get("close_reason"), Some(&json!("completed")));
+    let [comment] = child
+        .get("comments")
+        .and_then(Value::as_array)
+        .ok_or("missing comments")?
+        .as_slice()
+    else {
+        return Err("expected exactly one imported comment".into());
+    };
+    assert_eq!(text(comment, "body")?.as_bytes(), "Готово\r\n👍".as_bytes());
+    assert_eq!(text(comment, "author")?, "tracker:alice");
+    check_integrity(&sandbox)
+}

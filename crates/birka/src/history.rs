@@ -12,6 +12,7 @@ pub(super) fn write_issue_history(out: &mut impl Write, events: &[HistoryEvent])
         match &event.kind {
             // An Issue's history holds only Issue events.
             HistoryKind::ProjectCreated { .. }
+            | HistoryKind::Imported { .. }
             | HistoryKind::ProjectRenamed { .. }
             | HistoryKind::LabelCreated { .. }
             | HistoryKind::LabelEdited { .. }

@@ -1,6 +1,7 @@
 mod body;
 mod config_output;
 mod history;
+mod import;
 mod plugin;
 mod serve;
 
@@ -14,8 +15,8 @@ use std::{
 };
 
 use birka::{
-    ChangeCommand, Cli, Command, Invocation, LabelCommand, ProjectCommand, Response, StoreCommand,
-    report, terminal_text,
+    ChangeCommand, Cli, Command, CreateArgs, Invocation, LabelCommand, ProjectCommand, Response,
+    StoreCommand, report, terminal_text,
 };
 use birka_core::{
     ActorCandidate, ActorName, ActorResolution, AssigneeChange, Binding, ClaimTarget, Comment,
@@ -28,6 +29,24 @@ use clap::Parser;
 const ADAPTER: &str = include_str!("adapter.md");
 const ADAPTER_POINTER: &str = "If this repository has no `docs/agents/issue-tracker.md` and \
     `birka project current --json` finds a Project, run `birka adapter` and follow its instructions.\n";
+
+fn create_issue(
+    store: &mut Store,
+    cwd: &Path,
+    project: Option<&str>,
+    actor: ActorName<'_>,
+    args: CreateArgs,
+) -> Result<Issue> {
+    let project = store.project(cwd, project)?;
+    let body = body::read_new(args.body)?;
+    let relations = RelationEdit {
+        parent: args.parent.map_or(ParentChange::Keep, ParentChange::Set),
+        add_blocked_by: args.blocked_by,
+        add_refs: args.refs,
+        ..RelationEdit::default()
+    };
+    store.create_with(project, actor, args.title, body, &args.labels, &relations)
+}
 
 fn change_issue(
     store: &mut Store,
@@ -92,6 +111,7 @@ fn change_issue(
                         remove_blocked_by,
                         add_refs: add_ref,
                         remove_refs: remove_ref,
+                        ..RelationEdit::default()
                     },
                 })),
             )
@@ -247,24 +267,8 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<s
             command,
         )?,
         Command::Create(args) => {
-            let mut store = open_store()?;
-            let project = store.project(cwd, project)?;
             let actor = resolve_actor()?.selected;
-            let body = body::read_new(args.body)?;
-            let relations = RelationEdit {
-                parent: args.parent.map_or(ParentChange::Keep, ParentChange::Set),
-                add_blocked_by: args.blocked_by,
-                add_refs: args.refs,
-                ..RelationEdit::default()
-            };
-            let issue = store.create_with(
-                project,
-                actor.name(),
-                args.title,
-                body,
-                &args.labels,
-                &relations,
-            )?;
+            let issue = create_issue(&mut open_store()?, cwd, project, actor.name(), args)?;
             Response::Issue(Box::new(issue))
         }
         Command::Change(command) => {
@@ -283,6 +287,11 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<s
         Command::History(args) => {
             let query = args.query(global.json)?;
             Response::History(open_store()?.history(cwd, project, query)?)
+        }
+        Command::Import { file, dry_run } => {
+            let snapshot = import::open(&file)?;
+            let actor = resolve_actor()?.selected;
+            Response::Import(open_store()?.import(cwd, project, actor.name(), snapshot, dry_run)?)
         }
     };
     Ok((response, None))
@@ -473,6 +482,7 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
                 }
             }
             Response::History(events) => history::write_issue_history(&mut out, events)?,
+            Response::Import(plan) => import::write_plan(&mut out, plan)?,
             Response::Issue(i) => write_issue(&mut out, i, cyan, reset)?,
             Response::Issues(issues) => {
                 for issue in issues {

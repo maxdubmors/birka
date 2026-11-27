@@ -952,6 +952,13 @@
           "at": {
             "type": "string"
           },
+          "import": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "project": {
             "description": "The Project UUID stays the same across renames.",
             "type": "string",
@@ -1005,6 +1012,38 @@
               "issue",
               "old_name",
               "name"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              },
+              "issue": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "string",
+                "const": "imported"
+              },
+              "skipped": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              },
+              "source": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "source",
+              "created",
+              "skipped"
             ]
           },
           {
@@ -1714,6 +1753,77 @@
           "project"
         ]
       }
+    },
+    {
+      "type": "object",
+      "properties": {
+        "created": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "ref": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ref",
+              "number"
+            ]
+          }
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mapping": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "ref": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ref",
+              "number"
+            ]
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "created",
+        "skipped",
+        "labels",
+        "warnings"
+      ]
     },
     {
       "type": "object",

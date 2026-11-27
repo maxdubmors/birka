@@ -11,8 +11,4 @@ $ contract-error source_unavailable
 ? 12
 {[..]"code":"source_unavailable"[..]}
 
-$ contract-error import_conflict
-? 13
-{[..]"code":"import_conflict"[..]}
-
 ```

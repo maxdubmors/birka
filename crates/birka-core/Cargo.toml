@@ -10,6 +10,7 @@ rusqlite = { workspace = true, features = ["functions"] }
 rustix = { workspace = true, features = ["fs"] }
 schemars.workspace = true
 serde.workspace = true
+serde_ignored.workspace = true
 serde_json.workspace = true
 strsim.workspace = true
 sysinfo.workspace = true

@@ -7,7 +7,9 @@ use uuid::Uuid;
 
 use crate::{
     ActorName, CloseReason, ExternalRef, IssueRef, IssueTarget, Label, LabelChanges,
-    ProjectOverride, Result, Store, event::Event, project::resolve_project,
+    ProjectOverride, Result, Store,
+    event::{Event, StoredEvent},
+    project::resolve_project,
 };
 
 #[cfg(test)]
@@ -30,6 +32,8 @@ pub struct HistoryEvent {
     actor_prefix_len: Option<usize>,
     /// The Project UUID stays the same across renames.
     pub project: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub import: Option<Uuid>,
     #[serde(flatten)]
     pub kind: HistoryKind,
 }
@@ -57,6 +61,12 @@ pub enum HistoryKind {
         issue: (),
         old_name: String,
         name: String,
+    },
+    Imported {
+        issue: (),
+        source: String,
+        created: usize,
+        skipped: usize,
     },
     LabelCreated {
         issue: (),
@@ -141,6 +151,16 @@ impl HistoryKind {
         };
         Ok(match event {
             Event::ProjectCreated { name } => Self::ProjectCreated { issue: (), name },
+            Event::Imported {
+                source,
+                created,
+                skipped,
+            } => Self::Imported {
+                issue: (),
+                source,
+                created,
+                skipped,
+            },
             Event::ProjectRenamed { old_name, name } => Self::ProjectRenamed {
                 issue: (),
                 old_name,
@@ -202,7 +222,7 @@ impl HistoryKind {
                 issue: issue(id)?,
                 assignee,
             },
-            Event::ExternalRefAdded { id, reference } => Self::ExternalRefAdded {
+            Event::ExternalRefAdded { id, reference, .. } => Self::ExternalRefAdded {
                 issue: issue(id)?,
                 reference,
             },
@@ -241,7 +261,8 @@ fn read_events(
     let mut rows = select.query(params)?;
     let mut events = Vec::new();
     while let Some(row) = rows.next()? {
-        let event: Event = serde_json::from_str(&row.get::<_, String>("payload")?)?;
+        let StoredEvent { import, event } =
+            serde_json::from_str(&row.get::<_, String>("payload")?)?;
         if issue.is_some_and(|id| event.issue_id() != Some(id)) {
             continue;
         }
@@ -252,6 +273,7 @@ fn read_events(
             actor: row.get("actor")?,
             actor_prefix_len: row.get("actor_prefix_len")?,
             project: row.get("project_id")?,
+            import,
             kind,
         });
     }

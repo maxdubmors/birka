@@ -7,8 +7,8 @@ use std::{
 
 use birka_core::{
     ActorResolution, AssigneeFilter, Binding, CloseReason, CurrentProject, Error, ErrorCode,
-    ExternalRef, HistoryEvent, HistoryQuery, Issue, IssueSelector, Label, LabelFilter, ListQuery,
-    ListState, ListedIssue, Project, ProjectWithBindings, StoreInfo,
+    ExternalRef, HistoryEvent, HistoryQuery, ImportPlan, Issue, IssueSelector, Label, LabelFilter,
+    ListQuery, ListState, ListedIssue, Project, ProjectWithBindings, StoreInfo,
 };
 use clap::{
     Args, Parser, Subcommand,
@@ -87,6 +87,14 @@ pub enum Command {
     Frontier { map: IssueSelector },
     /// Show an Issue's history or read the event feed after a cursor.
     History(HistoryArgs),
+    /// Import a version 1 JSON snapshot into the selected Project.
+    Import {
+        /// Show what would be imported.
+        #[arg(long)]
+        dry_run: bool,
+        /// Snapshot path, or - for standard input.
+        file: PathBuf,
+    },
     /// Inspect and maintain the Store.
     #[command(subcommand)]
     Store(StoreCommand),
@@ -454,6 +462,7 @@ pub enum Response {
     Issue(Box<Issue>),
     Issues(Vec<ListedIssue>),
     History(Vec<HistoryEvent>),
+    Import(ImportPlan),
     StoreInfo(StoreInfo),
     Rebuilt {
         events_replayed: u64,

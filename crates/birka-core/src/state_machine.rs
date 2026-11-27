@@ -281,7 +281,11 @@ fn issue_changes(model: &Model) -> BoxedStrategy<Event> {
         Just(Event::BlockerRemoved { id, blocker: id }),
         reference
             .clone()
-            .prop_map(move |reference| Event::ExternalRefAdded { id, reference }),
+            .prop_map(move |reference| Event::ExternalRefAdded {
+                id,
+                reference,
+                related_only: false
+            }),
         reference.prop_map(move |reference| Event::ExternalRefRemoved { id, reference }),
         "[xy]".prop_map(move |body| Event::CommentAdded {
             issue_id: id,
@@ -341,6 +345,7 @@ impl ReferenceStateMachine for Model {
                     old_name: old_name.clone(), name,
                 })),
                 2 => vocabulary_changes(model).prop_map(|event| (0, event)),
+                1 => "[ab]".prop_map(|source| (0, Event::Imported { source, created: 1, skipped: 0 })),
             ];
             if number > 1 {
                 let basic =
@@ -393,6 +398,7 @@ impl ReferenceStateMachine for Model {
     fn preconditions(model: &Self, step: &Step) -> bool {
         match &step.event {
             Event::ProjectCreated { .. } => model.project.is_none(),
+            Event::Imported { .. } => model.project.is_some(),
             Event::LabelCreated { label } => {
                 model.project.is_some()
                     && model
@@ -446,6 +452,28 @@ impl ReferenceStateMachine for Model {
             return model;
         };
         let recorded = match (&step.event, model.issues.get_mut(&number)) {
+            (Event::Imported { source, .. }, _) => {
+                let key = ("tracker".to_owned(), source.clone());
+                if model
+                    .issues
+                    .values()
+                    .any(|i| i.external_refs.contains_key(&key))
+                {
+                    return model;
+                }
+                model.issues.insert(
+                    model.next_number(),
+                    ModelIssue {
+                        title: source.clone(),
+                        author: "source-author".into(),
+                        revision: 1,
+                        external_refs: BTreeMap::from([(key, None)]),
+                        ..ModelIssue::default()
+                    },
+                );
+                model.recorded += 2; // Issue creation and its external reference precede the run.
+                true
+            }
             (Event::LabelCreated { label }, _) => model
                 .labels
                 .insert(label.name.clone(), label.clone())
@@ -648,6 +676,19 @@ fn check_model(projection: &[ProjectProjection], model: &Model) -> TestCaseResul
 fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate::Result<()> {
     let actor = &step.actor;
     let change = match &step.event {
+        Event::Imported { source, .. } => {
+            let json = serde_json::json!({
+                "version":1, "source":"tracker", "labels":[], "issues":[{
+                    "ref":source, "title":source, "body":"", "state":"open",
+                    "created_at":"2020-01-01T00:00:00Z", "author":"source-author",
+                    "labels":[], "blocked_by":[], "comments":[], "refs":[{"system":"tracker","key":source}]
+                }]
+            });
+            let input = serde_json::to_vec(&json)?;
+            return store
+                .import(cwd, None, actor.into(), input.as_slice(), false)
+                .map(drop);
+        }
         Event::ProjectCreated { name } => return store.init(cwd, Some(name), actor).map(drop),
         Event::LabelCreated { label } => {
             return store
@@ -800,7 +841,10 @@ fn check_sequence(
         }
         if matches!(
             step.event,
-            Event::LabelCreated { .. } | Event::LabelEdited { .. } | Event::LabelDeleted { .. }
+            Event::LabelCreated { .. }
+                | Event::LabelEdited { .. }
+                | Event::LabelDeleted { .. }
+                | Event::Imported { .. }
         ) {
             // A retried rename or delete still uses the now-vacant original name.
             run_step(&mut store, &cwd, &step, &model)?;

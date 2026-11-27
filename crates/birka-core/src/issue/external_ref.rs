@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ActorName, Error, ErrorCode, Result,
-    event::{Event, touch_issue},
+    Error, ErrorCode, Result,
+    event::{Event, EventWriter, touch_issue},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -17,11 +17,11 @@ pub struct ExternalRef {
 }
 
 impl ExternalRef {
-    pub(super) fn identity(&self) -> (&str, &str) {
+    pub(crate) fn identity(&self) -> (&str, &str) {
         (&self.system, &self.key)
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if self.system.is_empty()
             || !self
                 .system
@@ -42,12 +42,13 @@ impl ExternalRef {
         project: Uuid,
         id: Uuid,
         at: &str,
+        related_only: bool,
     ) -> rusqlite::Result<()> {
         touch_issue(tx, project, id, at)?;
         let (system, key) = self.identity();
         tx.execute(
-            "INSERT INTO external_refs (issue_id, system, key, url) VALUES (?1, ?2, ?3, ?4)",
-            params![id, system, key, self.url],
+            "INSERT INTO external_refs (issue_id, system, key, url, related_only) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, system, key, self.url, related_only],
         )?;
         Ok(())
     }
@@ -106,24 +107,21 @@ impl fmt::Display for ExternalRef {
 }
 
 /// Records the events that bring the `current` references of Issue `id` to this edit.
-/// A pair that is already attached keeps its first URL.
+/// A pair that is already attached keeps its first URL, so `add` wins over `related`.
 pub(super) fn edit_external_refs(
-    tx: &Transaction<'_>,
-    project: Uuid,
-    actor: ActorName<'_>,
+    writer: EventWriter<'_>,
     id: Uuid,
     current: &[ExternalRef],
     add: &[ExternalRef],
+    related: &[ExternalRef],
     remove: &[ExternalRef],
 ) -> Result<()> {
-    for reference in add.iter().chain(remove) {
+    let added = || (add.iter().map(|r| (r, false))).chain(related.iter().map(|r| (r, true)));
+    for reference in add.iter().chain(related).chain(remove) {
         reference.validate()?;
     }
     let remove: BTreeSet<_> = remove.iter().map(ExternalRef::identity).collect();
-    if add
-        .iter()
-        .any(|reference| remove.contains(&reference.identity()))
-    {
+    if added().any(|(reference, _)| remove.contains(&reference.identity())) {
         return Err(Error::new(
             ErrorCode::Invalid,
             "The same external reference cannot be added and removed in one edit.",
@@ -133,14 +131,17 @@ pub(super) fn edit_external_refs(
     for reference in current {
         if remove.contains(&reference.identity()) {
             let reference = reference.clone();
-            Event::ExternalRefRemoved { id, reference }.record(tx, project, actor)?;
+            writer.record(Event::ExternalRefRemoved { id, reference })?;
         }
     }
     let mut attached: BTreeSet<_> = current.iter().map(ExternalRef::identity).collect();
-    for reference in add {
+    for (reference, related_only) in added() {
         if attached.insert(reference.identity()) {
-            let reference = reference.clone();
-            Event::ExternalRefAdded { id, reference }.record(tx, project, actor)?;
+            writer.record(Event::ExternalRefAdded {
+                id,
+                reference: reference.clone(),
+                related_only,
+            })?;
         }
     }
     Ok(())
