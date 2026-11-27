@@ -33,7 +33,7 @@ test("bookmarks resolve to a Project and list independently of the selected Issu
   }
 });
 
-test("dot Project names survive URL normalization and legacy launch URLs", () => {
+test("dot Project names survive URL normalization", () => {
   for (const name of [".", ".."]) {
     const url = new URL(projectPath(name) + "/tree/3", "http://localhost");
     expect(parse(url.pathname)).toEqual({
@@ -41,7 +41,6 @@ test("dot Project names survive URL normalization and legacy launch URLs", () =>
       project: name,
       number: "3",
     });
-    expect(parse("/?project=" + name)).toEqual({ kind: "home", project: name });
   }
 });
 

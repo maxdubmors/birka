@@ -114,23 +114,30 @@ fn ancestry(tx: &Connection, project: Uuid, number: i64) -> rusqlite::Result<Vec
     .collect()
 }
 
+/// Finds the list that contains a short permalink's Issue: its parent's tree,
+/// or the all-Issues view for a root.
+fn locate(tx: &Connection, project: Uuid, number: i64) -> Result<IssueList> {
+    let parent = tx
+        .query_row(
+            "SELECT CAST(p.number AS TEXT) FROM issues i LEFT JOIN issues p ON p.id = i.parent_id
+             WHERE i.project_id = ?1 AND i.number = ?2",
+            params![project, number],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(
+        parent.map_or(IssueList::MissingIssue, |parent| IssueList::Location {
+            parent,
+        }),
+    )
+}
+
 impl ListScope {
     pub(super) fn list(self, tx: &Connection, project: Uuid) -> Result<IssueList> {
         let mut values = vec![Value::from(project)];
         let flat_order = "i.updated_at DESC, i.number DESC";
         let (breadcrumbs, filter, order) = match self {
-            Self::Around(number) => {
-                let parent = tx.query_row(
-                    "SELECT CAST(p.number AS TEXT) FROM issues i LEFT JOIN issues p ON p.id = i.parent_id
-                     WHERE i.project_id = ?1 AND i.number = ?2",
-                    params![project, number], |row| row.get(0),
-                ).optional()?;
-                return Ok(
-                    parent.map_or(IssueList::MissingIssue, |parent| IssueList::Location {
-                        parent,
-                    }),
-                );
-            }
+            Self::Around(number) => return locate(tx, project, number),
             Self::Tree(number) => {
                 let path = ancestry(tx, project, number)?;
                 if path.is_empty() {

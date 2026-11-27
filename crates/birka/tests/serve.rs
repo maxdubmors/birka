@@ -293,7 +293,7 @@ fn only_the_same_store_reuses_the_configured_port() -> TestResult {
     cli(&sandbox, &["project", "rename", "New", ".."])?;
     assert_eq!(
         cli(&sandbox, &["serve"])?,
-        json!({"url": format!("http://{}/?project=..", server.address)})
+        json!({"url": format!("http://{}/p/~..", server.address)})
     );
     failure(
         &sandbox.run(

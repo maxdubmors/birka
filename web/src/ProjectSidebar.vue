@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import icon from "../../assets/icon.svg";
 import type { Sidebar } from "./list";
-import { projectPath, selectIssue, treePath } from "./routes";
+import { loosePath, projectPath, selectIssue, treePath } from "./routes";
 import { strings } from "./strings";
 
 defineProps<{ view?: Sidebar }>();
@@ -40,7 +40,7 @@ defineProps<{ view?: Sidebar }>();
           <RouterLink :to="projectPath(view.project)">{{
             strings.all
           }}</RouterLink>
-          <RouterLink :to="projectPath(view.project) + '/loose'">{{
+          <RouterLink :to="loosePath(view.project)">{{
             strings.loose
           }}</RouterLink>
         </nav>

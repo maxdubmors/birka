@@ -24,9 +24,9 @@
   --muted: light-dark(#696470, #aba4b3);
   --accent: light-dark(#763bae, #bc92eb);
   font:
-    13px/1.5 -apple-system,
+    13px/1.5 "Inter Variable",
+    -apple-system,
     BlinkMacSystemFont,
-    "Inter Variable",
     system-ui,
     sans-serif;
   background: var(--page);

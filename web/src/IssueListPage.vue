@@ -45,7 +45,7 @@ watchEffect(() => {
   if (page.value.kind === "home" && sidebar.value?.project) {
     void router.replace({
       path: projectPath(sidebar.value.project),
-      query: { ...route.query, project: undefined },
+      query: route.query,
     });
   } else if (
     page.value.kind === "around" &&

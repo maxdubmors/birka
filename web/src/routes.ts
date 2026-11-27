@@ -12,16 +12,23 @@ export const routes: RouteRecordRaw[] = [
 ];
 
 type Page =
-  | { kind: "home"; project?: string }
+  | { kind: "home"; project?: undefined }
   | { kind: "invalid"; project?: string }
   | { kind: "loose" | "all"; project: string }
   | { kind: "tree" | "around"; project: string; number: string };
 
 // Browsers normalize even percent-encoded dot segments. A tilde is outside
 // the Project name alphabet, so these two escaped segments round-trip.
+// `birka serve` prints launch URLs with the same escape.
+const dotNames = new Set([".", ".."]);
+
 export function projectPath(project: string) {
-  const segment = project === "." || project === ".." ? "~" + project : project;
+  const segment = dotNames.has(project) ? "~" + project : project;
   return "/p/" + encodeURIComponent(segment);
+}
+
+export function loosePath(project: string) {
+  return projectPath(project) + "/loose";
 }
 
 export function treePath(project: string, number: string) {
@@ -38,17 +45,12 @@ export function selectIssue(
 export function parseRoute(
   route: Pick<RouteLocationResolved, "name" | "params" | "query">,
 ): Page {
-  if (route.name === "home") {
-    const name = route.query.project;
-    return {
-      kind: "home",
-      project: typeof name === "string" ? name : undefined,
-    };
-  }
+  if (route.name === "home") return { kind: "home" };
   const segment = route.params.project;
   if (typeof segment !== "string") return { kind: "invalid" };
+  const unescaped = segment.slice(1);
   const project =
-    segment === "~." || segment === "~.." ? segment.slice(1) : segment;
+    segment.startsWith("~") && dotNames.has(unescaped) ? unescaped : segment;
   if (route.name === "all" || route.name === "loose")
     return { kind: route.name, project };
   const n = route.params.n;

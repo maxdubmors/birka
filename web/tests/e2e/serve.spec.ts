@@ -193,6 +193,22 @@ test("the root resolves the serve directory or the last updated Project on each 
     demo.cli("--project", "Demo", "edit", "2", "--title", "Newest change");
     await page.goto(origin);
     await expect(page).toHaveURL(origin + "/p/~..");
+    // A reused listener prints the launch URL. The page must accept it as is:
+    // a redirect would mean the CLI and the router spell the path differently.
+    const { url: launch } = JSON.parse(
+      demo.cli("serve", "--port", new URL(origin).port, "--json"),
+    ) as { url: string };
+    expect(launch).toBe(origin + "/p/~..");
+    // The router rewrites the initial URL in place, so repeats are expected.
+    const visited = new Set<string>();
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) visited.add(frame.url());
+    });
+    await page.goto(launch);
+    await expect(
+      page.getByRole("heading", { name: "All issues" }),
+    ).toBeVisible();
+    expect([...visited]).toEqual([launch]);
     const projects = page.getByRole("navigation", { name: "Projects" });
     await expect(
       projects.getByRole("link", { name: "..", exact: true }),
@@ -201,5 +217,17 @@ test("the root resolves the serve directory or the last updated Project on each 
     demo.cli("project", "unbind");
     await page.goto(origin);
     await expect(page).toHaveURL(origin + "/p/Demo");
+  });
+});
+
+test("the UI renders in the embedded Inter Variable", async ({ page }) => {
+  await withDemo(async (demo) => {
+    await page.goto(demo.url);
+    const font = await page.evaluate(async () => ({
+      family: getComputedStyle(document.body).fontFamily,
+      loaded: (await document.fonts.load('13px "Inter Variable"')).length,
+    }));
+    expect(font.family).toMatch(/^"Inter Variable",/);
+    expect(font.loaded).toBeGreaterThan(0);
   });
 });

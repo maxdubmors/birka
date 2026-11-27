@@ -162,7 +162,7 @@ impl Store {
                 .prepare(
                     "SELECT CAST(number AS TEXT) AS number, title, close_reason, assignee, assignee_prefix_len
                      FROM issues WHERE project_id = ?1 AND close_reason IS NULL AND assignee IS NOT NULL
-                     ORDER BY updated_at DESC, issues.number DESC",
+                     ORDER BY updated_at DESC, number DESC",
                 )?
                 .query_map([project], |row| {
                     Ok(WorkingIssue {
