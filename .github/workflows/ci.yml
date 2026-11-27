@@ -56,6 +56,8 @@ jobs:
       - run: cargo xtask mutants "origin/$BASE_REF"
         env:
           BASE_REF: ${{ github.base_ref }}
+          # Two builds and test runs share the runner's four vCPUs.
+          CARGO_MUTANTS_JOBS: 2
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
