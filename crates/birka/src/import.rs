@@ -4,10 +4,15 @@ use std::{
     path::Path,
 };
 
-use birka::terminal_text;
+use birka::{ImportSource, terminal_text};
 use birka_core::{Error, ErrorCode, ImportPlan, Result};
 
-pub(super) fn open(path: &Path) -> Result<Box<dyn BufRead>> {
+mod github;
+
+pub(super) fn open(from: Option<ImportSource>, path: &Path) -> Result<Box<dyn BufRead>> {
+    if let Some(ImportSource::Github) = from {
+        return Ok(Box::new(io::Cursor::new(github::snapshot(path)?)));
+    }
     if path == Path::new("-") {
         return Ok(Box::new(io::stdin().lock()));
     }

@@ -87,17 +87,25 @@ pub enum Command {
     Frontier { map: IssueSelector },
     /// Show an Issue's history or read the event feed after a cursor.
     History(HistoryArgs),
-    /// Import a version 1 JSON snapshot into the selected Project.
+    /// Import Issues into the selected Project.
     Import {
         /// Show what would be imported.
         #[arg(long)]
         dry_run: bool,
-        /// Snapshot path, or - for standard input.
-        file: PathBuf,
+        /// Convert Issues from this source to a version 1 snapshot.
+        #[arg(long, value_enum)]
+        from: Option<ImportSource>,
+        /// Snapshot path, - for standard input, or OWNER/REPO with --from github.
+        input: PathBuf,
     },
     /// Inspect and maintain the Store.
     #[command(subcommand)]
     Store(StoreCommand),
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum ImportSource {
+    Github,
 }
 
 #[derive(Args)]
@@ -509,7 +517,7 @@ pub fn report(error: &Error, json: bool) -> ExitCode {
             let _ = writeln!(err, "{}", terminal_text(detail.as_bytes(), false));
         }
         if let Some(hint) = &error.hint {
-            let _ = writeln!(err, "{hint}");
+            let _ = writeln!(err, "{}", terminal_text(hint.as_bytes(), true));
         }
     }
     ExitCode::from(error.code as u8)

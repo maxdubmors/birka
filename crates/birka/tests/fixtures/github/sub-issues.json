@@ -1,0 +1,21 @@
+{
+  "data": {
+    "node": {
+      "page": {
+        "nodes": [
+          {
+            "number": 3,
+            "url": "https://github.com/kato-takeshi1/sub-issues-test/issues/3",
+            "repository": {
+              "nameWithOwner": "kato-takeshi1/sub-issues-test"
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": "Mg"
+        }
+      }
+    }
+  }
+}

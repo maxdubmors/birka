@@ -288,8 +288,12 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<s
             let query = args.query(global.json)?;
             Response::History(open_store()?.history(cwd, project, query)?)
         }
-        Command::Import { file, dry_run } => {
-            let snapshot = import::open(&file)?;
+        Command::Import {
+            from,
+            input,
+            dry_run,
+        } => {
+            let snapshot = import::open(from, &input)?;
             let actor = resolve_actor()?.selected;
             Response::Import(open_store()?.import(cwd, project, actor.name(), snapshot, dry_run)?)
         }

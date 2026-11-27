@@ -4,6 +4,14 @@
 $ birka init Demo
 Project Demo
 
+$ birka import --from github owner/repo --json
+? 12
+{[..]"code":"source_unavailable"[..]"hint":"[..]gh auth status[..]}
+
+$ birka import --from github owner --json
+? 2
+{[..]"code":"usage"[..]"hint":"Use birka import --from github OWNER/REPO."[..]}
+
 $ sh -c 'printf "%s" "$1" | birka --json import -' sh '{"version":1,"source":"tracker","labels":[],"issues":[],"extra":true}'
 ? 7
 {[..]"code":"invalid"[..]unknown field [..]extra[..]}
