@@ -24,6 +24,10 @@ use birka_core::{
 };
 use clap::Parser;
 
+const ADAPTER: &str = include_str!("adapter.md");
+const ADAPTER_POINTER: &str = "If this repository has no `docs/agents/issue-tracker.md` and \
+    `birka project current --json` finds a Project, run `birka adapter` and follow its instructions.\n";
+
 fn change_issue(
     store: &mut Store,
     cwd: &Path,
@@ -181,8 +185,8 @@ fn project_command(
 
 fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<serve::Server>)> {
     let command = match cli.command {
-        Invocation::Adapter => {
-            let adapter = include_str!("adapter.md");
+        Invocation::Adapter { pointer } => {
+            let adapter = if pointer { ADAPTER_POINTER } else { ADAPTER };
             return Ok((Response::Adapter { adapter }, None));
         }
         Invocation::Config => return Ok((config_output::inspect(cli.json)?, None)),

@@ -6,6 +6,8 @@ use birka_testkit::Sandbox;
 use clap::CommandFactory;
 use libtest_mimic::{Arguments, Trial};
 
+#[path = "transcript/adapter.rs"]
+mod adapter;
 #[path = "transcript/probe.rs"]
 mod probe;
 
@@ -71,42 +73,49 @@ fn cli_transcripts() -> Result<()> {
     Ok(())
 }
 
-/// Some cases start from a repository with two linked worktrees beside it.
-/// `serve` needs the configured port occupied while the case runs, so the
-/// caller keeps the returned listener.
+/// Some cases need files in the Sandbox before trycmd runs them. `serve` needs
+/// the configured port occupied while the case runs, so the caller keeps the
+/// returned listener.
 fn prepare(case: &Path, sandbox: &Sandbox) -> Result<Option<std::net::TcpListener>> {
-    let stem = case.file_stem().unwrap_or_default();
-    if stem == "serve" {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
-        fs::write(
-            sandbox.root().join("config/config.toml"),
-            format!("[serve]\nport = {}\n", listener.local_addr()?.port()),
-        )?;
-        return Ok(Some(listener));
-    }
-    if stem == "worktrees" {
-        for args in [
-            &["init", "-q"][..],
-            &[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.org",
-                "commit",
-                "-qm",
-                "Initial",
-                "--allow-empty",
-            ],
-            &["worktree", "add", "-q", "--detach", "../left"],
-            &["worktree", "add", "-q", "--detach", "../right"],
-        ] {
-            sandbox.git(&sandbox.root().join("project"), args)?;
+    match case.file_stem().and_then(|stem| stem.to_str()) {
+        Some("adapter") => adapter::prepare(sandbox)?,
+        Some("serve") => {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+            fs::write(
+                sandbox.root().join("config/config.toml"),
+                format!("[serve]\nport = {}\n", listener.local_addr()?.port()),
+            )?;
+            return Ok(Some(listener));
         }
-        for dir in ["project", "left", "right"] {
-            fs::create_dir(sandbox.root().join(dir).join("service"))?;
-        }
+        Some("worktrees") => worktrees(sandbox)?,
+        _ => {}
     }
     Ok(None)
+}
+
+/// A repository with two linked worktrees beside it.
+fn worktrees(sandbox: &Sandbox) -> Result<()> {
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-qm",
+            "Initial",
+            "--allow-empty",
+        ],
+        &["worktree", "add", "-q", "--detach", "../left"],
+        &["worktree", "add", "-q", "--detach", "../right"],
+    ] {
+        sandbox.git(&sandbox.root().join("project"), args)?;
+    }
+    for dir in ["project", "left", "right"] {
+        fs::create_dir(sandbox.root().join(dir).join("service"))?;
+    }
+    Ok(())
 }
 
 fn run_case(case: &Path) -> Result<Vec<String>> {
@@ -174,6 +183,11 @@ fn main() -> ExitCode {
             ExitCode::from(125)
         });
     }
-    let trial = Trial::test("cli_transcripts", || cli_transcripts().map_err(Into::into));
-    libtest_mimic::run(&Arguments::from_args(), vec![trial]).exit_code()
+    let trials = vec![
+        Trial::test("cli_transcripts", || cli_transcripts().map_err(Into::into)),
+        Trial::test("adapter_example_coverage", || {
+            adapter::check_coverage().map_err(Into::into)
+        }),
+    ];
+    libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
 }

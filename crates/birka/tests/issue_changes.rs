@@ -760,7 +760,9 @@ echo 'Composing on the terminal'
 printf 'Edited on a terminal' > "$1"
 "#,
     )?;
+    // Agent sandboxes can run script(1) without a usable controlling terminal.
     let invoke = r#"
+test -t 0 && { : <>/dev/tty; } 2>/dev/null || { : > no-terminal; exit 1; }
 "$BIRKA_EXE" edit 1 -e --json > result.json 2> error || exit 1
 "$BIRKA_EXE" edit 1 -e --json </dev/null > redirected.json 2>> error || exit 1
 "$BIRKA_EXE" comment 1 --body-file - --json > stdin-result 2> stdin-error
@@ -777,6 +779,10 @@ test "$?" = 2
     session.args(["-q", "-e", "-c", invoke, "/dev/null"]);
     let terminal = sandbox.run(&mut session)?;
     let cwd = sandbox.root().join("project");
+    assert!(
+        !cwd.join("no-terminal").exists(),
+        "script(1) gave no usable terminal: run this test outside the agent sandbox"
+    );
     assert_eq!(fs::read_to_string(cwd.join("error"))?, "");
     assert!(
         terminal.status.success(),
