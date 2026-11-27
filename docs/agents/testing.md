@@ -55,7 +55,7 @@
 
 ## Ночной CI
 
-Workflow `Nightly` стартует на чистом Linux-раннере в 02:17 UTC. Номер прогона служит сидом state machine (`PROPTEST_RNG_SEED`, 1024 примера) и генератора 32 сидов стресса. На каждом сиде выполняются 24 раунда конкурентных правок, оба сценария прерывания писателя и проверка целостности Store. Чтобы повторить одну историю на том же коммите, подставьте в команду сид из строки `BIRKA_STRESS_SEED` в логе или из открытой Issue `nightly red`.
+Workflow `Nightly` стартует на чистом Linux-раннере в 02:17 UTC. Номер прогона служит сидом state machine (`PROPTEST_RNG_SEED`, 1024 примера), а сиды 32 историй стресса выводятся из него как `номер × 32 + 1` … `номер × 32 + 32`. На каждом сиде выполняются 24 раунда конкурентных правок, оба сценария прерывания писателя и проверка целостности Store. Сценарии запускаются независимо: падение одного не пропускает остальные. Чтобы повторить историю на том же коммите, подставьте в команду сид из Issue `nightly red`.
 
 ```sh
 BIRKA_STRESS_SEED=37 cargo test -p birka --features nightly-tests --test issue_changes stress::long_writer_history -- --exact
@@ -63,4 +63,4 @@ BIRKA_STRESS_SEED=37 cargo test -p birka --features nightly-tests --test issue_c
 
 Для повтора state machine задайте `PROPTEST_RNG_SEED=<номер прогона> PROPTEST_CASES=1024` при запуске `cargo test -p birka-core --lib`. Команда `bash scripts/test-tmpfs.sh` проверяет восстановление после SIGKILL внутри WAL checkpoint и после настоящего ENOSPC. На Linux ей нужен `sudo mount` для отдельной tmpfs на 4 МиБ. Скрипт размонтирует её при выходе. Ночные e2e можно повторить из `web/` командами `bunx --bun playwright install --with-deps --only-shell chromium webkit` и `BIRKA_NIGHTLY=1 bun run ci`.
 
-При падении CI создаёт Issue `nightly red` или добавляет комментарий к открытой Issue с этим заголовком. В отчёте есть коммит, сид и команда для повтора прогона. Для упавшего стресса там же указан сид конкретной истории.
+При падении CI создаёт Issue `nightly red` или добавляет комментарий к открытой Issue с этим заголовком. В отчёте есть коммит, команда перезапуска прогона и команда локального повтора state machine. Для упавшего стресса там же указан сид истории и команда её повтора.

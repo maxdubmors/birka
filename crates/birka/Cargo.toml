@@ -5,7 +5,7 @@ edition.workspace = true
 include = ["src/**", "build.rs", "web-placeholder/**", "web-dist/**", "tests/**"]
 
 [features]
-# Enables integration scenarios that need the nightly runner's private tmpfs.
+# Long or Linux-only scenarios that the nightly workflow runs with extra setup.
 nightly-tests = []
 
 [dependencies]

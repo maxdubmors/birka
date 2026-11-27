@@ -1,10 +1,10 @@
-use std::{env, os::unix::process::ExitStatusExt, path::Path};
+use std::{env, fs, os::unix::process::ExitStatusExt, path::Path};
 
 use rusqlite::{Connection, config::DbConfig};
 use rustix::process::{Signal, getpid, kill_process};
 use serde_json::json;
 
-use super::{TestResult, check_integrity, run, setup, success};
+use super::{Sandbox, TestResult, check_integrity, command, failure, run, setup, success};
 
 #[test]
 fn interrupted_checkpoint_preserves_the_confirmed_edit() -> TestResult {
@@ -72,10 +72,6 @@ fn checkpoint_until_reader(path: &Path) -> TestResult {
 
 #[test]
 fn tmpfs_enospc_rolls_back_an_edit() -> TestResult {
-    use std::fs;
-
-    use super::{Sandbox, command, failure};
-
     let mount = env::var_os("BIRKA_TEST_TMPFS").ok_or("run bash scripts/test-tmpfs.sh on Linux")?;
     let data = tempfile::tempdir_in(mount)?;
     let sandbox = Sandbox::new()?;

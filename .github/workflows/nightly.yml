@@ -12,43 +12,46 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
-      failed-seed: ${{ steps.stress.outcome != 'success' && steps.stress.outputs.seed || '' }}
+      failed-seed: ${{ steps.stress.outputs.failed-seed }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.152
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+
+      # Each scenario runs even after an earlier one fails, so one red night
+      # reports every broken scenario.
       - name: Core properties and state machine
+        if: ${{ !cancelled() }}
         env:
           PROPTEST_CASES: '1024'
           PROPTEST_RNG_SEED: ${{ github.run_id }}
         run: cargo test --locked -p birka-core --lib
 
-      - name: Long writer histories on 32 random seeds
+      - name: Long writer histories on 32 seeds
         id: stress
-        shell: python
+        if: ${{ !cancelled() }}
         run: |
-          import os, random, subprocess
-          rng = random.Random(int(os.environ["GITHUB_RUN_ID"]))
-          for _ in range(32):
-              seed = str(rng.getrandbits(64))
-              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-                  print(f"seed={seed}", file=out)
-              print(f"BIRKA_STRESS_SEED={seed}", flush=True)
-              subprocess.run(
-                  ["cargo", "nextest", "run", "--locked", "-p", "birka", "--features", "nightly-tests",
-                   "--test", "issue_changes", "--no-tests=fail", "-E", "test(=stress::long_writer_history)"],
-                  env={**os.environ, "BIRKA_STRESS_SEED": seed}, check=True,
-              )
+          for i in $(seq 32); do
+            seed=$((GITHUB_RUN_ID * 32 + i))
+            BIRKA_STRESS_SEED=$seed cargo nextest run --locked -p birka --features nightly-tests \
+              --test issue_changes --no-tests=fail -E 'test(=stress::long_writer_history)' || {
+              echo "failed-seed=$seed" >> "$GITHUB_OUTPUT"
+              exit 1
+            }
+          done
+
       - name: Interrupted WAL checkpoint and ENOSPC on tmpfs
+        if: ${{ !cancelled() }}
         run: bash scripts/test-tmpfs.sh
 
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
-          no-cache: true
       - name: Embedded UI in Chromium and WebKit
+        if: ${{ !cancelled() }}
         working-directory: web
         env:
           BIRKA_NIGHTLY: '1'
@@ -59,7 +62,7 @@ jobs:
 
   report:
     needs: nightly
-    if: always() && (needs.nightly.result == 'failure' || needs.nightly.result == 'cancelled')
+    if: always() && needs.nightly.result != 'success'
     runs-on: ubuntu-latest
     concurrency: nightly-red
     permissions:
@@ -68,29 +71,39 @@ jobs:
       - name: Open or update nightly red
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           FAILED_SEED: ${{ needs.nightly.outputs.failed-seed }}
         run: |
           body="$RUNNER_TEMP/nightly-red.md"
-          {
-            echo "Failed [nightly run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) at \`$GITHUB_SHA\`."
-            echo "The suite seed was \`$GITHUB_RUN_ID\`. This command replays the same commit and seeds."
-            echo
-            echo '```sh'
-            echo "gh run rerun $GITHUB_RUN_ID --repo $GITHUB_REPOSITORY"
-            echo '```'
-            if [[ -n "$FAILED_SEED" ]]; then
-              echo
-              echo "The writer history failed with seed \`$FAILED_SEED\`. To replay it locally, run"
-              echo
-              echo '```sh'
-              echo "BIRKA_STRESS_SEED=$FAILED_SEED cargo test --locked -p birka --features nightly-tests --test issue_changes stress::long_writer_history -- --exact"
-              echo '```'
-            fi
-          } > "$body"
-          issue=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
-            --jq '[.[][] | select(.pull_request == null and .title == "nightly red")][0].number // empty')
+          cat > "$body" <<EOF
+          Failed [nightly run]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID) at \`$GITHUB_SHA\`.
+          A rerun keeps the run ID, so it replays the same commit and seeds:
+
+          \`\`\`sh
+          gh run rerun $GITHUB_RUN_ID --repo $GH_REPO
+          \`\`\`
+
+          The state machine replays locally:
+
+          \`\`\`sh
+          PROPTEST_RNG_SEED=$GITHUB_RUN_ID PROPTEST_CASES=1024 cargo test --locked -p birka-core --lib
+          \`\`\`
+          EOF
+          if [[ -n "$FAILED_SEED" ]]; then
+            cat >> "$body" <<EOF
+
+          The writer history failed with seed \`$FAILED_SEED\`:
+
+          \`\`\`sh
+          BIRKA_STRESS_SEED=$FAILED_SEED cargo test --locked -p birka --features nightly-tests --test issue_changes stress::long_writer_history -- --exact
+          \`\`\`
+          EOF
+          fi
+          # Search hides pull requests; the filter drops titles that only contain the phrase.
+          issue=$(gh issue list --state open --search 'in:title "nightly red"' --json number,title \
+            --jq 'map(select(.title == "nightly red"))[0].number // empty')
           if [[ -n "$issue" ]]; then
-            gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+            gh issue comment "$issue" --body-file "$body"
           else
-            gh issue create --repo "$GITHUB_REPOSITORY" --title "nightly red" --body-file "$body"
+            gh issue create --title "nightly red" --body-file "$body"
           fi

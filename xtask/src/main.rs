@@ -159,13 +159,12 @@ fn test_hygiene(root: &Path) -> io::Result<()> {
         .arg("scripts/test_hygiene.py")
         .current_dir(root)
         .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "test hygiene check exited with {status}"
-        )))
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "scripts/test_hygiene.py exited with {status}"
+        )));
     }
+    Ok(())
 }
 
 /// Clippy and tests for the selected packages, or the workspace for `None`.
