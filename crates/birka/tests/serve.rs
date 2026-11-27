@@ -101,6 +101,119 @@ fn event(reader: &mut impl BufRead) -> io::Result<String> {
 }
 
 #[test]
+fn sidebar_lists_structural_trees_and_open_assignments_in_the_current_project() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    cli(&sandbox, &["init", "Demo"])?;
+    cli(&sandbox, &["create", "--title", "Roadmap"])?;
+    cli(&sandbox, &["create", "--title", "Design", "--parent", "1"])?;
+    cli(&sandbox, &["--actor", "designer", "claim", "2"])?;
+    let server = Server::start(&sandbox)?;
+    let response = server.get("/api/sidebar?project=Demo").call()?;
+    assert_eq!(response.status(), 200);
+    let view: Value = serde_json::from_reader(response.into_body().into_reader())?;
+    assert_eq!(view.get("projects"), Some(&json!(["Demo"])));
+    assert_eq!(
+        view.get("trees"),
+        Some(&json!([{"state": "open", "number": "1", "title": "Roadmap"}]))
+    );
+    assert_eq!(
+        view.get("working"),
+        Some(&json!([{"state": "open", "number": "2", "title": "Design",
+        "assignee": {"short": "designer", "full": "designer"}}]))
+    );
+    cli(&sandbox, &["close", "2"])?;
+    let response = server.get("/api/sidebar").call()?;
+    let view: Value = serde_json::from_reader(response.into_body().into_reader())?;
+    assert_eq!(view.get("working"), Some(&json!([])));
+    assert_eq!(
+        view.get("trees"),
+        Some(&json!([{"state": "open", "number": "1", "title": "Roadmap"}]))
+    );
+    Ok(())
+}
+
+#[test]
+fn tree_lists_group_direct_children_and_keep_their_sibling_order() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    cli(&sandbox, &["init", "Demo"])?;
+    cli(&sandbox, &["create", "--title", "Map"])?;
+    cli(
+        &sandbox,
+        &["create", "--parent", "1", "--title", "Implement"],
+    )?;
+    cli(&sandbox, &["create", "--parent", "1", "--title", "Review"])?;
+    cli(
+        &sandbox,
+        &[
+            "create",
+            "--parent",
+            "1",
+            "--title",
+            "Deploy",
+            "--blocked-by",
+            "2",
+        ],
+    )?;
+    cli(
+        &sandbox,
+        &[
+            "create",
+            "--parent",
+            "1",
+            "--title",
+            "Build",
+            "--blocked-by",
+            "2",
+        ],
+    )?;
+    cli(&sandbox, &["claim", "5"])?;
+    cli(&sandbox, &["create", "--parent", "1", "--title", "Spec"])?;
+    cli(&sandbox, &["close", "6"])?;
+    cli(&sandbox, &["create", "--parent", "2", "--title", "Nested"])?;
+    cli(&sandbox, &["move", "3", "--first"])?;
+    let server = Server::start(&sandbox)?;
+    let response = server.get("/api/list?project=Demo&tree=1").call()?;
+    let view: Value = serde_json::from_reader(response.into_body().into_reader())?;
+    assert_eq!(
+        view.get("breadcrumbs"),
+        Some(&json!([{"state": "open", "number": "1", "title": "Map"}]))
+    );
+    let mut groups = Vec::new();
+    for group in view
+        .get("groups")
+        .and_then(Value::as_array)
+        .ok_or("missing groups")?
+    {
+        let rows = group
+            .get("issues")
+            .and_then(Value::as_array)
+            .ok_or("missing rows")?;
+        groups.push((
+            group.get("kind"),
+            rows.iter().map(|r| r.get("number")).collect::<Vec<_>>(),
+        ));
+    }
+    assert_eq!(
+        serde_json::to_value(groups)?,
+        json!([
+            ["frontier", ["3", "2"]],
+            ["in_progress", ["5"]],
+            ["blocked", ["4"]],
+            ["closed", ["6"]]
+        ])
+    );
+    assert_eq!(
+        view.pointer("/groups/2/issues/0/open_blockers"),
+        Some(&json!(["2"]))
+    );
+    assert_eq!(
+        view.pointer("/groups/0/issues/1/children"),
+        Some(&json!({"closed": 0, "total": 1}))
+    );
+    Ok(())
+}
+
+#[test]
 fn list_revalidates_after_a_separate_cli_writer_advances_the_sse_cursor() -> TestResult {
     let sandbox = Sandbox::new()?;
     cli(&sandbox, &["init", "Demo"])?;
@@ -115,13 +228,24 @@ fn list_revalidates_after_a_separate_cli_writer_advances_the_sse_cursor() -> Tes
     );
     let tag = list.headers().get("ETag").ok_or("missing ETag")?.clone();
     let view: Value = serde_json::from_reader(list.into_body().into_reader())?;
-    assert_eq!(view, json!({"seq": 1, "project": "Demo", "issues": []}));
+    assert_eq!(
+        view,
+        json!({"seq": 1, "project": "Demo", "groups": [], "breadcrumbs": [], "kind": "groups"})
+    );
     let cached = server
         .get("/api/list")
         .header("If-None-Match", &tag)
         .call()?;
     assert_eq!(cached.status(), 304);
     assert_eq!(cached.into_body().read_to_string()?, "");
+    for path in ["/api/sidebar", "/api/list?loose=true", "/api/list?tree=1"] {
+        let other = server.get(path).header("If-None-Match", &tag).call()?;
+        assert_eq!(
+            other.status(),
+            200,
+            "{path} reused the all-Issues validator"
+        );
+    }
 
     let events = server.get("/api/events").call()?;
     assert_eq!(
@@ -143,9 +267,10 @@ fn list_revalidates_after_a_separate_cli_writer_advances_the_sse_cursor() -> Tes
         .call()?;
     assert_eq!(updated.status(), 200);
     let view: Value = serde_json::from_reader(updated.into_body().into_reader())?;
+    assert_eq!(view.get("seq"), Some(&json!(2)));
     assert_eq!(
-        view,
-        json!({"seq": 2, "project": "Demo", "issues": [{"number": 1, "title": "Written from the CLI", "state": "open"}]})
+        view.pointer("/groups/0/issues/0/title"),
+        Some(&json!("Written from the CLI"))
     );
     Ok(())
 }

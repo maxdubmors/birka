@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { createListLoader, type IssueList } from "../../src/list";
+import { createViewLoader, type Snapshot } from "../../src/list";
 
 test("an older response cannot replace the displayed list or its validator", async () => {
-  const shown: IssueList[] = [];
+  const shown: Snapshot[] = [];
   const replies: ((response: Response) => void)[] = [];
   const validators: (string | null)[] = [];
-  const load = createListLoader(
-    "Demo",
+  const load = createViewLoader(
+    "/api/list?project=Demo",
     (view) => shown.push(view),
     (_url, init) => {
       validators.push(new Headers(init.headers).get("If-None-Match"));
@@ -18,7 +18,13 @@ test("an older response cannot replace the displayed list or its validator", asy
   const later = load(signal);
   const reply = (seq: number) =>
     Response.json(
-      { seq, project: "Demo", issues: [] },
+      {
+        seq,
+        project: "Demo",
+        groups: [],
+        breadcrumbs: [],
+        kind: "groups",
+      },
       {
         headers: { ETag: `"${String(seq)}"` },
       },
@@ -38,7 +44,13 @@ test("a replacement Store can start at a lower sequence and a missing Project cl
   const shown: [number, boolean][] = [];
   const reply = (store: string, seq: number, status = 200) =>
     Response.json(
-      { seq, project: status === 404 ? null : "Demo", issues: [] },
+      {
+        seq,
+        project: status === 404 ? null : "Demo",
+        groups: [],
+        breadcrumbs: [],
+        kind: "groups",
+      },
       { status, headers: { "birka-store": store } },
     );
   const replies = [
@@ -47,8 +59,8 @@ test("a replacement Store can start at a lower sequence and a missing Project cl
     reply("second", 2, 404),
     reply("second", 1),
   ];
-  const load = createListLoader(
-    "Demo",
+  const load = createViewLoader(
+    "/api/list?project=Demo",
     (view, missing) => shown.push([view.seq, missing]),
     () => Promise.resolve(replies.shift() ?? Response.error()),
   );

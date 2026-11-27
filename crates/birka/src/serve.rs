@@ -37,12 +37,12 @@ pub(super) fn bind(
 ) -> Result<(String, Option<Server>)> {
     let file = fs::metadata(store.info()?.path)?;
     let identity = format!("{}-{}", file.dev(), file.ino());
-    let project = store
+    let launch_project = store
         .web_launch_project(std::path::Path::new("."), project)?
         .map(|p| p.name);
     // Browsers normalize dot segments even if percent-encoded. Project names
     // are otherwise already restricted to URL-safe ASCII.
-    let launch_url = |origin: String| match project.as_deref() {
+    let launch_url = |origin: String| match launch_project.as_deref() {
         Some(name @ ("." | "..")) => format!("{origin}/?project={name}"),
         Some(name) => format!("{origin}/p/{name}"),
         None => origin,
@@ -96,7 +96,7 @@ pub(super) fn bind(
             port,
             identity,
             store,
-            project,
+            project: project.map(str::to_owned),
         }),
     ))
 }

@@ -1,51 +1,94 @@
-import { computed, onMounted, onUnmounted, ref, shallowRef } from "vue";
-import { createListLoader, type IssueList } from "./list";
+import {
+  computed,
+  onMounted,
+  onUnmounted,
+  ref,
+  shallowRef,
+  watch,
+  type Ref,
+} from "vue";
+import {
+  createViewLoader,
+  type Snapshot,
+  type ListResponse,
+  type Sidebar,
+} from "./list";
 
-export function useLiveList(project?: string) {
-  const view = shallowRef<IssueList>();
+function useRegion<T extends Snapshot>(
+  url: Readonly<Ref<string | undefined>>,
+  updates: Ref<number>,
+  stopped: Readonly<Ref<boolean>>,
+) {
+  const view = shallowRef<T>();
   const missing = ref(false);
-  const loadFailed = ref(false);
+  const failed = ref(false);
+  watch(
+    [url, stopped],
+    ([url, stopped], [previousUrl], cleanup) => {
+      // A terminal event freezes the current view. It cannot serve another URL.
+      if (stopped && url === previousUrl) return;
+      view.value = undefined;
+      missing.value = false;
+      failed.value = false;
+      if (!url || stopped) return;
+      const controller = new AbortController();
+      const load = createViewLoader(url, (next, notFound) => {
+        view.value = next as T;
+        missing.value = notFound;
+      });
+      let retry: number | undefined;
+      let latest = 0;
+      async function refresh() {
+        const request = ++latest;
+        window.clearTimeout(retry);
+        try {
+          await load(controller.signal);
+          if (!controller.signal.aborted && request === latest)
+            failed.value = false;
+        } catch {
+          if (controller.signal.aborted || request !== latest) return;
+          failed.value = true;
+          retry = window.setTimeout(() => void refresh(), 1000);
+        }
+      }
+      const unsubscribe = watch(updates, refresh);
+      cleanup(() => {
+        unsubscribe();
+        controller.abort();
+        window.clearTimeout(retry);
+      });
+      void refresh();
+    },
+    { immediate: true, flush: "sync" },
+  );
+  return { view, missing, failed };
+}
+
+export function useLiveViews(
+  sidebarUrl: Readonly<Ref<string>>,
+  listUrl: Readonly<Ref<string | undefined>>,
+) {
+  const updates = ref(0);
   const connection = ref<"offline" | "schemaChanged" | null>(null);
+  const stopped = computed(() => connection.value === "schemaChanged");
+  const sidebar = useRegion<Sidebar>(sidebarUrl, updates, stopped);
+  const list = useRegion<ListResponse>(listUrl, updates, stopped);
   const notice = computed(
     () =>
       connection.value ??
-      (loadFailed.value ? "loadFailed" : missing.value ? "missing" : null),
+      (sidebar.failed.value || list.failed.value ? "loadFailed" : null),
   );
-  const load = createListLoader(project, (next, notFound) => {
-    view.value = notFound ? undefined : next;
-    missing.value = notFound;
-  });
-  const controller = new AbortController();
   let source: EventSource;
   let offlineTimer: number | undefined;
-  let retryTimer: number | undefined;
 
   function disconnected() {
-    if (controller.signal.aborted) return;
     offlineTimer ??= window.setTimeout(() => {
       connection.value = "offline";
     }, 2000);
   }
-
-  async function refresh() {
-    window.clearTimeout(retryTimer);
-    try {
-      await load(controller.signal);
-      loadFailed.value = false;
-    } catch {
-      if (controller.signal.aborted) return;
-      loadFailed.value = true;
-      retryTimer = window.setTimeout(() => {
-        void refresh();
-      }, 1000);
-    }
-  }
-
   function stop() {
     source.close();
-    controller.abort();
     window.clearTimeout(offlineTimer);
-    window.clearTimeout(retryTimer);
   }
   onMounted(() => {
     source = new EventSource("/api/events");
@@ -54,10 +97,9 @@ export function useLiveList(project?: string) {
       offlineTimer = undefined;
       connection.value = null;
     };
-    // Every connection starts with the current cursor, even on a reconnect
-    // where the event log did not advance. Revalidate the visible list then too.
+    // The server sends the current cursor on every connection, including reconnects.
     source.onmessage = () => {
-      void refresh();
+      updates.value++;
     };
     source.onerror = disconnected;
     source.addEventListener("schema_changed", () => {
@@ -67,5 +109,10 @@ export function useLiveList(project?: string) {
     disconnected();
   });
   onUnmounted(stop);
-  return { view, notice };
+  return {
+    sidebar: sidebar.view,
+    list: list.view,
+    missingProject: sidebar.missing,
+    notice,
+  };
 }
