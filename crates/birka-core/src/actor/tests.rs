@@ -260,6 +260,34 @@ fn a_matching_executable_breaks_the_tie_only_for_an_active_harness() -> TestResu
 }
 
 #[test]
+fn an_actor_spelled_like_a_session_candidate_keeps_its_short_signature() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("config.toml"),
+        "[[actor.session]]\nenv='THREAD'\nprefix='сессия/'",
+    )?;
+    let config = Config::read(dir.path(), DirectorySource::Env);
+    // A Plugin callback: BIRKA_ACTOR carries the caller's Actor, the session is inherited.
+    let short = |flag: Option<&str>, actor: &str| -> crate::Result<String> {
+        let env = |key: &str| match key {
+            "BIRKA_ACTOR" => Some(actor.into()),
+            "THREAD" => Some("1234567890".into()),
+            _ => None,
+        };
+        let selected = config.actor.resolve_with(flag, env, Vec::new)?.selected;
+        Ok(selected.name().short())
+    };
+    assert_eq!(short(None, "сессия/1234567890")?, "сессия/34567890");
+    assert_eq!(short(Some("сессия/1234567890"), "")?, "сессия/34567890");
+    // A Plugin that signs as another Actor gets no prefix from the session.
+    assert_eq!(
+        short(None, "сессия/a-different-actor")?,
+        "сессия/a-different-actor"
+    );
+    Ok(())
+}
+
+#[test]
 fn session_prefixes_and_the_last_eight_unicode_characters_survive_comment_replay() -> TestResult {
     use crate::{IssueChange, Store};
     let dir = tempfile::tempdir()?;

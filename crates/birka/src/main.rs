@@ -2,6 +2,8 @@ mod body;
 mod config_output;
 mod history;
 mod import;
+mod plugin;
+mod serve;
 
 use std::{
     env,
@@ -13,8 +15,8 @@ use std::{
 };
 
 use birka::{
-    ChangeCommand, Cli, Command, Invocation, LabelCommand, ProjectCommand, Response, StoreCommand,
-    report, terminal_text,
+    ChangeCommand, Cli, Command, CreateArgs, Invocation, LabelCommand, ProjectCommand, Response,
+    StoreCommand, report, terminal_text,
 };
 use birka_core::{
     ActorCandidate, ActorName, ActorResolution, AssigneeChange, Binding, ClaimTarget, Comment,
@@ -23,6 +25,28 @@ use birka_core::{
     Store, config::Config,
 };
 use clap::Parser;
+
+const ADAPTER: &str = include_str!("adapter.md");
+const ADAPTER_POINTER: &str = "If this repository has no `docs/agents/issue-tracker.md` and \
+    `birka project current --json` finds a Project, run `birka adapter` and follow its instructions.\n";
+
+fn create_issue(
+    store: &mut Store,
+    cwd: &Path,
+    project: Option<&str>,
+    actor: ActorName<'_>,
+    args: CreateArgs,
+) -> Result<Issue> {
+    let project = store.project(cwd, project)?;
+    let body = body::read_new(args.body)?;
+    let relations = RelationEdit {
+        parent: args.parent.map_or(ParentChange::Keep, ParentChange::Set),
+        add_blocked_by: args.blocked_by,
+        add_refs: args.refs,
+        ..RelationEdit::default()
+    };
+    store.create_with(project, actor, args.title, body, &args.labels, &relations)
+}
 
 fn change_issue(
     store: &mut Store,
@@ -158,31 +182,61 @@ fn label_command(
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "One arm per CLI command.")]
-fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
-    let command = match cli.command {
-        Invocation::Adapter => {
-            return Ok(Response::Adapter {
-                adapter: include_str!("adapter.md"),
-            });
+fn project_command(
+    store: &mut Store,
+    cwd: &Path,
+    selected: Option<ProjectOverride<'_>>,
+    mut actor: impl FnMut() -> Result<String>,
+    command: ProjectCommand,
+) -> Result<Response> {
+    Ok(match command {
+        ProjectCommand::Current => Response::Current(store.current_project(cwd, selected)?),
+        ProjectCommand::List => Response::Projects(store.projects_with_bindings()?),
+        ProjectCommand::Bind { name, path } => {
+            Response::Project(store.bind(&name, path.as_deref().unwrap_or(cwd))?)
         }
-        Invocation::Config => return config_output::inspect(cli.json),
+        ProjectCommand::Unbind { path } => {
+            Response::Unbound(store.unbind(path.as_deref().unwrap_or(cwd))?)
+        }
+        ProjectCommand::Rename { old, new } => {
+            Response::Project(store.rename_project(&old, &new, &actor()?)?)
+        }
+    })
+}
+
+fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<serve::Server>)> {
+    let global = cli.global;
+    let command = match cli.command {
+        Invocation::Adapter { pointer } => {
+            let adapter = if pointer { ADAPTER_POINTER } else { ADAPTER };
+            return Ok((Response::Adapter { adapter }, None));
+        }
+        Invocation::Config => return Ok((config_output::inspect(global.json)?, None)),
         Invocation::Command(command) => *command,
     };
     let config = Config::load()?;
     config.validate()?;
     let cwd = Path::new(".");
     // `birka version` must work without a Store, so each command opens its own.
-    let open_store = || Store::open_with_roots(&birka_core::data_dir()?, config.root);
+    let open_store = || Store::open_with_roots(&birka_core::data_dir()?, config.root.clone());
     let env_project = env::var("BIRKA_PROJECT").ok();
-    let selected = ProjectOverride::select(cli.project.as_deref(), env_project.as_deref());
+    let selected = ProjectOverride::select(global.project.as_deref(), env_project.as_deref());
     let project = selected.map(|p| p.name);
     let mut resolve_actor = || -> Result<ActorResolution> {
-        let actor = config.actor.resolve(cli.actor.as_deref())?;
+        let actor = config.actor.resolve(global.actor.as_deref())?;
         *warning = actor.warning();
         Ok(actor)
     };
     let response = match command {
+        Command::Plugin(command) => {
+            let project = open_store()?.current_project(cwd, selected)?.project.name;
+            match plugin::exec(command, &project, &config, global.actor.as_deref())? {}
+        }
+        Command::Serve { port } => {
+            let port = port.unwrap_or(config.serve.port.value);
+            let (url, server) = serve::bind(open_store()?, port, project)?;
+            return Ok((Response::Serving { url }, server));
+        }
         Command::Whoami => Response::Whoami(resolve_actor()?),
         Command::Version => Response::Version {
             birka_version: env!("CARGO_PKG_VERSION"),
@@ -198,22 +252,13 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
             let actor = resolve_actor()?.selected.actor;
             Response::Project(store.init(cwd, name.as_deref(), &actor)?)
         }
-        Command::Project(ProjectCommand::Current) => {
-            Response::Current(open_store()?.current_project(cwd, selected)?)
-        }
-        Command::Project(ProjectCommand::List) => {
-            Response::Projects(open_store()?.projects_with_bindings()?)
-        }
-        Command::Project(ProjectCommand::Bind { name, path }) => {
-            Response::Project(open_store()?.bind(&name, path.as_deref().unwrap_or(cwd))?)
-        }
-        Command::Project(ProjectCommand::Unbind { path }) => {
-            Response::Unbound(open_store()?.unbind(path.as_deref().unwrap_or(cwd))?)
-        }
-        Command::Project(ProjectCommand::Rename { old, new }) => {
-            let actor = resolve_actor()?.selected.actor;
-            Response::Project(open_store()?.rename_project(&old, &new, &actor)?)
-        }
+        Command::Project(command) => project_command(
+            &mut open_store()?,
+            cwd,
+            selected,
+            || Ok(resolve_actor()?.selected.actor),
+            command,
+        )?,
         Command::Label(command) => label_command(
             &mut open_store()?,
             cwd,
@@ -222,24 +267,8 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
             command,
         )?,
         Command::Create(args) => {
-            let mut store = open_store()?;
-            let project = store.project(cwd, project)?;
             let actor = resolve_actor()?.selected;
-            let body = body::read_new(args.body)?;
-            let relations = RelationEdit {
-                parent: args.parent.map_or(ParentChange::Keep, ParentChange::Set),
-                add_blocked_by: args.blocked_by,
-                add_refs: args.refs,
-                ..RelationEdit::default()
-            };
-            let issue = store.create_with(
-                project,
-                actor.name(),
-                args.title,
-                body,
-                &args.labels,
-                &relations,
-            )?;
+            let issue = create_issue(&mut open_store()?, cwd, project, actor.name(), args)?;
             Response::Issue(Box::new(issue))
         }
         Command::Change(command) => {
@@ -256,7 +285,7 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
             Response::Issues(open_store()?.list(cwd, project, &frontier)?)
         }
         Command::History(args) => {
-            let query = args.query(cli.json)?;
+            let query = args.query(global.json)?;
             Response::History(open_store()?.history(cwd, project, query)?)
         }
         Command::Import { file, dry_run } => {
@@ -265,7 +294,7 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
             Response::Import(open_store()?.import(cwd, project, actor.name(), snapshot, dry_run)?)
         }
     };
-    Ok(response)
+    Ok((response, None))
 }
 
 /// A binding as `project list` shows it and `project unbind` accepts it:
@@ -385,6 +414,7 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
             ("", "")
         };
         match response {
+            Response::Serving { url } => writeln!(out, "{url}")?,
             Response::Config(config) => config_output::write_config(&mut out, config)?,
             Response::Whoami(actor) => {
                 write_actor(&mut out, &actor.selected)?;
@@ -497,7 +527,7 @@ fn main() -> ExitCode {
             .take_while(|arg| arg != "--")
             .any(|arg| arg == "--json")
     };
-    let cli = match Cli::try_parse() {
+    let cli = match Cli::try_parse().or_else(plugin::parse) {
         Ok(cli) => cli,
         Err(error) if !error.use_stderr() => {
             if error.kind() == clap::error::ErrorKind::DisplayVersion
@@ -510,16 +540,17 @@ fn main() -> ExitCode {
         }
         Err(error) => return report(&usage_error(&error), requested_json()),
     };
-    let json = cli.json;
+    let json = cli.global.json;
     let mut warning = None;
-    let mut result = execute(cli, &mut warning).and_then(|response| {
+    let mut result = execute(cli, &mut warning).and_then(|(response, server)| {
         match write_response(&response, json) {
             // A reader that stops early, as in `birka view 1 | head -1`, is not a failure.
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
                 warning = None;
                 Ok(())
             }
-            written => Ok(written?),
+            Ok(()) => server.map_or(Ok(()), serve::Server::run),
+            Err(error) => Err(error.into()),
         }
     });
     if let Some(warning) = warning {

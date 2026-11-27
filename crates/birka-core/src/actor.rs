@@ -157,16 +157,24 @@ impl ActorConfig {
             candidates.push(ActorCandidate::named(actor, "user"));
         }
         let mut candidates = candidates.into_iter();
-        let selected = candidates
+        let mut selected = candidates
             .next()
             .filter(|c| !c.actor.is_empty())
             .ok_or_else(|| {
                 Error::new(ErrorCode::Usage, "An Actor is required.")
                     .with_hint("Pass --actor, set BIRKA_ACTOR or configure actor.fallback.")
             })?;
+        let candidates: Vec<_> = candidates.collect();
+        // A Plugin gets its caller's session Actor as BIRKA_ACTOR and inherits the
+        // session, so its callbacks sign with the same short form as the caller.
+        selected.prefix_len = selected.prefix_len.or_else(|| {
+            candidates
+                .iter()
+                .find_map(|c| c.prefix_len.filter(|_| c.actor == selected.actor))
+        });
         Ok(ActorResolution {
             selected,
-            candidates: candidates.collect(),
+            candidates,
             ambiguous,
         })
     }

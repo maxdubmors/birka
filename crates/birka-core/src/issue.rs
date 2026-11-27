@@ -2,6 +2,7 @@ use std::{path::Path, str::FromStr};
 
 use rusqlite::{
     Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior, params,
+    types::Value,
 };
 use serde::{Deserialize, Serialize, de::IntoDeserializer};
 use uuid::Uuid;
@@ -30,7 +31,15 @@ pub(crate) const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number,
      FROM external_refs WHERE issue_id = i.id) AS external_refs
     FROM issues i LEFT JOIN issues p ON p.id = i.parent_id WHERE i.project_id = ?1";
 
-fn json_column<T: serde::de::DeserializeOwned>(row: &Row<'_>, name: &str) -> rusqlite::Result<T> {
+pub(crate) fn bind(values: &mut Vec<Value>, value: Value) -> String {
+    values.push(value);
+    format!("?{}", values.len())
+}
+
+pub(crate) fn json_column<T: serde::de::DeserializeOwned>(
+    row: &Row<'_>,
+    name: &str,
+) -> rusqlite::Result<T> {
     let text: String = row.get(name)?;
     serde_json::from_str(&text).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -125,15 +134,31 @@ impl Comment {
 }
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
+pub struct IssueHeading<Number = i64> {
+    pub number: Number,
+    pub title: String,
+    pub state: &'static str,
+}
+
+impl<Number: rusqlite::types::FromSql> IssueHeading<Number> {
+    pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            number: row.get("number")?,
+            title: row.get("title")?,
+            state: issue_state(row.get_ref("close_reason")? == rusqlite::types::ValueRef::Null),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct IssueFields {
     pub id: Uuid,
-    pub number: i64,
-    pub title: String,
+    #[serde(flatten)]
+    pub heading: IssueHeading,
     pub body: String,
     pub author: String,
     pub created_at: String,
     pub updated_at: String,
-    pub state: &'static str,
     pub revision: u64,
     pub close_reason: Option<String>,
     pub closed_at: Option<String>,
@@ -155,6 +180,14 @@ pub struct Issue {
     pub fields: IssueFields,
     pub comments: Vec<Comment>,
     pub children: Vec<ChildIssue>,
+}
+
+impl std::ops::Deref for IssueFields {
+    type Target = IssueHeading;
+
+    fn deref(&self) -> &Self::Target {
+        &self.heading
+    }
 }
 
 impl std::ops::Deref for Issue {
@@ -216,13 +249,11 @@ impl IssueFields {
         };
         Ok(Self {
             id: row.get("id")?,
-            number: row.get("number")?,
-            title: row.get("title")?,
+            heading: IssueHeading::from_row(row)?,
             body: row.get("body")?,
             author: row.get("author")?,
             updated_at: row.get("updated_at")?,
             created_at: row.get("created_at")?,
-            state: issue_state(close_reason.is_none()),
             revision: row.get("revision")?,
             close_reason,
             closed_at: row.get("closed_at")?,

@@ -149,10 +149,7 @@ impl ListQuery {
     pub(super) fn select(&self, tx: &Connection, project: Uuid) -> Result<Vec<ListedIssue>> {
         // ?1 is the Project in PROJECT_ISSUES. Every other value takes the next number.
         let mut values = vec![Value::from(project)];
-        let mut bind = |value: Value| {
-            values.push(value);
-            format!("?{}", values.len())
-        };
+        let mut bind = |value| super::bind(&mut values, value);
         let mut filters = vec![self.state.condition().to_owned()];
         match &self.labels {
             LabelFilter::Unlabeled => filters

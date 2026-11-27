@@ -93,6 +93,8 @@ impl<'a> EventWriter<'a> {
             "INSERT INTO events (id, project_id, at, actor, actor_prefix_len, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![Uuid::now_v7(), self.project, at, self.actor.full, self.actor.prefix_len, serde_json::to_string(&payload)?],
         )?;
+        #[cfg(feature = "testing")]
+        fail::fail_point!("after-event");
         payload.event.apply(self.tx, self.project, self.actor, at)
     }
 }
