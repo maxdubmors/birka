@@ -43,7 +43,11 @@ pub enum Invocation {
     /// Show configuration files, effective values and diagnostics.
     Config,
     /// Print issue tracker instructions for agents.
-    Adapter,
+    Adapter {
+        /// Print the conditional instruction for a global CLAUDE.md or AGENTS.md.
+        #[arg(long)]
+        pointer: bool,
+    },
     #[command(flatten)]
     Command(Box<Command>),
 }
@@ -53,6 +57,12 @@ pub enum Command {
     // Only installed Plugins are commands. The dispatcher supplies the executable.
     #[command(skip)]
     Plugin(std::process::Command),
+    /// Serve the read-only web UI on loopback.
+    Serve {
+        /// Override [serve] port. Zero selects a free port.
+        #[arg(long)]
+        port: Option<u16>,
+    },
     /// Show the current Actor, its source and other candidates.
     Whoami,
     /// Show birka and SQLite versions and how to update.
@@ -419,6 +429,9 @@ pub enum ProjectCommand {
 #[derive(Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum Response {
+    Serving {
+        url: String,
+    },
     Config(Box<birka_core::config::Config>),
     Whoami(ActorResolution),
     Adapter {

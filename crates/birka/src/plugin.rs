@@ -1,10 +1,15 @@
 use std::{
-    convert::Infallible, env, ffi::OsString, io, os::unix::process::CommandExt, path::Path,
+    convert::Infallible,
+    env,
+    ffi::OsString,
+    io::{self, Write},
+    os::unix::process::CommandExt,
+    path::Path,
     process::Command,
 };
 
 use birka::{Cli, GlobalArgs, Invocation};
-use birka_core::{Error, ErrorCode};
+use birka_core::{Error, ErrorCode, config::Config};
 use clap::{CommandFactory, FromArgMatches, error::ErrorKind};
 use rustix::{
     fs::{Access, AtFlags, CWD, accessat},
@@ -51,14 +56,22 @@ fn installed_plugin() -> Option<Cli> {
 pub(super) fn exec(
     mut command: Command,
     project: &str,
-    actor: &str,
-    config_dir: &Path,
+    config: &Config,
+    explicit_actor: Option<&str>,
 ) -> birka_core::Result<Infallible> {
+    let actor = config.actor.resolve(explicit_actor)?;
+    // `main` prints warnings after the command, but the Plugin replaces birka.
+    if let Some(warning) = actor.warning() {
+        let _ = writeln!(io::stderr().lock(), "{warning}");
+    }
     command
         .env("BIRKA_PROJECT", project)
-        .env("BIRKA_ACTOR", actor)
+        .env("BIRKA_ACTOR", &actor.selected.actor)
         .env("BIRKA_DATA_DIR", birka_core::data_dir()?)
-        .env("BIRKA_CONFIG_DIR", std::path::absolute(config_dir)?)
+        .env(
+            "BIRKA_CONFIG_DIR",
+            std::path::absolute(&config.directory.0)?,
+        )
         .env("BIRKA_BIN", env::current_exe()?);
     let error = command.exec();
     Err(start_error(error, Path::new(command.get_program())))

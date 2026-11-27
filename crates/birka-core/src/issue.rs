@@ -101,15 +101,31 @@ impl Comment {
 }
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
-pub struct IssueFields {
-    pub id: Uuid,
+pub struct IssueHeading {
     pub number: i64,
     pub title: String,
+    pub state: &'static str,
+}
+
+impl IssueHeading {
+    pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            number: row.get("number")?,
+            title: row.get("title")?,
+            state: issue_state(row.get_ref("close_reason")? == rusqlite::types::ValueRef::Null),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
+pub struct IssueFields {
+    pub id: Uuid,
+    #[serde(flatten)]
+    pub heading: IssueHeading,
     pub body: String,
     pub author: String,
     pub created_at: String,
     pub updated_at: String,
-    pub state: &'static str,
     pub revision: u64,
     pub close_reason: Option<String>,
     pub closed_at: Option<String>,
@@ -131,6 +147,14 @@ pub struct Issue {
     pub fields: IssueFields,
     pub comments: Vec<Comment>,
     pub children: Vec<ChildIssue>,
+}
+
+impl std::ops::Deref for IssueFields {
+    type Target = IssueHeading;
+
+    fn deref(&self) -> &Self::Target {
+        &self.heading
+    }
 }
 
 impl std::ops::Deref for Issue {
@@ -192,13 +216,11 @@ impl IssueFields {
         };
         Ok(Self {
             id: row.get("id")?,
-            number: row.get("number")?,
-            title: row.get("title")?,
+            heading: IssueHeading::from_row(row)?,
             body: row.get("body")?,
             author: row.get("author")?,
             updated_at: row.get("updated_at")?,
             created_at: row.get("created_at")?,
-            state: issue_state(close_reason.is_none()),
             revision: row.get("revision")?,
             close_reason,
             closed_at: row.get("closed_at")?,

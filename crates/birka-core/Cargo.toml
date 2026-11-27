@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 chrono.workspace = true
+fail = { workspace = true, optional = true }
 rusqlite = { workspace = true, features = ["functions"] }
 rustix = { workspace = true, features = ["fs"] }
 schemars.workspace = true
@@ -24,9 +25,10 @@ libc.workspace = true
 linux-raw-sys.workspace = true
 
 [features]
-# Test-only knobs read from the environment. The birka CLI tests enable it
-# through their dev-dependency, so release builds never see it.
-testing = []
+# Test knobs and failpoints. They stay inert unless `fail/failpoints` is on,
+# which only the birka CLI's dev-dependency enables: `--all-features` turns
+# this feature on, but leaves every knob compiled out.
+testing = ["dep:fail", "rusqlite/hooks"]
 
 [dev-dependencies]
 birka-testkit.workspace = true

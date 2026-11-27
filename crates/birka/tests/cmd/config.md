@@ -46,4 +46,7 @@ $ birka adapter
 # birka issue tracker
 ...
 
+$ birka adapter --pointer
+If this repository has no `docs/agents/issue-tracker.md` and `birka project current --json` finds a Project, run `birka adapter` and follow its instructions.
+
 ```

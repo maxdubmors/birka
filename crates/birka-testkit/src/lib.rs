@@ -5,7 +5,7 @@ use std::{
     io::{self, Read, Seek},
     os::unix::process::CommandExt,
     path::Path,
-    process::{Command, Output, Stdio},
+    process::{Child, Command, ExitStatus, Output, Stdio},
     time::{Duration, Instant},
 };
 use tempfile::{TempDir, tempfile_in};
@@ -34,6 +34,12 @@ impl Sandbox {
     #[must_use]
     pub fn root(&self) -> &Path {
         self.root.path()
+    }
+
+    /// Time left for a foreground server, its clients and other child processes.
+    #[must_use]
+    pub fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
     }
 
     /// Sets up a real Git fixture under the same isolation and process deadline.
@@ -79,16 +85,24 @@ impl Sandbox {
             .stdout(stdout.try_clone()?)
             .stderr(stderr.try_clone()?)
             .spawn()?;
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        Ok(Output {
+            status: self.wait(&mut child)?,
+            stdout: read_output(&mut stdout)?,
+            stderr: read_output(&mut stderr)?,
+        })
+    }
+
+    /// Reaps a child started in its own process group, killing the group on timeout.
+    ///
+    /// # Errors
+    /// Returns an I/O error if waiting fails or the sandbox deadline expires.
+    pub fn wait(&self, child: &mut Child) -> io::Result<ExitStatus> {
+        let remaining = self.remaining();
         match child.wait_timeout(remaining) {
-            Ok(Some(status)) => Ok(Output {
-                status,
-                stdout: read_output(&mut stdout)?,
-                stderr: read_output(&mut stderr)?,
-            }),
+            Ok(Some(status)) => Ok(status),
             other => {
                 // A transcript driver can itself have a birka process blocked on I/O.
-                if kill_process_group(Pid::from_child(&child), Signal::KILL).is_err() {
+                if kill_process_group(Pid::from_child(child), Signal::KILL).is_err() {
                     let _ = child.kill();
                 }
                 child.wait()?;

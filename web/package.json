@@ -1,0 +1,29 @@
+{
+  "name": "birka-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "ci": "bun scripts/ci.ts",
+    "dev": "cargo build --locked -p birka && bun scripts/dev.ts",
+    "build": "bun --bun vite build && cat node_modules/@fontsource-variable/inter/LICENSE >> ../crates/birka/web-dist/licenses.md",
+    "lint": "bun --bun eslint . --max-warnings 0",
+    "typecheck": "bun --bun vue-tsc --noEmit",
+    "e2e": "bunx --bun playwright test"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5",
+    "vue": "^3.5",
+    "vue-router": "^5"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.60",
+    "@types/bun": "^1.4",
+    "@vitejs/plugin-vue": "^6",
+    "@vue/eslint-config-typescript": "^14.9",
+    "eslint": "^10",
+    "eslint-plugin-vue": "^10",
+    "typescript": "~6.0.0",
+    "vite": "^8",
+    "vue-tsc": "^3"
+  }
+}

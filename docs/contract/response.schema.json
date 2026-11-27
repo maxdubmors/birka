@@ -5,6 +5,17 @@
     {
       "type": "object",
       "properties": {
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
         "actor": {
           "type": "object",
           "properties": {
@@ -711,11 +722,11 @@
         "id",
         "number",
         "title",
+        "state",
         "body",
         "author",
         "created_at",
         "updated_at",
-        "state",
         "revision",
         "close_reason",
         "closed_at",
@@ -910,11 +921,11 @@
           "id",
           "number",
           "title",
+          "state",
           "body",
           "author",
           "created_at",
           "updated_at",
-          "state",
           "revision",
           "close_reason",
           "closed_at",
