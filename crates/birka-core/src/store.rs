@@ -61,7 +61,7 @@ pub struct Store {
 }
 
 /// ADR 0014: until v0.1.0, `schema.sql` changes in place and this number stays.
-const SCHEMA_VERSION: u32 = 3;
+pub(crate) const SCHEMA_VERSION: u32 = 3;
 const MIN_SQLITE_VERSION: i32 = 3_051_003;
 
 /// How long a command waits for another writer. Test builds accept
@@ -209,6 +209,7 @@ impl Store {
              DELETE FROM labels;
              DELETE FROM comments;
              DELETE FROM issue_blockers;
+             DELETE FROM external_refs;
              DELETE FROM issues;
              DELETE FROM projects;",
         )?;

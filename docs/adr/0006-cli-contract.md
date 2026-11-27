@@ -23,6 +23,7 @@ CLI — единственный интерфейс для агентов, по�
 | 11 | `sqlite_unsupported` |
 | 12 | `source_unavailable` |
 | 13 | `import_conflict` |
+| 14 | `port_in_use` |
 
 ## Considered Options
 

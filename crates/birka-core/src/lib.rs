@@ -34,6 +34,7 @@ mod project;
 #[cfg(test)]
 mod state_machine;
 mod store;
+pub mod web;
 
 pub use actor::{ActorCandidate, ActorName, ActorResolution};
 pub use binding::Binding;

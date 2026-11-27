@@ -1,9 +1,11 @@
 mod body;
 mod config_output;
 mod history;
+mod serve;
 
 use std::{
     env,
+    error::Error as _,
     io::{self, IsTerminal, Write},
     os::unix::ffi::OsStrExt,
     path::Path,
@@ -16,11 +18,15 @@ use birka::{
 };
 use birka_core::{
     ActorCandidate, ActorName, ActorResolution, AssigneeChange, Binding, ClaimTarget, Comment,
-    Error, ErrorCode, Issue, IssueChange, IssueEdit, IssueFields, Label, LabelChanges, LabelEdit,
-    ListQuery, ParentChange, ProjectOverride, ProjectSource, RelationEdit, Result, Store,
-    config::Config,
+    Error, ErrorCode, ExternalRef, Issue, IssueChange, IssueEdit, IssueFields, Label, LabelChanges,
+    LabelEdit, ListQuery, ParentChange, ProjectOverride, ProjectSource, RelationEdit, Result,
+    Store, config::Config,
 };
 use clap::Parser;
+
+const ADAPTER: &str = include_str!("adapter.md");
+const ADAPTER_POINTER: &str = "If this repository has no `docs/agents/issue-tracker.md` and \
+    `birka project current --json` finds a Project, run `birka adapter` and follow its instructions.\n";
 
 fn change_issue(
     store: &mut Store,
@@ -51,16 +57,18 @@ fn change_issue(
             if_revision,
             add_label,
             remove_label,
+            add_ref,
+            remove_ref,
             parent,
             no_parent,
             add_blocked_by,
             remove_blocked_by,
         } => {
             let target = resolve(&reference)?;
-            let body = body::read(body, || Ok(target.read(store)?.fields.body))?;
+            let body = body::read(*body, || Ok(target.read(store)?.fields.body))?;
             (
                 target,
-                IssueChange::Edit(IssueEdit {
+                IssueChange::Edit(Box::new(IssueEdit {
                     title,
                     assignee: if no_assignee {
                         AssigneeChange::Clear
@@ -81,8 +89,10 @@ fn change_issue(
                         },
                         add_blocked_by,
                         remove_blocked_by,
+                        add_refs: add_ref,
+                        remove_refs: remove_ref,
                     },
-                }),
+                })),
             )
         }
         ChangeCommand::Move { reference, to } => {
@@ -151,14 +161,35 @@ fn label_command(
     }
 }
 
-fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
-    let command = match cli.command {
-        Invocation::Adapter => {
-            return Ok(Response::Adapter {
-                adapter: include_str!("adapter.md"),
-            });
+fn project_command(
+    store: &mut Store,
+    cwd: &Path,
+    selected: Option<ProjectOverride<'_>>,
+    mut actor: impl FnMut() -> Result<String>,
+    command: ProjectCommand,
+) -> Result<Response> {
+    Ok(match command {
+        ProjectCommand::Current => Response::Current(store.current_project(cwd, selected)?),
+        ProjectCommand::List => Response::Projects(store.projects_with_bindings()?),
+        ProjectCommand::Bind { name, path } => {
+            Response::Project(store.bind(&name, path.as_deref().unwrap_or(cwd))?)
         }
-        Invocation::Config => return config_output::inspect(cli.json),
+        ProjectCommand::Unbind { path } => {
+            Response::Unbound(store.unbind(path.as_deref().unwrap_or(cwd))?)
+        }
+        ProjectCommand::Rename { old, new } => {
+            Response::Project(store.rename_project(&old, &new, &actor()?)?)
+        }
+    })
+}
+
+fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<serve::Server>)> {
+    let command = match cli.command {
+        Invocation::Adapter { pointer } => {
+            let adapter = if pointer { ADAPTER_POINTER } else { ADAPTER };
+            return Ok((Response::Adapter { adapter }, None));
+        }
+        Invocation::Config => return Ok((config_output::inspect(cli.json)?, None)),
         Invocation::Command(command) => *command,
     };
     let config = Config::load()?;
@@ -175,6 +206,11 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
         Ok(actor)
     };
     let response = match command {
+        Command::Serve { port } => {
+            let port = port.unwrap_or(config.serve.port.value);
+            let (url, server) = serve::bind(open_store()?, port, project)?;
+            return Ok((Response::Serving { url }, server));
+        }
         Command::Whoami => Response::Whoami(resolve_actor()?),
         Command::Version => Response::Version {
             birka_version: env!("CARGO_PKG_VERSION"),
@@ -190,22 +226,13 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
             let actor = resolve_actor()?.selected.actor;
             Response::Project(store.init(cwd, name.as_deref(), &actor)?)
         }
-        Command::Project(ProjectCommand::Current) => {
-            Response::Current(open_store()?.current_project(cwd, selected)?)
-        }
-        Command::Project(ProjectCommand::List) => {
-            Response::Projects(open_store()?.projects_with_bindings()?)
-        }
-        Command::Project(ProjectCommand::Bind { name, path }) => {
-            Response::Project(open_store()?.bind(&name, path.as_deref().unwrap_or(cwd))?)
-        }
-        Command::Project(ProjectCommand::Unbind { path }) => {
-            Response::Unbound(open_store()?.unbind(path.as_deref().unwrap_or(cwd))?)
-        }
-        Command::Project(ProjectCommand::Rename { old, new }) => {
-            let actor = resolve_actor()?.selected.actor;
-            Response::Project(open_store()?.rename_project(&old, &new, &actor)?)
-        }
+        Command::Project(command) => project_command(
+            &mut open_store()?,
+            cwd,
+            selected,
+            || Ok(resolve_actor()?.selected.actor),
+            command,
+        )?,
         Command::Label(command) => label_command(
             &mut open_store()?,
             cwd,
@@ -213,24 +240,25 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
             || Ok(resolve_actor()?.selected.actor),
             command,
         )?,
-        Command::Create {
-            title,
-            body,
-            parent,
-            blocked_by,
-            labels,
-        } => {
+        Command::Create(args) => {
             let mut store = open_store()?;
             let project = store.project(cwd, project)?;
             let actor = resolve_actor()?.selected;
-            let body = body::read_new(body)?;
+            let body = body::read_new(args.body)?;
             let relations = RelationEdit {
-                parent: parent.map_or(ParentChange::Keep, ParentChange::Set),
-                add_blocked_by: blocked_by,
+                parent: args.parent.map_or(ParentChange::Keep, ParentChange::Set),
+                add_blocked_by: args.blocked_by,
+                add_refs: args.refs,
                 ..RelationEdit::default()
             };
-            let issue =
-                store.create_with(project, actor.name(), title, body, &labels, &relations)?;
+            let issue = store.create_with(
+                project,
+                actor.name(),
+                args.title,
+                body,
+                &args.labels,
+                &relations,
+            )?;
             Response::Issue(Box::new(issue))
         }
         Command::Change(command) => {
@@ -251,7 +279,7 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
             Response::History(open_store()?.history(cwd, project, query)?)
         }
     };
-    Ok(response)
+    Ok((response, None))
 }
 
 /// A binding as `project list` shows it and `project unbind` accepts it:
@@ -308,6 +336,9 @@ fn write_issue(out: &mut impl Write, i: &Issue, cyan: &str, reset: &str) -> io::
     if !i.labels.is_empty() {
         writeln!(out, "Labels: {}", i.labels.join(", "))?;
     }
+    for reference in &i.external_refs {
+        writeln!(out, "Ref: {}", external_ref_text(reference))?;
+    }
     if let (Some(parent), Some(position)) = (&i.parent, i.position) {
         writeln!(out, "Parent: #{} (position {position})", parent.number)?;
     }
@@ -337,6 +368,10 @@ fn write_issue(out: &mut impl Write, i: &Issue, cyan: &str, reset: &str) -> io::
     write_comments(out, &i.comments)
 }
 
+fn external_ref_text(reference: &ExternalRef) -> String {
+    terminal_text(reference.to_string().as_bytes(), false)
+}
+
 fn write_comments(out: &mut impl Write, comments: &[Comment]) -> io::Result<()> {
     for comment in comments {
         writeln!(
@@ -364,6 +399,7 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
             ("", "")
         };
         match response {
+            Response::Serving { url } => writeln!(out, "{url}")?,
             Response::Config(config) => config_output::write_config(&mut out, config)?,
             Response::Whoami(actor) => {
                 write_actor(&mut out, &actor.selected)?;
@@ -455,6 +491,11 @@ fn usage_error(error: &clap::Error) -> Error {
     // Some messages list arguments on indented lines; the contract keeps one line.
     let message = message.strip_prefix("error: ").unwrap_or(message);
     let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    let hint = error
+        .source()
+        .and_then(|source| source.downcast_ref::<Error>())
+        .and_then(|source| source.hint.as_deref())
+        .unwrap_or(hint);
     let error = Error::new(ErrorCode::Usage, message);
     match hint.trim() {
         "" => error,
@@ -485,14 +526,15 @@ fn main() -> ExitCode {
     };
     let json = cli.json;
     let mut warning = None;
-    let mut result = execute(cli, &mut warning).and_then(|response| {
+    let mut result = execute(cli, &mut warning).and_then(|(response, server)| {
         match write_response(&response, json) {
             // A reader that stops early, as in `birka view 1 | head -1`, is not a failure.
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
                 warning = None;
                 Ok(())
             }
-            written => Ok(written?),
+            Ok(()) => server.map_or(Ok(()), serve::Server::run),
+            Err(error) => Err(error.into()),
         }
     });
     if let Some(warning) = warning {

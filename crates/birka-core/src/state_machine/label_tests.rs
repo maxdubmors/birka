@@ -186,7 +186,7 @@ fn issue_label_edits_are_atomic_and_content_revision_only_tracks_text() -> TestR
     assert_eq!(original.labels, ["Bug"]);
     let target = store.issue_target(&cwd, None, "1")?;
     let edit = |add: &str, remove: &str, revision| {
-        IssueChange::Edit(IssueEdit {
+        IssueChange::Edit(Box::new(IssueEdit {
             title: Some("Revised".into()),
             body: Some("Published".into()),
             if_revision: Some(revision),
@@ -195,7 +195,7 @@ fn issue_label_edits_are_atomic_and_content_revision_only_tracks_text() -> TestR
                 remove: vec![remove.into()],
             },
             ..IssueEdit::default()
-        })
+        }))
     };
     for rejected in [edit("urgent", "Bgu", 1), edit("BUG", "bug", 1)] {
         assert_code(
@@ -222,10 +222,10 @@ fn issue_label_edits_are_atomic_and_content_revision_only_tracks_text() -> TestR
     assert_eq!(switched.labels, ["Bug"]);
     assert_eq!(switched.revision, 2);
     let change = |add, remove| {
-        IssueChange::Edit(IssueEdit {
+        IssueChange::Edit(Box::new(IssueEdit {
             labels: LabelChanges { add, remove },
             ..IssueEdit::default()
-        })
+        }))
     };
     let remove = change(vec![], vec!["BUG".into()]);
     let cleared = store.change_issue(&target, "writer", remove.clone())?;

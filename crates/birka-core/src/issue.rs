@@ -12,15 +12,19 @@ use crate::{
 };
 
 pub(crate) mod claim;
+mod external_ref;
 mod list;
 pub(crate) mod relations;
 pub use claim::{AssigneeChange, ClaimTarget};
+pub use external_ref::ExternalRef;
 pub use list::{AssigneeFilter, LabelFilter, ListQuery, ListState, ListedIssue};
 pub use relations::{MoveTo, ParentChange, RelationEdit};
 
 pub(crate) const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number,
     (SELECT json_group_array(l.name ORDER BY l.name_key) FROM issue_labels il
-     JOIN labels l USING (project_id, name_key) WHERE il.issue_id = i.id) AS labels
+     JOIN labels l USING (project_id, name_key) WHERE il.issue_id = i.id) AS labels,
+    (SELECT json_group_array(json_object('system', system, 'key', key, 'url', url) ORDER BY system, key)
+     FROM external_refs WHERE issue_id = i.id) AS external_refs
     FROM issues i LEFT JOIN issues p ON p.id = i.parent_id WHERE i.project_id = ?1";
 
 fn json_column<T: serde::de::DeserializeOwned>(row: &Row<'_>, name: &str) -> rusqlite::Result<T> {
@@ -97,22 +101,31 @@ impl Comment {
 }
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
-pub struct ExternalRef {
-    pub system: String,
-    pub key: String,
-    pub url: Option<String>,
+pub struct IssueHeading {
+    pub number: i64,
+    pub title: String,
+    pub state: &'static str,
+}
+
+impl IssueHeading {
+    pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            number: row.get("number")?,
+            title: row.get("title")?,
+            state: issue_state(row.get_ref("close_reason")? == rusqlite::types::ValueRef::Null),
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct IssueFields {
     pub id: Uuid,
-    pub number: i64,
-    pub title: String,
+    #[serde(flatten)]
+    pub heading: IssueHeading,
     pub body: String,
     pub author: String,
     pub created_at: String,
     pub updated_at: String,
-    pub state: &'static str,
     pub revision: u64,
     pub close_reason: Option<String>,
     pub closed_at: Option<String>,
@@ -134,6 +147,14 @@ pub struct Issue {
     pub fields: IssueFields,
     pub comments: Vec<Comment>,
     pub children: Vec<ChildIssue>,
+}
+
+impl std::ops::Deref for IssueFields {
+    type Target = IssueHeading;
+
+    fn deref(&self) -> &Self::Target {
+        &self.heading
+    }
 }
 
 impl std::ops::Deref for Issue {
@@ -195,13 +216,11 @@ impl IssueFields {
         };
         Ok(Self {
             id: row.get("id")?,
-            number: row.get("number")?,
-            title: row.get("title")?,
+            heading: IssueHeading::from_row(row)?,
             body: row.get("body")?,
             author: row.get("author")?,
             updated_at: row.get("updated_at")?,
             created_at: row.get("created_at")?,
-            state: issue_state(close_reason.is_none()),
             revision: row.get("revision")?,
             close_reason,
             closed_at: row.get("closed_at")?,
@@ -213,7 +232,7 @@ impl IssueFields {
             position: row.get("position")?,
             blocked_by: vec![],
             open_blockers: 0,
-            external_refs: vec![],
+            external_refs: json_column(row, "external_refs")?,
         })
     }
 }
@@ -388,14 +407,15 @@ impl IssueEdit {
             .record(tx, project, actor)?;
         }
         self.assignee.record(tx, project, actor, issue)?;
-        let parent = issue.parent.as_ref().map(|p| p.id);
-        self.relations.record(tx, project, actor, issue.id, parent)
+        self.relations
+            .record(tx, project, actor, issue.id, Some(issue))
     }
 }
 
 #[derive(Clone, Debug)]
 pub enum IssueChange {
-    Edit(IssueEdit),
+    // Keeps the other variants small (clippy::large_enum_variant).
+    Edit(Box<IssueEdit>),
     Move(MoveTo),
     Close {
         reason: CloseReason,

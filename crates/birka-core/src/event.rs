@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ActorName, CloseReason, Label, LabelChanges, Result, issue::relations,
+    ActorName, CloseReason, ExternalRef, Label, LabelChanges, Result,
+    issue::relations::{apply_blocker, apply_move, apply_parent},
     label::update_issue_labels,
 };
 
@@ -72,6 +73,14 @@ pub(crate) enum Event {
         id: Uuid,
         assignee: Option<String>,
     },
+    ExternalRefAdded {
+        id: Uuid,
+        reference: ExternalRef,
+    },
+    ExternalRefRemoved {
+        id: Uuid,
+        reference: ExternalRef,
+    },
     IssueClosed {
         id: Uuid,
         reason: CloseReason,
@@ -104,6 +113,8 @@ impl Event {
             | Self::BlockerRemoved { id, .. }
             | Self::IssueClaimed { id }
             | Self::AssigneeChanged { id, .. }
+            | Self::ExternalRefAdded { id, .. }
+            | Self::ExternalRefRemoved { id, .. }
             | Self::IssueClosed { id, .. }
             | Self::IssueReopened { id }
             | Self::CommentAdded { issue_id: id, .. } => Some(*id),
@@ -230,18 +241,16 @@ impl Event {
                 )?;
                 update_issue_labels(tx, project, *id, &labels.add, &labels.remove)?;
             }
-            Self::ParentChanged { id, parent } => {
-                relations::apply_parent(tx, project, *id, *parent, at)?;
-            }
+            Self::ParentChanged { id, parent } => apply_parent(tx, project, *id, *parent, at)?,
             Self::IssueMoved {
                 id,
                 parent,
                 position,
             } => {
-                relations::apply_move(tx, project, *id, *parent, *position, at)?;
+                apply_move(tx, project, *id, *parent, *position, at)?;
             }
             Self::BlockerAdded { id, blocker } => {
-                relations::apply_blocker(tx, project, *id, *blocker)?;
+                apply_blocker(tx, project, *id, *blocker)?;
                 touch_issue(tx, project, *id, at)?;
             }
             Self::BlockerRemoved { id, blocker } => {
@@ -257,6 +266,8 @@ impl Event {
                 let assignee = assignee.as_deref().map(ActorName::from);
                 set_assignee(tx, project, *id, assignee, at)?;
             }
+            Self::ExternalRefAdded { id, reference } => reference.attach(tx, project, *id, at)?,
+            Self::ExternalRefRemoved { id, reference } => reference.detach(tx, project, *id, at)?,
             Self::IssueClosed { id, reason } => {
                 set_close_reason(tx, project, *id, Some(*reason), at)?;
             }
@@ -322,7 +333,12 @@ fn set_assignee(
     )
 }
 
-fn touch_issue(tx: &Transaction<'_>, project: Uuid, id: Uuid, at: &str) -> rusqlite::Result<()> {
+pub(crate) fn touch_issue(
+    tx: &Transaction<'_>,
+    project: Uuid,
+    id: Uuid,
+    at: &str,
+) -> rusqlite::Result<()> {
     tx.query_row(
         "UPDATE issues SET updated_at = ?3 WHERE project_id = ?1 AND id = ?2 RETURNING id",
         params![project, id, at],

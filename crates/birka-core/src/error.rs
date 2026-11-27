@@ -32,6 +32,7 @@ error_codes! {
     SqliteUnsupported = 11,
     SourceUnavailable = 12,
     ImportConflict = 13,
+    PortInUse = 14,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]

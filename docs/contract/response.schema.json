@@ -5,6 +5,17 @@
     {
       "type": "object",
       "properties": {
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
         "actor": {
           "type": "object",
           "properties": {
@@ -711,11 +722,11 @@
         "id",
         "number",
         "title",
+        "state",
         "body",
         "author",
         "created_at",
         "updated_at",
-        "state",
         "revision",
         "close_reason",
         "closed_at",
@@ -910,11 +921,11 @@
           "id",
           "number",
           "title",
+          "state",
           "body",
           "author",
           "created_at",
           "updated_at",
-          "state",
           "revision",
           "close_reason",
           "closed_at",
@@ -1480,6 +1491,112 @@
               "kind",
               "issue",
               "assignee"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "external_ref_added"
+              },
+              "reference": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "system": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "system",
+                  "key",
+                  "url"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "reference"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "external_ref_removed"
+              },
+              "reference": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "system": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "system",
+                  "key",
+                  "url"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "reference"
             ]
           },
           {
