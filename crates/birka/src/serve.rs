@@ -39,15 +39,8 @@ pub(super) fn bind(
     let identity = format!("{}-{}", file.dev(), file.ino());
     let launch_project = store
         .web_launch_project(std::path::Path::new("."), project)?
-        .map(|p| p.name);
-    // Browsers normalize dot segments even if percent-encoded, so the web UI
-    // escapes them with a tilde (`projectPath` in web/src/routes.ts). Project
-    // names are otherwise already restricted to URL-safe ASCII.
-    let launch_url = |origin: String| match launch_project.as_deref() {
-        Some(name @ ("." | "..")) => format!("{origin}/p/~{name}"),
-        Some(name) => format!("{origin}/p/{name}"),
-        None => origin,
-    };
+        .map_or_default(|p| p.web_path());
+    let launch_url = |origin: String| format!("{origin}{launch_project}");
     let mut listeners = Vec::new();
     let requested = port;
     let mut port = port;

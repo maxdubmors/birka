@@ -405,6 +405,10 @@ pub struct IssueEdit {
 }
 
 impl IssueEdit {
+    pub(crate) fn changes_revision(title: Option<&str>, body: Option<&str>) -> bool {
+        title.is_some() || body.is_some()
+    }
+
     fn record(
         self,
         tx: &Transaction<'_>,
@@ -430,7 +434,7 @@ impl IssueEdit {
         let title = self.title.filter(|t| t != &issue.title);
         let body = self.body.filter(|b| b != &issue.body);
         let labels = self.labels.resolve(tx, project, &issue.labels)?;
-        if title.is_some() || body.is_some() || !labels.is_empty() {
+        if Self::changes_revision(title.as_deref(), body.as_deref()) || !labels.is_empty() {
             Event::IssueEdited {
                 id: issue.id,
                 title,

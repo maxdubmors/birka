@@ -40,7 +40,9 @@ fn the_event_payload_is_read_only_through_event() -> io::Result<()> {
     assert!(
         found.is_empty(),
         "Deserialize the payload into Event in crates/birka-core/src/event.rs \
-         and match on its variants instead of reading JSON in SQL:\n{}",
+         and match on its variants instead of reading JSON in SQL. To filter or \
+         index by an event field, store it in its own events column in \
+         EventWriter::record, like issue_id:\n{}",
         found.join("\n")
     );
     Ok(())

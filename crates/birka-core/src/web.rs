@@ -13,6 +13,18 @@ use crate::{
 mod list;
 pub use list::{IssueList, ListScope};
 
+impl Project {
+    /// Browser URL for the Project. Browsers normalize even percent-encoded
+    /// dot segments, so the router escapes those two Project names with '~'.
+    #[must_use]
+    pub fn web_path(&self) -> String {
+        match self.name.as_str() {
+            name @ ("." | "..") => format!("/p/~{name}"),
+            name => format!("/p/{name}"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoreRevision {
     Seq(i64),
@@ -32,22 +44,27 @@ pub struct Snapshot<T> {
 type IssueLink = IssueHeading<String>;
 
 #[derive(Serialize)]
-struct Assignee {
+struct ActorView {
     short: String,
     full: String,
 }
 
-impl Assignee {
-    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
-        let full: String = row.get("assignee")?;
-        let name = ActorName {
-            full: &full,
-            prefix_len: row.get("assignee_prefix_len")?,
-        };
-        Ok(Self {
+impl From<ActorName<'_>> for ActorView {
+    fn from(name: ActorName<'_>) -> Self {
+        Self {
             short: name.short(),
-            full,
-        })
+            full: name.full.to_owned(),
+        }
+    }
+}
+
+impl ActorView {
+    fn assignee(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(ActorName {
+            full: row.get_ref("assignee")?.as_str()?,
+            prefix_len: row.get("assignee_prefix_len")?,
+        }
+        .into())
     }
 }
 
@@ -55,7 +72,7 @@ impl Assignee {
 struct WorkingIssue {
     #[serde(flatten)]
     issue: IssueLink,
-    assignee: Assignee,
+    assignee: ActorView,
 }
 
 #[derive(Serialize)]
@@ -167,7 +184,7 @@ impl Store {
                 .query_map([project], |row| {
                     Ok(WorkingIssue {
                         issue: IssueLink::from_row(row)?,
-                        assignee: Assignee::from_row(row)?,
+                        assignee: ActorView::assignee(row)?,
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;

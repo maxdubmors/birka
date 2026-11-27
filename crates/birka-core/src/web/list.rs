@@ -7,7 +7,7 @@ use rusqlite::{
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{Assignee, IssueLink};
+use super::{ActorView, IssueLink};
 use crate::{
     Result,
     issue::{bind, json_column},
@@ -38,7 +38,7 @@ pub enum IssueList {
 // Declaration order is the display order of the nonempty groups.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum GroupKind {
+pub(super) enum GroupKind {
     Frontier,
     InProgress,
     Blocked,
@@ -52,26 +52,26 @@ pub struct IssueGroup {
 }
 
 #[derive(Serialize)]
-struct ChildCount {
-    closed: u64,
-    total: u64,
+pub(super) struct ChildCount {
+    pub(super) closed: usize,
+    pub(super) total: usize,
 }
 
 #[derive(Serialize)]
-struct IssueRow {
+pub(super) struct IssueRow {
     #[serde(flatten)]
-    issue: IssueLink,
-    children: ChildCount,
+    pub(super) issue: IssueLink,
+    pub(super) children: ChildCount,
     open_blockers: Vec<String>,
     labels: Vec<String>,
-    assignee: Option<Assignee>,
+    assignee: Option<ActorView>,
     updated_at: String,
 }
 
 impl IssueRow {
     fn grouped(row: &Row<'_>) -> rusqlite::Result<(GroupKind, Self)> {
         let assignee = (row.get_ref("assignee")? != ValueRef::Null)
-            .then(|| Assignee::from_row(row))
+            .then(|| ActorView::assignee(row))
             .transpose()?;
         let open_blockers: Vec<String> = json_column(row, "open_blockers")?;
         let issue = IssueLink::from_row(row)?;
@@ -132,49 +132,69 @@ fn locate(tx: &Connection, project: Uuid, number: i64) -> Result<IssueList> {
     )
 }
 
+fn rows(
+    tx: &Connection,
+    values: Vec<Value>,
+    filter: &str,
+    order: &str,
+) -> rusqlite::Result<Vec<(GroupKind, IssueRow)>> {
+    let sql = format!(
+        "SELECT CAST(i.number AS TEXT) AS number, i.title, i.close_reason, i.assignee, i.assignee_prefix_len, i.updated_at,
+                count(c.id) AS children, count(c.close_reason) AS closed_children,
+                (SELECT json_group_array(CAST(number AS TEXT) ORDER BY number) FROM blocker_states
+                 WHERE issue_id = i.id AND is_open) AS open_blockers,
+                (SELECT json_group_array(l.name ORDER BY l.name_key) FROM issue_labels il
+                 JOIN labels l USING (project_id, name_key) WHERE il.issue_id = i.id) AS labels
+         FROM issues i LEFT JOIN issues c ON c.parent_id = i.id
+         WHERE {filter} GROUP BY i.id ORDER BY {order}"
+    );
+    tx.prepare(&sql)?
+        .query_map(params_from_iter(values), IssueRow::grouped)?
+        .collect()
+}
+
+pub(super) fn tree_rows(
+    tx: &Connection,
+    project: Uuid,
+    number: i64,
+) -> rusqlite::Result<Vec<(GroupKind, IssueRow)>> {
+    let mut values = Vec::new();
+    let p = bind(&mut values, project.into());
+    let n = bind(&mut values, number.into());
+    rows(
+        tx,
+        values,
+        &format!("i.parent_id = (SELECT id FROM issues WHERE project_id = {p} AND number = {n})"),
+        "i.position",
+    )
+}
+
 impl ListScope {
     pub(super) fn list(self, tx: &Connection, project: Uuid) -> Result<IssueList> {
-        let mut values = vec![Value::from(project)];
-        let flat_order = "i.updated_at DESC, i.number DESC";
-        let (breadcrumbs, filter, order) = match self {
+        let (breadcrumbs, rows) = match self {
             Self::Around(number) => return locate(tx, project, number),
             Self::Tree(number) => {
                 let path = ancestry(tx, project, number)?;
                 if path.is_empty() {
                     return Ok(IssueList::MissingIssue);
                 }
-                let n = bind(&mut values, number.into());
+                (path, tree_rows(tx, project, number)?)
+            }
+            Self::All | Self::Loose => {
+                let mut values = Vec::new();
+                let p = bind(&mut values, project.into());
+                let mut filter = format!("i.project_id = {p}");
+                if matches!(self, Self::Loose) {
+                    filter.push_str(" AND i.parent_id IS NULL AND c.id IS NULL");
+                }
                 (
-                    path,
-                    format!(
-                        "AND i.parent_id = (SELECT id FROM issues WHERE project_id = ?1 AND number = {n})"
-                    ),
-                    "i.position",
+                    vec![],
+                    rows(tx, values, &filter, "i.updated_at DESC, i.number DESC")?,
                 )
             }
-            Self::Loose => (
-                vec![],
-                "AND i.parent_id IS NULL AND c.id IS NULL".into(),
-                flat_order,
-            ),
-            Self::All => (vec![], String::new(), flat_order),
         };
-        let sql = format!(
-            "SELECT CAST(i.number AS TEXT) AS number, i.title, i.close_reason, i.assignee, i.assignee_prefix_len, i.updated_at,
-                    count(c.id) AS children, count(c.close_reason) AS closed_children,
-                    (SELECT json_group_array(CAST(number AS TEXT) ORDER BY number) FROM blocker_states
-                     WHERE issue_id = i.id AND is_open) AS open_blockers,
-                    (SELECT json_group_array(l.name ORDER BY l.name_key) FROM issue_labels il
-                     JOIN labels l USING (project_id, name_key) WHERE il.issue_id = i.id) AS labels
-             FROM issues i LEFT JOIN issues c ON c.parent_id = i.id
-             WHERE i.project_id = ?1 {filter} GROUP BY i.id ORDER BY {order}"
-        );
         let mut groups = BTreeMap::<_, Vec<_>>::new();
-        for row in tx
-            .prepare(&sql)?
-            .query_map(params_from_iter(values), IssueRow::grouped)?
-        {
-            let (kind, issue) = row?;
+        for (kind, issue) in rows {
             groups.entry(kind).or_default().push(issue);
         }
         Ok(IssueList::Groups {
