@@ -5,7 +5,7 @@ use birka_core::{HistoryEvent, HistoryKind};
 
 pub(super) fn write_issue_history(out: &mut impl Write, events: &[HistoryEvent]) -> io::Result<()> {
     for event in events {
-        let header = format_args!("{}  {}  ", event.at, event.actor);
+        let header = format_args!("{}  {}  ", event.at, event.actor_name().short());
         match &event.kind {
             // An Issue's history holds only Issue events.
             HistoryKind::ProjectCreated { .. }
@@ -80,6 +80,13 @@ pub(super) fn write_issue_history(out: &mut impl Write, events: &[HistoryEvent])
                     issue.number, blocker.number
                 )?;
             }
+            HistoryKind::IssueClaimed { issue } => {
+                writeln!(out, "{header}#{} claimed", issue.number)?;
+            }
+            HistoryKind::AssigneeChanged { issue, assignee } => match assignee {
+                Some(name) => writeln!(out, "{header}#{} assigned to {name}", issue.number)?,
+                None => writeln!(out, "{header}#{} unassigned", issue.number)?,
+            },
             HistoryKind::IssueClosed { issue, reason } => {
                 writeln!(
                     out,

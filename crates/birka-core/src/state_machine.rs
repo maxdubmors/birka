@@ -13,10 +13,11 @@ use proptest_state_machine::ReferenceStateMachine;
 use uuid::Uuid;
 
 use crate::{
-    CloseReason, ErrorCode, Issue, IssueChange, Label, LabelChanges, LabelEdit, MoveTo,
-    ParentChange, Project, RelationEdit, Store, event::Event,
+    AssigneeChange, ClaimTarget, CloseReason, ErrorCode, Issue, IssueChange, IssueEdit, Label,
+    LabelChanges, LabelEdit, MoveTo, ParentChange, Project, RelationEdit, Store, event::Event,
 };
 
+mod claims;
 mod label_tests;
 mod relations;
 
@@ -30,17 +31,28 @@ struct Model {
     recorded: u64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct ModelIssue {
     title: String,
     body: String,
     author: String,
     revision: u64,
     reason: Option<String>,
+    assignee: Option<String>,
     labels: BTreeSet<String>,
     comments: Vec<(String, String)>,
     children: Vec<i64>,
     blockers: BTreeSet<i64>,
+}
+
+impl ModelIssue {
+    fn reopen(&mut self) -> bool {
+        if self.reason.take().is_none() {
+            return false;
+        }
+        self.assignee = None;
+        true
+    }
 }
 
 impl Model {
@@ -100,6 +112,50 @@ impl Model {
         false
     }
 
+    fn frontier(&self, map: i64) -> Vec<i64> {
+        let Some(parent) = self.issues.get(&map) else {
+            return vec![];
+        };
+        parent
+            .children
+            .iter()
+            .copied()
+            .filter(|child| {
+                self.issues.get(child).is_some_and(|i| {
+                    i.reason.is_none()
+                        && i.assignee.is_none()
+                        && i.blockers.iter().all(|b| {
+                            self.issues
+                                .get(b)
+                                .is_some_and(|blocker| blocker.reason.is_some())
+                        })
+                })
+            })
+            .collect()
+    }
+
+    fn target_number(&self, step: &Step) -> Result<i64, ErrorCode> {
+        if self.would_cycle(step) {
+            return Err(ErrorCode::Invalid);
+        }
+        if step.claim_next {
+            return self
+                .frontier(step.number)
+                .first()
+                .copied()
+                .ok_or(ErrorCode::FrontierEmpty);
+        }
+        if matches!(step.event, Event::IssueClaimed { .. })
+            && self
+                .issues
+                .get(&step.number)
+                .is_some_and(|i| i.reason.is_some() || i.assignee.is_some())
+        {
+            return Err(ErrorCode::ClaimConflict);
+        }
+        Ok(step.number)
+    }
+
     fn set_parent(&mut self, n: i64, parent: Option<i64>) -> bool {
         let old = self.location(n).map(|(p, _)| p);
         if old == parent {
@@ -132,6 +188,21 @@ impl Model {
         issue.children.insert(slot, n);
         true
     }
+
+    fn move_target(&self, number: i64, position: i64) -> MoveTo {
+        if position == 1 {
+            return MoveTo::First;
+        }
+        let next = self
+            .location(number)
+            .and_then(|(p, _)| self.issues.get(&p))
+            .and_then(|p| {
+                (1..)
+                    .zip(p.children.iter().filter(|&&n| n != number))
+                    .find_map(|(pos, n)| (pos == position).then_some(n))
+            });
+        next.map_or(MoveTo::Last, |n| MoveTo::Before(n.to_string()))
+    }
 }
 
 // Numbers select the target and related Issue. The Store assigns all real UUIDs.
@@ -140,6 +211,7 @@ struct Step {
     actor: String,
     number: i64,
     related: i64,
+    claim_next: bool,
     event: Event,
 }
 
@@ -177,6 +249,9 @@ fn issue_changes(model: &Model) -> BoxedStrategy<Event> {
         prop_oneof![Just(CloseReason::Completed), Just(CloseReason::NotPlanned)]
             .prop_map(move |reason| Event::IssueClosed { id, reason }),
         Just(Event::IssueReopened { id }),
+        Just(Event::IssueClaimed { id }),
+        prop::option::of("worker-[ab]")
+            .prop_map(move |assignee| Event::AssigneeChanged { id, assignee }),
         Just(Event::ParentChanged {
             id,
             parent: Some(id)
@@ -189,7 +264,6 @@ fn issue_changes(model: &Model) -> BoxedStrategy<Event> {
             id,
             body,
             standalone: true,
-            author_prefix_len: None,
         }),
     ]
     .boxed()
@@ -276,11 +350,17 @@ impl ReferenceStateMachine for Model {
                 .prop_map(|name| (0, Event::ProjectCreated { name }))
                 .boxed()
         };
-        ("actor-[12]", operation, 1..model.next_number().max(2))
-            .prop_map(|(actor, (number, event), related)| Step {
+        (
+            "actor-[12]",
+            operation,
+            1..model.next_number().max(2),
+            any::<bool>(),
+        )
+            .prop_map(|(actor, (number, event), related, next)| Step {
                 actor,
                 number,
                 related,
+                claim_next: next && matches!(event, Event::IssueClaimed { .. }),
                 event,
             })
             .boxed()
@@ -317,7 +397,9 @@ impl ReferenceStateMachine for Model {
                         .chain(&labels.remove)
                         .all(|name| model.labels.contains_key(name))
             }
-            Event::IssueClosed { .. }
+            Event::IssueClaimed { .. }
+            | Event::AssigneeChanged { .. }
+            | Event::IssueClosed { .. }
             | Event::IssueReopened { .. }
             | Event::CommentAdded { .. } => model.issues.contains_key(&step.number),
             Event::ParentChanged { .. }
@@ -333,10 +415,10 @@ impl ReferenceStateMachine for Model {
     }
 
     fn apply(mut model: Self, step: &Step) -> Self {
-        if model.would_cycle(step) {
+        let Ok(number) = model.target_number(step) else {
             return model;
-        }
-        let recorded = match (&step.event, model.issues.get_mut(&step.number)) {
+        };
+        let recorded = match (&step.event, model.issues.get_mut(&number)) {
             (Event::LabelCreated { label }, _) => model
                 .labels
                 .insert(label.name.clone(), label.clone())
@@ -366,11 +448,8 @@ impl ReferenceStateMachine for Model {
                         body: body.clone(),
                         author: step.actor.clone(),
                         revision: 1,
-                        reason: None,
                         labels: labels.iter().cloned().collect(),
-                        comments: vec![],
-                        children: vec![],
-                        blockers: BTreeSet::new(),
+                        ..ModelIssue::default()
                     },
                 );
                 true
@@ -405,7 +484,16 @@ impl ReferenceStateMachine for Model {
                 });
                 changed
             }
-            (Event::IssueReopened { .. }, Some(issue)) => issue.reason.take().is_some(),
+            (Event::IssueClaimed { .. }, Some(issue)) => {
+                issue.assignee = Some(step.actor.clone());
+                true
+            }
+            (Event::AssigneeChanged { assignee, .. }, Some(issue)) => {
+                let changed = issue.assignee != *assignee;
+                issue.assignee.clone_from(assignee);
+                changed
+            }
+            (Event::IssueReopened { .. }, Some(issue)) => issue.reopen(),
             (Event::ParentChanged { parent, .. }, _) => {
                 model.set_parent(step.number, parent.map(|_| step.related))
             }
@@ -469,6 +557,7 @@ fn check_model(projection: &[ProjectProjection], model: &Model) -> TestCaseResul
             }
         );
         prop_assert_eq!(issue.closed_at.is_some(), expected.reason.is_some());
+        prop_assert_eq!(issue.claimed_at.is_some(), expected.assignee.is_some());
         let location = model.location(issue.number);
         prop_assert_eq!(
             issue.parent.as_ref().map(|p| p.number),
@@ -501,6 +590,7 @@ fn check_model(projection: &[ProjectProjection], model: &Model) -> TestCaseResul
                 author: issue.author.clone(),
                 revision: issue.revision,
                 reason: issue.close_reason.clone(),
+                assignee: issue.assignee.clone(),
                 labels: issue.labels.iter().cloned().collect(),
                 comments: issue
                     .comments
@@ -563,13 +653,27 @@ fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate:
             body,
             labels,
             ..
-        } => IssueChange::Edit {
+        } => IssueChange::Edit(IssueEdit {
             title: title.clone(),
             body: body.clone(),
             if_revision: model.issues.get(&step.number).map(|i| i.revision),
             labels: labels.clone(),
-            relations: RelationEdit::default(),
-        },
+            ..IssueEdit::default()
+        }),
+        Event::IssueClaimed { .. } => {
+            let reference = step.number.to_string();
+            let target = if step.claim_next {
+                ClaimTarget::Next(&reference)
+            } else {
+                ClaimTarget::Issue(&reference)
+            };
+            return store.claim(cwd, None, target, actor.into()).map(drop);
+        }
+        Event::AssigneeChanged { assignee, .. } => edit_assignee(
+            assignee
+                .clone()
+                .map_or(AssigneeChange::Clear, AssigneeChange::Set),
+        ),
         Event::IssueClosed { reason, .. } => IssueChange::Close {
             reason: *reason,
             comment: None,
@@ -591,19 +695,7 @@ fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate:
             ..RelationEdit::default()
         }),
         Event::IssueMoved { position, .. } => {
-            let next = model
-                .location(step.number)
-                .and_then(|(p, _)| model.issues.get(&p))
-                .and_then(|p| {
-                    (1..)
-                        .zip(p.children.iter().filter(|&&n| n != step.number))
-                        .find_map(|(pos, n)| (pos == *position).then_some(n))
-                });
-            IssueChange::Move(if *position == 1 {
-                MoveTo::First
-            } else {
-                next.map_or(MoveTo::Last, |n| MoveTo::Before(n.to_string()))
-            })
+            IssueChange::Move(model.move_target(step.number, *position))
         }
     };
     let target = store.issue_target(cwd, None, &step.number.to_string())?;
@@ -611,13 +703,17 @@ fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate:
 }
 
 fn edit_relations(relations: RelationEdit) -> IssueChange {
-    IssueChange::Edit {
-        title: None,
-        body: None,
-        if_revision: None,
-        labels: LabelChanges::default(),
+    IssueChange::Edit(IssueEdit {
         relations,
-    }
+        ..IssueEdit::default()
+    })
+}
+
+fn edit_assignee(assignee: AssigneeChange) -> IssueChange {
+    IssueChange::Edit(IssueEdit {
+        assignee,
+        ..IssueEdit::default()
+    })
 }
 
 /// Runs one generated sequence against a fresh Store. After every step the
@@ -636,14 +732,21 @@ fn check_sequence(
             seen.fetch_add(1, Ordering::SeqCst);
         }
         let outcome = run_step(&mut store, &cwd, &step, &model);
-        if model.would_cycle(&step) {
-            prop_assert_eq!(outcome.err().map(|e| e.code), Some(ErrorCode::Invalid));
+        if let Err(code) = model.target_number(&step) {
+            prop_assert_eq!(outcome.err().map(|e| e.code), Some(code));
         } else {
             outcome?;
         }
         model = Model::apply(model, &step);
         let live = projection(&store)?;
         check_model(&live, &model)?;
+        for map in model.issues.keys() {
+            let frontier = store.frontier(&cwd, None, &map.to_string())?;
+            prop_assert_eq!(
+                frontier.iter().map(|i| i.number).collect::<Vec<_>>(),
+                model.frontier(*map)
+            );
+        }
         if matches!(
             step.event,
             Event::LabelCreated { .. } | Event::LabelEdited { .. } | Event::LabelDeleted { .. }
@@ -667,12 +770,13 @@ fn rejected_edits_and_retries_preserve_the_last_committed_issue()
     let project = store.init(&cwd, Some("Demo"), "owner")?;
     let original = store.create(project.id, "owner", "Original".into(), "Draft".into())?;
     let target = store.issue_target(&cwd, None, "Demo#1")?;
-    let edit = |title: &str, body: &str, if_revision| IssueChange::Edit {
-        title: Some(title.into()),
-        body: Some(body.into()),
-        if_revision,
-        labels: LabelChanges::default(),
-        relations: RelationEdit::default(),
+    let edit = |title: &str, body: &str, if_revision| {
+        IssueChange::Edit(IssueEdit {
+            title: Some(title.into()),
+            body: Some(body.into()),
+            if_revision,
+            ..IssueEdit::default()
+        })
     };
     for title in [" ", "one\ntwo"] {
         let rejected = store.change_issue(&target, "writer", edit(title, "Late", None));

@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    CloseReason, Error, ErrorCode, Label, LabelChanges, Result, issue::relations,
+    ActorName, CloseReason, Label, LabelChanges, Result,
+    issue::{apply_close_reason, claim::Assignment, relations},
     label::update_issue_labels,
 };
 
@@ -65,6 +66,13 @@ pub(crate) enum Event {
         id: Uuid,
         blocker: Uuid,
     },
+    IssueClaimed {
+        id: Uuid,
+    },
+    AssigneeChanged {
+        id: Uuid,
+        assignee: Option<String>,
+    },
     IssueClosed {
         id: Uuid,
         reason: CloseReason,
@@ -77,8 +85,6 @@ pub(crate) enum Event {
         id: Uuid,
         body: String,
         standalone: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        author_prefix_len: Option<usize>,
     },
 }
 
@@ -97,6 +103,8 @@ impl Event {
             | Self::IssueMoved { id, .. }
             | Self::BlockerAdded { id, .. }
             | Self::BlockerRemoved { id, .. }
+            | Self::IssueClaimed { id }
+            | Self::AssigneeChanged { id, .. }
             | Self::IssueClosed { id, .. }
             | Self::IssueReopened { id }
             | Self::CommentAdded { issue_id: id, .. } => Some(*id),
@@ -119,8 +127,9 @@ impl Event {
     }
 
     pub(crate) fn replay(tx: &Transaction<'_>) -> Result<u64> {
-        let mut select =
-            tx.prepare("SELECT seq, project_id, actor, at, payload FROM events ORDER BY seq")?;
+        let mut select = tx.prepare(
+            "SELECT seq, project_id, actor, actor_prefix_len, at, payload FROM events ORDER BY seq",
+        )?;
         let mut rows = select.query([])?;
         let mut replayed = 0;
         while let Some(row) = rows.next()? {
@@ -137,34 +146,44 @@ impl Event {
         event.apply(
             tx,
             row.get("project_id")?,
-            &row.get::<_, String>("actor")?,
+            ActorName {
+                full: &row.get::<_, String>("actor")?,
+                prefix_len: row.get("actor_prefix_len")?,
+            },
             &row.get::<_, String>("at")?,
         )
     }
 
-    pub(crate) fn record(&self, tx: &Transaction<'_>, project: Uuid, actor: &str) -> Result<()> {
-        if actor.is_empty() || actor.contains(char::is_control) {
-            return Err(Error::new(
-                ErrorCode::Invalid,
-                "An Actor must be nonempty and contain no control characters.",
-            )
-            .with_hint("Pass a single-line name with --actor or set BIRKA_ACTOR."));
-        }
+    pub(crate) fn record<'a>(
+        &self,
+        tx: &Transaction<'_>,
+        project: Uuid,
+        actor: impl Into<ActorName<'a>>,
+    ) -> Result<()> {
+        let actor = actor.into();
+        actor.validate("Pass a single-line name with --actor or set BIRKA_ACTOR.")?;
         let at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         tx.execute(
-            "INSERT INTO events (id, project_id, at, actor, payload) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO events (id, project_id, at, actor, actor_prefix_len, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 Uuid::now_v7(),
                 project,
                 at,
-                actor,
+                actor.full,
+                actor.prefix_len,
                 serde_json::to_string(self)?
             ],
         )?;
         self.apply(tx, project, actor, &at)
     }
 
-    fn apply(&self, tx: &Transaction<'_>, project: Uuid, actor: &str, at: &str) -> Result<()> {
+    fn apply(
+        &self,
+        tx: &Transaction<'_>,
+        project: Uuid,
+        actor: ActorName<'_>,
+        at: &str,
+    ) -> Result<()> {
         match self {
             Self::ProjectCreated { name } => {
                 tx.execute(
@@ -191,7 +210,7 @@ impl Event {
                 tx.execute(
                     "INSERT INTO issues (id, project_id, number, title, body, author, created_at, updated_at, revision)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 1)",
-                    params![id, project, number, title, body, actor, at],
+                    params![id, project, number, title, body, actor.full, at],
                 )?;
                 update_issue_labels(tx, project, *id, labels, &[])?;
             }
@@ -232,34 +251,27 @@ impl Event {
                 )?;
                 touch_issue(tx, project, *id, at)?;
             }
+            Self::IssueClaimed { id } => {
+                Assignment::Claim(actor).apply(tx, project, *id, at)?;
+            }
+            Self::AssigneeChanged { id, assignee } => {
+                Assignment::Edit(assignee.as_deref()).apply(tx, project, *id, at)?;
+            }
             Self::IssueClosed { id, reason } => {
-                tx.query_row(
-                    "UPDATE issues SET close_reason = ?3, closed_at = ?4, updated_at = ?4
-                     WHERE project_id = ?1 AND id = ?2 RETURNING id",
-                    params![project, id, reason.as_str(), at],
-                    |_| Ok(()),
-                )?;
+                apply_close_reason(tx, project, *id, Some(*reason), at)?;
             }
-            Self::IssueReopened { id } => {
-                tx.query_row(
-                    "UPDATE issues SET close_reason = NULL, closed_at = NULL, assignee = NULL,
-                     claimed_at = NULL, updated_at = ?3 WHERE project_id = ?1 AND id = ?2 RETURNING id",
-                    params![project, id, at],
-                    |_| Ok(()),
-                )?;
-            }
+            Self::IssueReopened { id } => apply_close_reason(tx, project, *id, None, at)?,
             Self::CommentAdded {
                 issue_id,
                 id,
                 body,
                 standalone,
-                author_prefix_len,
             } => {
                 touch_issue(tx, project, *issue_id, at)?;
                 tx.execute(
                     "INSERT INTO comments (id, issue_id, author, at, body, standalone, author_prefix_len)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![id, issue_id, actor, at, body, standalone, author_prefix_len],
+                    params![id, issue_id, actor.full, at, body, standalone, actor.prefix_len],
                 )?;
             }
         }

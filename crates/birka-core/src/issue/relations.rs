@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 use super::{Blocker, ChildIssue, Issue, IssueKey, IssueRef, issue_state, not_found};
-use crate::{Error, ErrorCode, Result, event::Event, project::project_by_name};
+use crate::{ActorName, Error, ErrorCode, Result, event::Event, project::project_by_name};
 
 #[derive(Clone, Debug, Default)]
 pub enum ParentChange {
@@ -27,7 +27,7 @@ impl RelationEdit {
         &self,
         tx: &Transaction<'_>,
         project: Uuid,
-        actor: &str,
+        actor: ActorName<'_>,
         id: Uuid,
         parent: Option<Uuid>,
     ) -> Result<()> {
@@ -70,7 +70,7 @@ fn other_project() -> Error {
     .with_hint("Check the selected Project with birka project current and pass an Issue from it.")
 }
 
-fn related_id(conn: &Connection, project: Uuid, reference: &str) -> Result<Uuid> {
+pub(super) fn related_id(conn: &Connection, project: Uuid, reference: &str) -> Result<Uuid> {
     let (qualifier, key) = IssueKey::parse(reference)?;
     if let Some(name) = qualifier
         && project_by_name(conn, name)?.id != project
@@ -133,7 +133,7 @@ fn last_position(conn: &Connection, parent: Uuid) -> rusqlite::Result<i64> {
 pub(super) fn move_child(
     tx: &Transaction<'_>,
     project: Uuid,
-    actor: &str,
+    actor: ActorName<'_>,
     issue: &Issue,
     to: &MoveTo,
 ) -> Result<()> {
@@ -334,7 +334,7 @@ pub(super) fn blockers(conn: &Connection, issue: Uuid) -> rusqlite::Result<(Vec<
 fn edit_blockers(
     tx: &Transaction<'_>,
     project: Uuid,
-    actor: &str,
+    actor: ActorName<'_>,
     id: Uuid,
     add: &[String],
     remove: &[String],

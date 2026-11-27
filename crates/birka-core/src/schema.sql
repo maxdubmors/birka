@@ -35,6 +35,7 @@ CREATE TABLE issues (
     close_reason TEXT CHECK (close_reason IN ('completed', 'not_planned')),
     closed_at    TEXT,
     assignee     TEXT,
+    assignee_prefix_len INTEGER,
     claimed_at   TEXT,
     parent_id    BLOB REFERENCES issues(id),
     position     INTEGER,
@@ -85,6 +86,7 @@ CREATE TABLE events (
     project_id BLOB NOT NULL,
     at         TEXT NOT NULL,
     actor      TEXT NOT NULL,
+    actor_prefix_len INTEGER,
     payload    TEXT NOT NULL
 );
 -- Within each Project the index is ordered by rowid (the Store sequence).

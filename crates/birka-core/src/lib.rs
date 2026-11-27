@@ -19,8 +19,8 @@ pub use context::data_dir;
 pub use error::{Error, ErrorCode, Result};
 pub use history::{HistoryEvent, HistoryKind, HistoryQuery};
 pub use issue::{
-    Blocker, ChildIssue, CloseReason, Comment, ExternalRef, Issue, IssueChange, IssueRef,
-    IssueTarget, MoveTo, ParentChange, RelationEdit,
+    AssigneeChange, Blocker, ChildIssue, ClaimTarget, CloseReason, Comment, ExternalRef, Issue,
+    IssueChange, IssueEdit, IssueRef, IssueTarget, MoveTo, ParentChange, RelationEdit,
 };
 pub use label::{Label, LabelChanges, LabelEdit};
 pub use project::{CurrentProject, ProjectOverride, ProjectSource, ProjectWithBindings};
