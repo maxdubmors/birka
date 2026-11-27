@@ -4,10 +4,27 @@ use std::{
     path::Path,
 };
 
-use birka::terminal_text;
-use birka_core::{Error, ErrorCode, ImportPlan, Result};
+use birka::{ImportSource, terminal_text};
+use birka_core::{Error, ErrorCode, ImportInput, ImportPlan, Result};
 
-pub(super) fn open(path: &Path) -> Result<Box<dyn BufRead>> {
+mod scratch;
+
+pub(super) struct Input {
+    pub snapshot: ImportInput<Box<dyn BufRead>>,
+    pub warnings: Vec<String>,
+}
+
+pub(super) fn read(path: &Path, from: Option<ImportSource>, actor: &str) -> Result<Input> {
+    match from {
+        Some(ImportSource::Scratch) => scratch::read(path, actor),
+        None => Ok(Input {
+            snapshot: open(path)?.into(),
+            warnings: Vec::new(),
+        }),
+    }
+}
+
+fn open(path: &Path) -> Result<Box<dyn BufRead>> {
     if path == Path::new("-") {
         return Ok(Box::new(io::stdin().lock()));
     }

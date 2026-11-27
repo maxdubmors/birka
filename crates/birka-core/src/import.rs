@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, io::Read, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Read,
+    path::Path,
+};
 
 use rusqlite::{Transaction, TransactionBehavior};
 use schemars::JsonSchema;
@@ -8,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     ActorName, Error, ErrorCode, Label, ProjectOverride, Result, Store,
     event::{Event, EventWriter, StoreTime},
-    label::find_label,
+    label::{find_label, name_key},
     project::resolve_project,
 };
 
@@ -27,7 +31,7 @@ fn invalid(message: impl Into<String>) -> Error {
 }
 
 const LABELS_HINT: &str = "Check the Issue's labels or declare the missing Label in the snapshot's top-level labels array.";
-const RELATIONS_HINT: &str = "Correct parent, position or blocked_by on the Issue in the snapshot.";
+const RELATIONS_HINT: &str = "Correct parent, position or blocked_by on the Issue in the snapshot. For --from scratch, check the source Markdown files for invalid Blocked by: lines.";
 
 /// Points a graph or Label rule violation at the snapshot field to correct.
 fn snapshot_hint(error: Error, hint: &str) -> Error {
@@ -53,6 +57,19 @@ pub struct ImportPlan {
     pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mapping: Option<BTreeMap<String, i64>>,
+}
+
+/// A snapshot can declare its Project's vocabulary, or derive Labels solely
+/// from its Issues. Derived Labels only enter the Store with a new Issue.
+pub enum ImportInput<R> {
+    ProjectLabels(R),
+    IssueLabels(R),
+}
+
+impl<R: Read> From<R> for ImportInput<R> {
+    fn from(reader: R) -> Self {
+        Self::ProjectLabels(reader)
+    }
 }
 
 struct ImportRun<'conn> {
@@ -119,15 +136,19 @@ impl Store {
     ///
     /// # Errors
     /// Returns an error for a missing Project, invalid snapshot, number conflict or Store failure.
-    pub fn import(
+    pub fn import<R: Read>(
         &self,
         cwd: &Path,
         project: Option<&str>,
         actor: ActorName<'_>,
-        input: impl Read,
+        input: impl Into<ImportInput<R>>,
         dry_run: bool,
     ) -> Result<ImportPlan> {
-        let snapshot = Snapshot::read(input)?;
+        let (reader, issue_labels) = match input.into() {
+            ImportInput::ProjectLabels(reader) => (reader, false),
+            ImportInput::IssueLabels(reader) => (reader, true),
+        };
+        let mut snapshot = Snapshot::read(reader)?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
         let selected = ProjectOverride::select(project, None);
         let project = resolve_project(&tx, cwd, selected, &self.root_rules)?
@@ -139,6 +160,16 @@ impl Store {
             id: Uuid::now_v7(),
         };
         let entries = run.allocate(&snapshot.issues)?;
+        if issue_labels {
+            let needed: BTreeSet<_> = entries
+                .iter()
+                .filter(|e| e.create)
+                .flat_map(|e| e.source.labels.iter().map(|name| name_key(name)))
+                .collect();
+            snapshot
+                .labels
+                .retain(|label| needed.contains(&name_key(&label.name)));
+        }
         let at = StoreTime::now();
         let mut plan = ImportPlan {
             labels: run.create_labels(snapshot.labels, actor, &at)?,

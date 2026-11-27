@@ -42,7 +42,7 @@ pub use binding::Binding;
 pub use context::data_dir;
 pub use error::{Error, ErrorCode, Result};
 pub use history::{HistoryEvent, HistoryKind, HistoryQuery};
-pub use import::ImportPlan;
+pub use import::{ImportInput, ImportPlan};
 pub use issue::{
     AssigneeChange, AssigneeFilter, Blocker, ChildIssue, ClaimTarget, CloseReason, Comment,
     ExternalRef, Issue, IssueChange, IssueEdit, IssueFields, IssueRef, IssueSelector, IssueTarget,
