@@ -183,13 +183,8 @@ impl Document {
         Metadata::Applied
     }
 
-    fn comment_list(
-        &mut self,
-        heading: &str,
-        section: &str,
-        key: &str,
-        warnings: &mut Vec<String>,
-    ) {
+    /// Takes each list item as a comment and returns the rest of the section.
+    fn comment_list(&mut self, section: &str) -> String {
         let mut remaining = String::new();
         let mut cursor = 0;
         for (tag, span) in tags_at(section, 1) {
@@ -208,13 +203,35 @@ impl Document {
             }
         }
         remaining.push_str(&section[cursor..]);
-        if !remaining.trim().is_empty() {
-            self.body.push_str(heading);
-            self.body.push_str(&remaining);
-            warnings.push(format!(
-                "{key}: kept text outside comment items under ## Comments."
-            ));
+        remaining
+    }
+}
+
+/// Reassembles the body from the blocks that stay. Blank lines next to a
+/// removed block leave with it, so a stripped header leaves no gap.
+#[derive(Default)]
+struct Body<'a> {
+    text: String,
+    gap: &'a str,
+}
+
+impl<'a> Body<'a> {
+    /// Text between blocks is blank lines or Markdown that must stay, such as
+    /// link reference definitions.
+    fn between(&mut self, text: &'a str) {
+        if !text.trim().is_empty() {
+            self.keep(text);
+        } else if !text.is_empty() {
+            self.gap = text;
         }
+    }
+
+    fn keep(&mut self, text: &str) {
+        if !self.text.is_empty() {
+            self.text.push_str(self.gap);
+        }
+        self.gap = "";
+        self.text.push_str(text);
     }
 }
 
@@ -227,13 +244,15 @@ pub(super) fn parse(
 ) -> Document {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut doc = Document::default();
+    let mut body = Body::default();
     let mut header = true;
     let mut unknown_metadata = false;
     let mut cursor = 0;
     let mut blocks = tags_at(source, 0).peekable();
     while let Some((tag, span)) = blocks.next() {
-        doc.body.push_str(&source[cursor..span.start]);
+        body.between(&source[cursor..span.start]);
         let raw = &source[span.clone()];
+        cursor = span.end;
         match tag {
             Tag::Heading {
                 level: HeadingLevel::H1,
@@ -269,32 +288,42 @@ pub(super) fn parse(
                         doc.comments.push(answer.into());
                     }
                 } else {
-                    doc.comment_list(raw, section, key, warnings);
+                    let remaining = doc.comment_list(section);
+                    if !remaining.trim().is_empty() {
+                        body.keep(raw);
+                        body.keep(&remaining);
+                        warnings.push(format!(
+                            "{key}: kept text outside comment items under ## Comments."
+                        ));
+                    }
                 }
-                continue;
             }
             Tag::Heading { .. } => {
                 header = false;
-                doc.body.push_str(raw);
+                body.keep(raw);
             }
             Tag::Paragraph if header => {
+                let mut kept = String::new();
                 for line in header_lines(raw) {
                     match doc.metadata(line, tickets) {
                         Metadata::Applied => {}
-                        Metadata::Absent => doc.body.push_str(line),
+                        Metadata::Absent => kept.push_str(line),
                         Metadata::Unrecognized => {
                             unknown_metadata = true;
-                            doc.body.push_str(line);
+                            kept.push_str(line);
                             warnings.push(format!("{key}: unrecognized {}", line.trim()));
                         }
                     }
                 }
+                if !kept.is_empty() {
+                    body.keep(&kept);
+                }
             }
-            _ => doc.body.push_str(raw),
+            _ => body.keep(raw),
         }
-        cursor = span.end;
     }
-    doc.body.push_str(&source[cursor..]);
+    body.between(&source[cursor..]);
+    doc.body = body.text;
     if doc.title.is_empty() {
         doc.title = fallback.into();
     }

@@ -187,6 +187,35 @@ fn scratch_headers_set_state_and_labels_and_preserve_unrecognized_markdown() -> 
     Ok(())
 }
 
+// The ticket follows `<local-ticket-template>` from mattpocock-skills 1.3.1
+// `skills/engineering/to-tickets/SKILL.md`.
+#[test]
+fn removed_header_paragraphs_and_sections_leave_no_blank_gaps() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    call(&sandbox, &["init", "Demo"])?;
+    file(&sandbox, ".scratch/feat/spec.md", "# Feature\n")?;
+    file(
+        &sandbox,
+        ".scratch/feat/issues/01-first.md",
+        concat!(
+            "# 01: First\n\n",
+            "**What to build:** the thing.\n\n",
+            "**Blocked by:** None (can start immediately)\n\n",
+            "**Status:** ready-for-agent\n\n",
+            "- [ ] Criterion\n\n",
+            "## Answer\n\nDone.\n\n",
+            "## Notes\n\nLast\n",
+        ),
+    )?;
+    call(&sandbox, &["import", "--from", "scratch", ".scratch"])?;
+    let issue = call(&sandbox, &["view", "2"])?;
+    assert_eq!(
+        text(&issue, "body")?,
+        "**What to build:** the thing.\n\n- [ ] Criterion\n\n## Notes\n\nLast\n"
+    );
+    Ok(())
+}
+
 #[test]
 fn blockers_resolve_within_an_effort_including_forward_and_previously_imported_tickets()
 -> TestResult {
@@ -342,6 +371,20 @@ fn out_of_scope_concepts_import_as_closed_independent_issues() -> TestResult {
         assert_eq!(issue.get("parent"), Some(&Value::Null));
         assert_eq!(text(issue, "closed_at")?, text(issue, "created_at")?);
     }
+    Ok(())
+}
+
+#[test]
+fn source_references_start_with_the_name_of_the_imported_directory() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    call(&sandbox, &["init", "Demo"])?;
+    file(&sandbox, "plans/effort/spec.md", "# Planned")?;
+    file(&sandbox, ".out-of-scope/rejected.md", "# Rejected")?;
+    let plan = call(&sandbox, &["import", "--from", "scratch", "plans"])?;
+    assert_eq!(
+        plan.get("created"),
+        Some(&json!([{"ref":"plans/effort/spec.md","number":1}]))
+    );
     Ok(())
 }
 

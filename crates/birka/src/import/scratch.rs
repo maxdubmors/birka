@@ -94,13 +94,24 @@ fn skip_file(warnings: &mut Vec<String>, file: &SourceFile) {
     warnings.push(format!("Skipped Markdown file: {}", file.key));
 }
 
-fn markdown_files(dir: &Path, prefix: &str, warnings: &mut Vec<String>) -> Result<Vec<SourceFile>> {
+/// Lists Markdown files under `dir` with paths relative to it. A file's key
+/// starts with the directory's own name, so it does not depend on where the
+/// checkout lives or how the path was spelled.
+fn markdown_files(
+    dir: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<(Vec<String>, SourceFile)>> {
     if !dir.is_dir() {
         return Err(source_error(format!(
             "Expected a directory at {}.",
             dir.display()
         )));
     }
+    let non_utf8 = |path: &Path| source_error(format!("Non-UTF-8 path at {}.", path.display()));
+    let name = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| non_utf8(dir))?;
     let mut files = Vec::new();
     for entry in WalkDir::new(dir).min_depth(1).sort_by_file_name() {
         let entry = entry.map_err(source_error)?;
@@ -108,17 +119,19 @@ fn markdown_files(dir: &Path, prefix: &str, warnings: &mut Vec<String>) -> Resul
         if path.extension().is_none_or(|ext| ext != "md") || entry.file_type().is_dir() {
             continue;
         }
-        let relative = path
+        let parts = path
             .strip_prefix(dir)
             .map_err(source_error)?
-            .to_str()
-            .ok_or_else(|| source_error(format!("Non-UTF-8 filename at {}.", path.display())))?;
+            .iter()
+            .map(|part| part.to_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| non_utf8(path))?;
         let file = SourceFile {
             path: path.into(),
-            key: format!("{prefix}/{relative}"),
+            key: format!("{name}/{}", parts.join("/")),
         };
         if entry.file_type().is_file() {
-            files.push(file);
+            files.push((parts, file));
         } else {
             skip_file(warnings, &file);
         }
@@ -135,8 +148,8 @@ fn discover(dir: &Path, warnings: &mut Vec<String>) -> Result<Layout> {
         let rejected = dir.with_file_name(".out-of-scope");
         match fs::symlink_metadata(&rejected) {
             Ok(_) => {
-                for file in markdown_files(&rejected, ".out-of-scope", warnings)? {
-                    if file.path.parent() == Some(&rejected) {
+                for (parts, file) in markdown_files(&rejected, warnings)? {
+                    if parts.len() == 1 {
                         layout.out_of_scope.push(file);
                     } else {
                         skip_file(warnings, &file);
@@ -147,24 +160,25 @@ fn discover(dir: &Path, warnings: &mut Vec<String>) -> Result<Layout> {
             Err(error) => return Err(source_error(format!("{}: {error}", rejected.display()))),
         }
     }
-    for file in markdown_files(&dir, ".scratch", warnings)? {
-        let relative = file.key.strip_prefix(".scratch/").unwrap_or(&file.key);
-        let Some((effort, rest)) = relative.split_once('/') else {
-            skip_file(warnings, &file);
-            continue;
+    for (parts, file) in markdown_files(&dir, warnings)? {
+        let (effort, rest) = match parts.as_slice() {
+            [effort, rest @ ..] if !rest.is_empty() => (effort, rest),
+            _ => {
+                skip_file(warnings, &file);
+                continue;
+            }
         };
-        let effort = layout.efforts.entry(effort.to_owned()).or_default();
+        let effort = layout.efforts.entry(effort.clone()).or_default();
         match rest {
-            "map.md" => effort.map = Some(file),
-            "spec.md" => effort.spec = Some(file),
-            _ => match rest
-                .strip_prefix("issues/")
-                .filter(|s| !s.contains('/'))
-                .and_then(ticket_number)
+            [name] if name == "map.md" => effort.map = Some(file),
+            [name] if name == "spec.md" => effort.spec = Some(file),
+            [dir, name]
+                if dir == "issues"
+                    && let Some(n) = ticket_number(name) =>
             {
-                Some(n) => effort.tickets.by_number.entry(n).or_default().push(file),
-                None => skip_file(warnings, &file),
-            },
+                effort.tickets.by_number.entry(n).or_default().push(file);
+            }
+            _ => skip_file(warnings, &file),
         }
     }
     Ok(layout)
