@@ -15,9 +15,10 @@ use birka::{
     report, terminal_text,
 };
 use birka_core::{
-    ActorCandidate, ActorName, ActorResolution, Binding, Comment, Error, ErrorCode, Issue,
-    IssueChange, IssueFields, Label, LabelChanges, LabelEdit, ParentChange, ProjectOverride,
-    ProjectSource, RelationEdit, Result, Store, config::Config,
+    ActorCandidate, ActorName, ActorResolution, AssigneeChange, Binding, ClaimTarget, Comment,
+    Error, ErrorCode, Issue, IssueChange, IssueEdit, IssueFields, Label, LabelChanges, LabelEdit,
+    ListQuery, ParentChange, ProjectOverride, ProjectSource, RelationEdit, Result, Store,
+    config::Config,
 };
 use clap::Parser;
 
@@ -30,9 +31,22 @@ fn change_issue(
 ) -> Result<Issue> {
     let resolve = |reference: &str| store.issue_target(cwd, project, reference);
     let (target, change) = match command {
+        ChangeCommand::Claim { reference, next } => {
+            let target = reference
+                .as_deref()
+                .map(ClaimTarget::Issue)
+                .or(next.map(ClaimTarget::Next))
+                .ok_or_else(|| {
+                    Error::new(ErrorCode::Usage, "A Claim target is required.")
+                        .with_hint("Pass an Issue number or --next <map>.")
+                })?;
+            return store.claim(cwd, project, target, actor);
+        }
         ChangeCommand::Edit {
             reference,
             title,
+            assignee,
+            no_assignee,
             body,
             if_revision,
             add_label,
@@ -46,8 +60,13 @@ fn change_issue(
             let body = body::read(body, || Ok(target.read(store)?.fields.body))?;
             (
                 target,
-                IssueChange::Edit {
+                IssueChange::Edit(IssueEdit {
                     title,
+                    assignee: if no_assignee {
+                        AssigneeChange::Clear
+                    } else {
+                        assignee.map_or(AssigneeChange::Keep, AssigneeChange::Set)
+                    },
                     body,
                     if_revision,
                     labels: LabelChanges {
@@ -63,7 +82,7 @@ fn change_issue(
                         add_blocked_by,
                         remove_blocked_by,
                     },
-                },
+                }),
             )
         }
         ChangeCommand::Move { reference, to } => {
@@ -203,31 +222,30 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
         } => {
             let mut store = open_store()?;
             let project = store.project(cwd, project)?;
-            let actor = resolve_actor()?.selected.actor;
+            let actor = resolve_actor()?.selected;
             let body = body::read_new(body)?;
             let relations = RelationEdit {
                 parent: parent.map_or(ParentChange::Keep, ParentChange::Set),
                 add_blocked_by: blocked_by,
                 ..RelationEdit::default()
             };
-            Response::Issue(Box::new(
-                store.create_with(project, &actor, title, body, &labels, &relations)?,
-            ))
+            let issue =
+                store.create_with(project, actor.name(), title, body, &labels, &relations)?;
+            Response::Issue(Box::new(issue))
         }
         Command::Change(command) => {
             let actor = resolve_actor()?.selected;
-            Response::Issue(Box::new(change_issue(
-                &mut open_store()?,
-                cwd,
-                project,
-                actor.name(),
-                command,
-            )?))
+            let issue = change_issue(&mut open_store()?, cwd, project, actor.name(), command)?;
+            Response::Issue(Box::new(issue))
         }
         Command::View { reference } => {
             Response::Issue(Box::new(open_store()?.view(cwd, project, &reference)?))
         }
         Command::List(args) => Response::Issues(open_store()?.list(cwd, project, &args.into())?),
+        Command::Frontier { map } => {
+            let frontier = ListQuery::frontier(map);
+            Response::Issues(open_store()?.list(cwd, project, &frontier)?)
+        }
         Command::History(args) => {
             let query = args.query(cli.json)?;
             Response::History(open_store()?.history(cwd, project, query)?)
@@ -284,6 +302,9 @@ fn write_issue_heading(
 
 fn write_issue(out: &mut impl Write, i: &Issue, cyan: &str, reset: &str) -> io::Result<()> {
     write_issue_heading(out, i, cyan, reset)?;
+    if let (Some(assignee), Some(at)) = (i.assignee_name(), &i.claimed_at) {
+        writeln!(out, "Assignee: {} (since {at})", assignee.short())?;
+    }
     if !i.labels.is_empty() {
         writeln!(out, "Labels: {}", i.labels.join(", "))?;
     }

@@ -1,8 +1,9 @@
 use std::{path::Path, str::FromStr};
 
-use rusqlite::{TransactionBehavior, params_from_iter, types::Value};
+use rusqlite::{Connection, TransactionBehavior, params_from_iter, types::Value};
 use serde::Serialize;
 use unicase::UniCase;
+use uuid::Uuid;
 
 use super::{Comment, IssueFields, IssueSelector, PROJECT_ISSUES, comments, relations::related_id};
 use crate::{
@@ -109,23 +110,51 @@ impl Store {
         query: &ListQuery,
     ) -> Result<Vec<ListedIssue>> {
         let tx = self.transaction(TransactionBehavior::Deferred)?;
+        let project = self.selected_project(&tx, cwd, project)?;
+        query.select(&tx, project)
+    }
+
+    pub(super) fn selected_project(
+        &self,
+        conn: &Connection,
+        cwd: &Path,
+        project: Option<&str>,
+    ) -> Result<Uuid> {
         let selected = ProjectOverride::select(project, None);
-        let project = resolve_project(&tx, cwd, selected, &self.root_rules)?
+        Ok(resolve_project(conn, cwd, selected, &self.root_rules)?
             .project
-            .id;
+            .id)
+    }
+}
+
+impl ListQuery {
+    /// Selects the Frontier of `map`: its open, unassigned children without
+    /// open blockers, in position order.
+    #[must_use]
+    pub fn frontier(map: IssueSelector) -> Self {
+        Self {
+            parent: Some(map),
+            assignee: AssigneeFilter::Unassigned,
+            blocked: Some(false),
+            ..Self::default()
+        }
+    }
+
+    /// Runs the query inside the caller's transaction, so a writer can act on the snapshot it read.
+    pub(super) fn select(&self, tx: &Connection, project: Uuid) -> Result<Vec<ListedIssue>> {
         // ?1 is the Project in PROJECT_ISSUES. Every other value takes the next number.
         let mut values = vec![Value::from(project)];
         let mut bind = |value: Value| {
             values.push(value);
             format!("?{}", values.len())
         };
-        let mut filters = vec![query.state.condition().to_owned()];
-        match &query.labels {
+        let mut filters = vec![self.state.condition().to_owned()];
+        match &self.labels {
             LabelFilter::Unlabeled => filters
                 .push(" AND NOT EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id)".into()),
             LabelFilter::AllOf(names) if !names.is_empty() => {
                 // Resolving first rejects unknown spellings and merges repeated ones.
-                let labels = resolve_names(&tx, project, names)?;
+                let labels = resolve_names(tx, project, names)?;
                 let slots: Vec<_> = labels.iter().map(|l| bind(name_key(l).into())).collect();
                 filters.push(format!(
                     " AND i.id IN (SELECT issue_id FROM issue_labels
@@ -137,29 +166,29 @@ impl Store {
             }
             LabelFilter::AllOf(_) => {}
         }
-        match &query.assignee {
+        match &self.assignee {
             AssigneeFilter::Any => {}
             AssigneeFilter::Unassigned => filters.push(" AND i.assignee IS NULL".into()),
             AssigneeFilter::Actor(actor) => {
                 filters.push(format!(" AND i.assignee = {}", bind(actor.clone().into())));
             }
         }
-        if let Some(blocked) = query.blocked {
+        if let Some(blocked) = self.blocked {
             filters.push(format!(
                 " AND {}EXISTS (SELECT 1 FROM blocker_states b WHERE b.issue_id = i.id AND b.is_open)",
                 if blocked { "" } else { "NOT " },
             ));
         }
-        if let Some(search) = &query.search {
+        if let Some(search) = &self.search {
             let needle = bind(UniCase::new(search).to_folded_case().into());
             filters.push(format!(
                 " AND (instr(birka_casefold(i.title), {needle}) > 0
                  OR instr(birka_casefold(i.body), {needle}) > 0)"
             ));
         }
-        let order = match &query.parent {
+        let order = match &self.parent {
             Some(parent) => {
-                let parent = bind(related_id(&tx, project, parent)?.into());
+                let parent = bind(related_id(tx, project, parent)?.into());
                 filters.push(format!(" AND i.parent_id = {parent}"));
                 "i.position"
             }
@@ -169,16 +198,13 @@ impl Store {
         let mut select = tx.prepare(&sql)?;
         Ok(select
             .query_map(params_from_iter(values), |row| {
-                let fields = IssueFields::from_row(row)?.with_blockers(&tx)?;
+                let fields = IssueFields::from_row(row)?.with_blockers(tx)?;
                 Ok(ListedIssue {
-                    comments: query
-                        .comments
-                        .then(|| comments(&tx, fields.id))
-                        .transpose()?,
+                    comments: self.comments.then(|| comments(tx, fields.id)).transpose()?,
                     fields,
                 })
             })?
-            .take(query.limit.unwrap_or(usize::MAX))
+            .take(self.limit.unwrap_or(usize::MAX))
             .collect::<rusqlite::Result<_>>()?)
     }
 }

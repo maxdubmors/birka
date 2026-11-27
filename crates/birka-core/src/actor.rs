@@ -63,6 +63,17 @@ impl<'a, S: AsRef<str> + ?Sized> From<&'a S> for ActorName<'a> {
 }
 
 impl ActorName<'_> {
+    pub(crate) fn validate(self, hint: &str) -> Result<()> {
+        if self.full.is_empty() || self.full.contains(char::is_control) {
+            return Err(Error::new(
+                ErrorCode::Invalid,
+                "An Actor must be nonempty and contain no control characters.",
+            )
+            .with_hint(hint));
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn short(self) -> String {
         let actor = self.full;

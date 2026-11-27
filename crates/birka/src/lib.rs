@@ -78,6 +78,8 @@ pub enum Command {
     View { reference: String },
     /// List matching Issues in the selected Project.
     List(ListArgs),
+    /// List the map's open, unassigned children without open blockers, in position order.
+    Frontier { map: IssueSelector },
     /// Show an Issue's history or read the event feed after a cursor.
     History(HistoryArgs),
     /// Inspect and maintain the Store.
@@ -190,11 +192,29 @@ impl HistoryArgs {
 
 #[derive(Subcommand)]
 pub enum ChangeCommand {
-    /// Change an Issue's content, Labels or relations.
+    /// Claim an open, unassigned Issue for the current Actor.
+    Claim {
+        #[arg(
+            required_unless_present = "next",
+            conflicts_with = "next",
+            value_name = "ISSUE"
+        )]
+        reference: Option<String>,
+        /// Take the first Issue in this map's Frontier.
+        #[arg(long, value_name = "MAP")]
+        next: Option<IssueSelector>,
+    },
+    /// Change an Issue's content, assignee, Labels or relations.
     Edit {
         reference: String,
-        #[arg(long, required_unless_present_any = ["BodyArgs", "add_label", "remove_label", "parent", "no_parent", "add_blocked_by", "remove_blocked_by"])]
+        #[arg(long, required_unless_present_any = ["BodyArgs", "assignee", "no_assignee", "add_label", "remove_label", "parent", "no_parent", "add_blocked_by", "remove_blocked_by"])]
         title: Option<String>,
+        /// Assign this Issue to the named Actor.
+        #[arg(long, value_name = "ACTOR", conflicts_with = "no_assignee", value_parser = NonEmptyStringValueParser::new())]
+        assignee: Option<String>,
+        /// Release the current assignment.
+        #[arg(long)]
+        no_assignee: bool,
         #[command(flatten)]
         body: BodyArgs,
         /// Attach a Project Label (repeatable).

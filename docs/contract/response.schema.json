@@ -1437,6 +1437,73 @@
               },
               "kind": {
                 "type": "string",
+                "const": "issue_claimed"
+              }
+            },
+            "required": [
+              "kind",
+              "issue"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "assignee": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "assignee_changed"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "assignee"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id",
+                  "number"
+                ]
+              },
+              "kind": {
+                "type": "string",
                 "const": "issue_closed"
               },
               "reason": {

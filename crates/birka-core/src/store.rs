@@ -11,7 +11,7 @@ use unicase::UniCase;
 use uuid::Uuid;
 
 use crate::{
-    Error, ErrorCode, Issue, Result,
+    ActorName, Error, ErrorCode, Issue, Result,
     config::RootRule,
     event::Event,
     filesystem::Filesystem,
@@ -247,15 +247,16 @@ impl Store {
     /// # Errors
     /// Returns an error for an invalid Issue, an unknown Label, an invalid
     /// relation or a Store failure.
-    pub fn create_with(
+    pub fn create_with<'a>(
         &mut self,
         project: Uuid,
-        actor: &str,
+        actor: impl Into<ActorName<'a>>,
         title: String,
         body: String,
         labels: &[String],
         relations: &RelationEdit,
     ) -> Result<Issue> {
+        let actor = actor.into();
         validate_title(&title)?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
         let labels = resolve_names(&tx, project, labels)?.into_iter().collect();

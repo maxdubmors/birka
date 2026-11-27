@@ -6,8 +6,8 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
-    CloseReason, IssueRef, IssueTarget, Label, LabelChanges, ProjectOverride, Result, Store,
-    event::Event, project::resolve_project,
+    ActorName, CloseReason, IssueRef, IssueTarget, Label, LabelChanges, ProjectOverride, Result,
+    Store, event::Event, project::resolve_project,
 };
 
 #[cfg(test)]
@@ -26,10 +26,22 @@ pub struct HistoryEvent {
     pub seq: i64,
     pub at: String,
     pub actor: String,
+    #[serde(skip)]
+    actor_prefix_len: Option<usize>,
     /// The Project UUID stays the same across renames.
     pub project: Uuid,
     #[serde(flatten)]
     pub kind: HistoryKind,
+}
+
+impl HistoryEvent {
+    #[must_use]
+    pub fn actor_name(&self) -> ActorName<'_> {
+        ActorName {
+            full: &self.actor,
+            prefix_len: self.actor_prefix_len,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize, JsonSchema)]
@@ -87,6 +99,13 @@ pub enum HistoryKind {
     BlockerRemoved {
         issue: IssueRef,
         blocker: IssueRef,
+    },
+    IssueClaimed {
+        issue: IssueRef,
+    },
+    AssigneeChanged {
+        issue: IssueRef,
+        assignee: Option<String>,
     },
     IssueClosed {
         issue: IssueRef,
@@ -170,6 +189,11 @@ impl HistoryKind {
                 issue: issue(id)?,
                 blocker: issue(blocker)?,
             },
+            Event::IssueClaimed { id } => Self::IssueClaimed { issue: issue(id)? },
+            Event::AssigneeChanged { id, assignee } => Self::AssigneeChanged {
+                issue: issue(id)?,
+                assignee,
+            },
             Event::IssueClosed { id, reason } => Self::IssueClosed {
                 issue: issue(id)?,
                 reason,
@@ -196,7 +220,7 @@ fn read_events(
 ) -> Result<Vec<HistoryEvent>> {
     let mut numbers = conn.prepare("SELECT number FROM issues WHERE id = ?1")?;
     let mut select = conn.prepare(&format!(
-        "SELECT seq, at, actor, project_id, payload FROM events WHERE {predicate} ORDER BY seq"
+        "SELECT seq, at, actor, actor_prefix_len, project_id, payload FROM events WHERE {predicate} ORDER BY seq"
     ))?;
     let mut rows = select.query(params)?;
     let mut events = Vec::new();
@@ -210,6 +234,7 @@ fn read_events(
             seq: row.get("seq")?,
             at: row.get("at")?,
             actor: row.get("actor")?,
+            actor_prefix_len: row.get("actor_prefix_len")?,
             project: row.get("project_id")?,
             kind,
         });

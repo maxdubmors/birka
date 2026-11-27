@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use super::edit_relations;
 use crate::{
-    CloseReason, ErrorCode, Issue, IssueChange, LabelChanges, MoveTo, ParentChange, RelationEdit,
-    Store, event::Event,
+    CloseReason, ErrorCode, Issue, IssueChange, IssueEdit, LabelChanges, MoveTo, ParentChange,
+    RelationEdit, Store, event::Event,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -256,13 +256,12 @@ fn failed_relations_roll_back_content_parent_blockers_and_number_allocation() ->
             add_blocked_by: add.into_iter().map(str::to_owned).collect(),
             remove_blocked_by: remove.into_iter().map(str::to_owned).collect(),
         };
-        let change = IssueChange::Edit {
+        let change = IssueChange::Edit(IssueEdit {
             title: Some("Lost".into()),
-            body: None,
             if_revision: Some(1),
-            labels: LabelChanges::default(),
             relations,
-        };
+            ..IssueEdit::default()
+        });
         assert_eq!(
             store
                 .change_issue(target, "actor", change)

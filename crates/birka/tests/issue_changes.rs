@@ -384,15 +384,134 @@ fn concurrent_state_changes_publish_only_the_winning_explanation() -> TestResult
 }
 
 #[test]
+fn parallel_claim_next_takes_each_child_once_in_position_order() -> TestResult {
+    let sandbox = setup()?;
+    let call = |args: &[&str]| success(&run(&sandbox, args)?);
+    for title in ["First", "Second"] {
+        call(&["create", "--title", title, "--parent", "1"])?;
+    }
+    call(&["move", "3", "--first"])?;
+    let actors = ["alice", "bob", "carol", "dan"];
+    let commands = actors.map(|actor| ["--actor", actor, "claim", "--next", "1"]);
+    let mut winners = std::collections::BTreeMap::new();
+    for (actor, output) in actors
+        .into_iter()
+        .zip(race(&sandbox, &commands.each_ref().map(AsRef::as_ref))?)
+    {
+        if output.status.success() {
+            let issue = success(&output)?;
+            let n = issue
+                .get("number")
+                .and_then(Value::as_i64)
+                .ok_or("missing Issue number")?;
+            assert_eq!(text(&issue, "assignee")?, actor);
+            assert!(
+                winners.insert(n, issue).is_none(),
+                "two processes claimed #{n}"
+            );
+        } else {
+            failure(&output, 9, "frontier_empty")?;
+        }
+    }
+    assert!(winners.keys().copied().eq([2, 3]));
+    let feed = call(&["history", "--since", "0"])?;
+    let claims: Vec<_> = feed
+        .as_array()
+        .ok_or("expected event feed")?
+        .iter()
+        .filter(|e| e.get("kind") == Some(&json!("issue_claimed")))
+        .filter_map(|e| e.pointer("/issue/number").and_then(Value::as_i64))
+        .collect();
+    assert_eq!(claims, [3, 2]);
+    call(&["store", "rebuild"])?;
+    for (number, claimed) in winners {
+        assert_eq!(call(&["view", &number.to_string()])?, claimed);
+    }
+    assert_eq!(call(&["frontier", "1"])?, json!([]));
+    check_integrity(&sandbox)
+}
+
+#[test]
+fn releasing_a_reassigned_issue_allows_exactly_one_new_claim() -> TestResult {
+    let sandbox = setup()?;
+    let call = |args: &[&str]| success(&run(&sandbox, args)?);
+    call(&["claim", "1"])?;
+    let edit = ["edit", "1", "--assignee", "reviewer", "--title", "Ready"];
+    let assigned = call(&edit)?;
+    assert_eq!(text(&assigned, "assignee")?, "reviewer");
+    assert_eq!(text(&assigned, "title")?, "Ready");
+    assert_eq!(assigned.get("revision"), Some(&json!(2)));
+    assert_eq!(assigned.get("claimed_at"), assigned.get("updated_at"));
+    assert_eq!(call(&edit)?, assigned);
+    failure(
+        &run(
+            &sandbox,
+            &[
+                "edit",
+                "1",
+                "--no-assignee",
+                "--title",
+                "Lost",
+                "--parent",
+                "1",
+            ],
+        )?,
+        7,
+        "invalid",
+    )?;
+    assert_eq!(call(&["view", "1"])?, assigned);
+
+    let release = ["edit", "1", "--no-assignee"];
+    for result in race(&sandbox, &[&release, &release])? {
+        let free = success(&result)?;
+        assert_eq!(free.get("assignee"), Some(&Value::Null));
+        assert_eq!(free.get("claimed_at"), Some(&Value::Null));
+        assert_eq!(free.get("revision"), Some(&json!(2)));
+    }
+    let actors = ["alice", "bob", "carol"];
+    let commands = actors.map(|actor| ["--actor", actor, "claim", "1"]);
+    let mut winner = None;
+    let mut conflicts = Vec::new();
+    for (actor, output) in actors
+        .into_iter()
+        .zip(race(&sandbox, &commands.each_ref().map(AsRef::as_ref))?)
+    {
+        if output.status.success() {
+            let issue = success(&output)?;
+            assert_eq!(text(&issue, "assignee")?, actor);
+            assert!(winner.replace(issue).is_none(), "two successful Claims");
+        } else {
+            conflicts.push(failure(&output, 5, "claim_conflict")?);
+        }
+    }
+    let winner = winner.ok_or("no successful Claim")?;
+    for conflict in conflicts {
+        assert_eq!(conflict.pointer("/data/assignee"), winner.get("assignee"));
+        assert_eq!(
+            conflict.pointer("/data/claimed_at"),
+            winner.get("claimed_at")
+        );
+    }
+    assert_eq!(call(&["store", "rebuild"])?, json!({"events_replayed": 7}));
+    assert_eq!(call(&["view", "1"])?, winner);
+    check_integrity(&sandbox)
+}
+
+#[test]
 fn closing_preserves_assignment_and_only_a_real_reopen_releases_it() -> TestResult {
     let sandbox = setup()?;
-    // The Claim command lands separately. Start from its projected assignment.
-    let db = rusqlite::Connection::open(sandbox.root().join("data/birka.db"))?;
-    let claimed_at = "2025-09-01T12:34:56.789Z";
-    db.execute(
-        "UPDATE issues SET assignee = 'worker', claimed_at = ?1",
-        [claimed_at],
-    )?;
+    let claim = ["--actor", "worker", "claim", "1"];
+    let claimed = success(&run(&sandbox, &claim)?)?;
+    let claimed_at = text(&claimed, "claimed_at")?;
+    assert_eq!(text(&claimed, "updated_at")?, claimed_at);
+    assert_eq!(claimed.get("revision"), Some(&json!(1)));
+    let conflict = failure(&run(&sandbox, &claim)?, 5, "claim_conflict")?;
+    assert_eq!(conflict.pointer("/data/state"), Some(&json!("open")));
+    assert_eq!(conflict.pointer("/data/assignee"), Some(&json!("worker")));
+    assert_eq!(
+        conflict.pointer("/data/claimed_at"),
+        Some(&json!(claimed_at))
+    );
     let assigned = success(&run(&sandbox, &["list", "--assignee", "worker"])?)?;
     assert_eq!(assigned.pointer("/0/number"), Some(&json!(1)));
     assert_eq!(
@@ -405,6 +524,8 @@ fn closing_preserves_assignment_and_only_a_real_reopen_releases_it() -> TestResu
     );
     let noop = success(&run(&sandbox, &["reopen", "1", "--comment", "Unneeded"])?)?;
     let closed = success(&run(&sandbox, &["close", "1"])?)?;
+    let conflict = failure(&run(&sandbox, &claim)?, 5, "claim_conflict")?;
+    assert_eq!(conflict.pointer("/data/state"), Some(&json!("closed")));
     for issue in [noop, closed] {
         assert_eq!(text(&issue, "assignee")?, "worker");
         assert_eq!(text(&issue, "claimed_at")?, claimed_at);
@@ -413,6 +534,11 @@ fn closing_preserves_assignment_and_only_a_real_reopen_releases_it() -> TestResu
     let opened = success(&run(&sandbox, &["reopen", "1"])?)?;
     assert_eq!(opened.get("assignee"), Some(&Value::Null));
     assert_eq!(opened.get("claimed_at"), Some(&Value::Null));
+    assert_eq!(
+        success(&run(&sandbox, &["store", "rebuild"])?)?,
+        json!({"events_replayed": 5})
+    );
+    assert_eq!(success(&run(&sandbox, &["view", "1"])?)?, opened);
     Ok(())
 }
 

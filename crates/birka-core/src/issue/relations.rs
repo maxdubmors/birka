@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::{
     Blocker, ChildIssue, IssueFields, IssueKey, IssueRef, IssueSelector, issue_state, not_found,
 };
-use crate::{Error, ErrorCode, Result, event::Event, project::project_by_name};
+use crate::{ActorName, Error, ErrorCode, Result, event::Event, project::project_by_name};
 
 #[derive(Clone, Debug, Default)]
 pub enum ParentChange {
@@ -29,7 +29,7 @@ impl RelationEdit {
         &self,
         tx: &Transaction<'_>,
         project: Uuid,
-        actor: &str,
+        actor: ActorName<'_>,
         id: Uuid,
         parent: Option<Uuid>,
     ) -> Result<()> {
@@ -138,7 +138,7 @@ fn last_position(conn: &Connection, parent: Uuid) -> rusqlite::Result<i64> {
 pub(super) fn move_child(
     tx: &Transaction<'_>,
     project: Uuid,
-    actor: &str,
+    actor: ActorName<'_>,
     issue: &IssueFields,
     to: &MoveTo,
 ) -> Result<()> {
@@ -339,7 +339,7 @@ pub(super) fn blockers(conn: &Connection, issue: Uuid) -> rusqlite::Result<(Vec<
 fn edit_blockers(
     tx: &Transaction<'_>,
     project: Uuid,
-    actor: &str,
+    actor: ActorName<'_>,
     id: Uuid,
     add: &[String],
     remove: &[String],

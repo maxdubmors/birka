@@ -11,8 +11,10 @@ use crate::{
     event::Event, project::resolve_project,
 };
 
+pub(crate) mod claim;
 mod list;
 pub(crate) mod relations;
+pub use claim::{AssigneeChange, ClaimTarget};
 pub use list::{AssigneeFilter, LabelFilter, ListQuery, ListState, ListedIssue};
 pub use relations::{MoveTo, ParentChange, RelationEdit};
 
@@ -116,6 +118,8 @@ pub struct IssueFields {
     pub closed_at: Option<String>,
     pub assignee: Option<String>,
     pub claimed_at: Option<String>,
+    #[serde(skip)]
+    assignee_prefix_len: Option<usize>,
     pub labels: Vec<String>,
     pub parent: Option<IssueRef>,
     pub position: Option<i64>,
@@ -159,6 +163,14 @@ fn comments(conn: &Connection, issue: Uuid) -> rusqlite::Result<Vec<Comment>> {
 }
 
 impl IssueFields {
+    #[must_use]
+    pub fn assignee_name(&self) -> Option<ActorName<'_>> {
+        self.assignee.as_deref().map(|full| ActorName {
+            full,
+            prefix_len: self.assignee_prefix_len,
+        })
+    }
+
     pub(crate) fn with_details(self, conn: &Connection) -> rusqlite::Result<Issue> {
         Ok(Issue {
             children: relations::children(conn, self.id)?,
@@ -195,6 +207,7 @@ impl IssueFields {
             closed_at: row.get("closed_at")?,
             assignee: row.get("assignee")?,
             claimed_at: row.get("claimed_at")?,
+            assignee_prefix_len: row.get("assignee_prefix_len")?,
             labels: json_column(row, "labels")?,
             parent,
             position: row.get("position")?,
@@ -329,15 +342,60 @@ impl FromStr for CloseReason {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct IssueEdit {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub if_revision: Option<u64>,
+    pub assignee: AssigneeChange,
+    pub labels: LabelChanges,
+    pub relations: RelationEdit,
+}
+
+impl IssueEdit {
+    fn record(
+        self,
+        tx: &Transaction<'_>,
+        project: Uuid,
+        actor: ActorName<'_>,
+        issue: &IssueFields,
+    ) -> Result<()> {
+        if self
+            .if_revision
+            .is_some_and(|expected| expected != issue.revision)
+        {
+            let mut error = Error::new(
+                ErrorCode::RevisionConflict,
+                "The Issue revision has changed.",
+            )
+            .with_hint("Read the Issue with birka view and retry with its current --if-revision.");
+            error.data.insert("revision".into(), issue.revision.into());
+            return Err(error);
+        }
+        if let Some(title) = &self.title {
+            validate_title(title)?;
+        }
+        let title = self.title.filter(|t| t != &issue.title);
+        let body = self.body.filter(|b| b != &issue.body);
+        let labels = self.labels.resolve(tx, project, &issue.labels)?;
+        if title.is_some() || body.is_some() || !labels.is_empty() {
+            Event::IssueEdited {
+                id: issue.id,
+                title,
+                body,
+                labels,
+            }
+            .record(tx, project, actor)?;
+        }
+        self.assignee.record(tx, project, actor, issue)?;
+        let parent = issue.parent.as_ref().map(|p| p.id);
+        self.relations.record(tx, project, actor, issue.id, parent)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum IssueChange {
-    Edit {
-        title: Option<String>,
-        body: Option<String>,
-        if_revision: Option<u64>,
-        labels: LabelChanges,
-        relations: RelationEdit,
-    },
+    Edit(IssueEdit),
     Move(MoveTo),
     Close {
         reason: CloseReason,
@@ -357,9 +415,8 @@ impl IssueChange {
         tx: &Transaction<'_>,
         project: Uuid,
         issue: &IssueFields,
-        signature: ActorName<'_>,
+        actor: ActorName<'_>,
     ) -> Result<()> {
-        let actor = signature.full;
         if let Self::Comment { body }
         | Self::Close {
             comment: Some(body),
@@ -379,43 +436,7 @@ impl IssueChange {
         let id = issue.id;
         let standalone = matches!(self, Self::Comment { .. });
         let comment = match self {
-            Self::Edit {
-                title,
-                body,
-                if_revision,
-                labels,
-                relations,
-            } => {
-                if if_revision.is_some_and(|expected| expected != issue.revision) {
-                    let mut error = Error::new(
-                        ErrorCode::RevisionConflict,
-                        "The Issue revision has changed.",
-                    )
-                    .with_hint(
-                        "Read the Issue with birka view and retry with its current --if-revision.",
-                    );
-                    error.data.insert("revision".into(), issue.revision.into());
-                    return Err(error);
-                }
-                if let Some(title) = &title {
-                    validate_title(title)?;
-                }
-                let title = title.filter(|t| t != &issue.title);
-                let body = body.filter(|b| b != &issue.body);
-                let labels = labels.resolve(tx, project, &issue.labels)?;
-                if title.is_some() || body.is_some() || !labels.is_empty() {
-                    Event::IssueEdited {
-                        id,
-                        title,
-                        body,
-                        labels,
-                    }
-                    .record(tx, project, actor)?;
-                }
-                let parent = issue.parent.as_ref().map(|p| p.id);
-                relations.record(tx, project, actor, id, parent)?;
-                None
-            }
+            Self::Edit(edit) => return edit.record(tx, project, actor, issue),
             Self::Move(to) => return relations::move_child(tx, project, actor, issue, &to),
             Self::Close { reason, comment } => {
                 if issue.close_reason.is_some() {
@@ -435,7 +456,7 @@ impl IssueChange {
                 let already_posted: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM comments
                      WHERE issue_id = ?1 AND author = ?2 AND body = ?3 AND standalone)",
-                    params![id, actor, body],
+                    params![id, actor.full, body],
                     |row| row.get(0),
                 )?;
                 if already_posted {
@@ -450,7 +471,6 @@ impl IssueChange {
                 id: Uuid::now_v7(),
                 body,
                 standalone,
-                author_prefix_len: signature.prefix_len,
             }
             .record(tx, project, actor)?;
         }

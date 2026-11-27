@@ -32,7 +32,7 @@ fn replay(store: &mut Store, model: &Model) -> Result<(), Box<dyn Error>> {
             event.apply(
                 &tx,
                 row.get(0)?,
-                row.get_ref(1)?.as_str()?,
+                row.get_ref(1)?.as_str()?.into(),
                 row.get_ref(2)?.as_str()?,
             )?;
             match event {

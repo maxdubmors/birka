@@ -1,7 +1,9 @@
 use birka_testkit::Sandbox;
 use serde_json::json;
 
-use crate::{ErrorCode, IssueChange, Label, LabelChanges, LabelEdit, RelationEdit, Store};
+use crate::{
+    ErrorCode, IssueChange, IssueEdit, Label, LabelChanges, LabelEdit, RelationEdit, Store,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -183,15 +185,17 @@ fn issue_label_edits_are_atomic_and_content_revision_only_tracks_text() -> TestR
     assert_eq!(original.number, 1);
     assert_eq!(original.labels, ["Bug"]);
     let target = store.issue_target(&cwd, None, "1")?;
-    let edit = |add: &str, remove: &str, revision| IssueChange::Edit {
-        title: Some("Revised".into()),
-        body: Some("Published".into()),
-        if_revision: Some(revision),
-        labels: LabelChanges {
-            add: vec![add.into()],
-            remove: vec![remove.into()],
-        },
-        relations: RelationEdit::default(),
+    let edit = |add: &str, remove: &str, revision| {
+        IssueChange::Edit(IssueEdit {
+            title: Some("Revised".into()),
+            body: Some("Published".into()),
+            if_revision: Some(revision),
+            labels: LabelChanges {
+                add: vec![add.into()],
+                remove: vec![remove.into()],
+            },
+            ..IssueEdit::default()
+        })
     };
     for rejected in [edit("urgent", "Bgu", 1), edit("BUG", "bug", 1)] {
         assert_code(
@@ -217,12 +221,11 @@ fn issue_label_edits_are_atomic_and_content_revision_only_tracks_text() -> TestR
     let switched = store.change_issue(&target, "writer", edit("Bug", "Urgent", 2))?;
     assert_eq!(switched.labels, ["Bug"]);
     assert_eq!(switched.revision, 2);
-    let change = |add, remove| IssueChange::Edit {
-        title: None,
-        body: None,
-        if_revision: None,
-        labels: LabelChanges { add, remove },
-        relations: RelationEdit::default(),
+    let change = |add, remove| {
+        IssueChange::Edit(IssueEdit {
+            labels: LabelChanges { add, remove },
+            ..IssueEdit::default()
+        })
     };
     let remove = change(vec![], vec!["BUG".into()]);
     let cleared = store.change_issue(&target, "writer", remove.clone())?;
