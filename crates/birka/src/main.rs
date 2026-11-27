@@ -293,9 +293,12 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<s
             input,
             dry_run,
         } => {
-            let snapshot = import::open(from, &input)?;
             let actor = resolve_actor()?.selected;
-            Response::Import(open_store()?.import(cwd, project, actor.name(), snapshot, dry_run)?)
+            let input = import::read(&input, from, &actor.actor)?;
+            let mut plan =
+                open_store()?.import(cwd, project, actor.name(), input.snapshot, dry_run)?;
+            plan.warnings.extend(input.warnings);
+            Response::Import(plan)
         }
     };
     Ok((response, None))

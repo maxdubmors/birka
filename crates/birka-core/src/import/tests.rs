@@ -465,6 +465,34 @@ fn identity_is_scoped_to_the_project_and_ambiguous_matches_are_invalid() -> Test
 }
 
 #[test]
+fn issue_derived_labels_follow_only_new_issues_in_the_transaction() -> TestResult {
+    let f = Fixture::new()?;
+    f.import(&snapshot(&[], &[issue("old", json!({}))]), false)?;
+    let doc = snapshot(
+        &[json!({"name":"Skipped"}), json!({"name":"Fresh"})],
+        &[
+            issue("old", json!({"labels":["skipped"]})),
+            issue("new", json!({"labels":["fresh"]})),
+        ],
+    );
+    let bytes = serde_json::to_vec(&doc)?;
+    let import = || {
+        f.store.import(
+            &f.cwd,
+            None,
+            "operator".into(),
+            crate::ImportInput::IssueLabels(bytes.as_slice()),
+            false,
+        )
+    };
+    assert_eq!(import()?.labels, ["Fresh"]);
+    let history = f.history()?;
+    assert_eq!(import()?.labels, Vec::<String>::new());
+    assert_eq!(f.history()?, history);
+    Ok(())
+}
+
+#[test]
 fn label_only_import_has_one_summary_and_number_exhaustion_is_atomic() -> TestResult {
     let mut f = Fixture::new()?;
     let project = f.store.project(&f.cwd, None)?;

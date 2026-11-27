@@ -1,0 +1,91 @@
+name: Nightly
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+  # Code that only the nightly run executes gets a real run before merge.
+  # workflow_dispatch only sees the workflow on the default branch.
+  pull_request:
+    paths:
+      - .github/workflows/nightly.yml
+      - scripts/nightly-red.sh
+      - scripts/test-tmpfs.sh
+      - crates/birka/tests/issue_changes/nightly.rs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      failed-seed: ${{ steps.stress.outputs.failed-seed }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+
+      # Each scenario runs even after an earlier one fails, so one red night
+      # reports every broken scenario.
+      - name: Core properties and state machine
+        if: ${{ !cancelled() }}
+        env:
+          PROPTEST_CASES: '1024'
+          PROPTEST_RNG_SEED: ${{ github.run_id }}
+        run: cargo test --locked -p birka-core --lib
+
+      - name: Long writer histories on 32 seeds
+        id: stress
+        if: ${{ !cancelled() }}
+        run: |
+          for i in $(seq 32); do
+            seed=$((GITHUB_RUN_ID * 32 + i))
+            BIRKA_STRESS_SEED=$seed cargo nextest run --locked -p birka --features nightly-tests \
+              --test issue_changes --no-tests=fail -E 'test(=stress::long_writer_history)' || {
+              echo "failed-seed=$seed" >> "$GITHUB_OUTPUT"
+              exit 1
+            }
+          done
+
+      - name: Interrupted WAL checkpoint and ENOSPC on tmpfs
+        if: ${{ !cancelled() }}
+        run: bash scripts/test-tmpfs.sh
+
+      - name: Embedded UI in Chromium and WebKit
+        if: ${{ !cancelled() }}
+        working-directory: web
+        env:
+          BIRKA_NIGHTLY: '1'
+        run: |
+          bun install --frozen-lockfile
+          bunx --bun playwright install --with-deps --only-shell chromium webkit
+          bun run ci
+
+  report:
+    needs: nightly
+    if: always()
+    runs-on: ubuntu-latest
+    concurrency: nightly-red
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Open or update nightly red
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FAILED_SEED: ${{ needs.nightly.outputs.failed-seed }}
+          NIGHTLY_RED_DRY_RUN: ${{ (github.event_name == 'pull_request' || needs.nightly.result == 'success') && '1' || '' }}
+        run: bash scripts/nightly-red.sh
