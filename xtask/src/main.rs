@@ -155,16 +155,43 @@ fn check(root: &Path) -> io::Result<()> {
 }
 
 fn test_hygiene(root: &Path) -> io::Result<()> {
-    let status = Command::new("python3")
-        .arg("scripts/test_hygiene.py")
-        .current_dir(root)
-        .status()?;
+    tool(root, "python3", ["scripts/test_hygiene.py"])
+}
+
+/// Runs a program other than cargo. A missing program names the CI step that
+/// pins it, so a local run fails with the fix instead of a bare `NotFound`.
+fn tool<I, S>(dir: &Path, program: &str, args: I) -> io::Result<()>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let status = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => io::Error::other(format!(
+                "{program} is not installed (CI installs it in .github/workflows/ci.yml)"
+            )),
+            _ => error,
+        })?;
     if !status.success() {
-        return Err(io::Error::other(format!(
-            "scripts/test_hygiene.py exited with {status}"
-        )));
+        return Err(io::Error::other(format!("{program} exited with {status}")));
     }
     Ok(())
+}
+
+/// Lints the workflows and the scripts outside them. actionlint passes `run:`
+/// blocks to shellcheck only when it is installed, so shellcheck runs first
+/// and fails a machine without it.
+fn lint_ci(root: &Path) -> io::Result<()> {
+    let mut scripts = fs::read_dir(root.join("scripts"))?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    scripts.retain(|path| path.extension() == Some(OsStr::new("sh")));
+    scripts.sort();
+    tool(root, "shellcheck", &scripts)?;
+    tool(root, "actionlint", [] as [&str; 0])
 }
 
 /// Clippy and tests for the selected packages, or the workspace for `None`.
@@ -481,13 +508,7 @@ fn fresh_rebuild(root: &Path) -> io::Result<()> {
 
 fn web_ci(root: &Path) -> io::Result<()> {
     if cfg!(target_os = "linux") {
-        let status = Command::new("bun")
-            .args(["run", "ci"])
-            .current_dir(root.join("web"))
-            .status()?;
-        if !status.success() {
-            return Err(io::Error::other(format!("bun run ci exited with {status}")));
-        }
+        tool(&root.join("web"), "bun", ["run", "ci"])?;
     }
     Ok(())
 }
@@ -506,6 +527,7 @@ fn main() -> ExitCode {
         ["check"] => check(&root),
         ["ci"] => require(&root, "nextest")
             .and_then(|()| test_hygiene(&root))
+            .and_then(|()| lint_ci(&root))
             .and_then(|()| contract::check_ci(&root))
             .and_then(|()| exports::check(&root))
             .and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST]))

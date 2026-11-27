@@ -3,9 +3,21 @@ on:
   schedule:
     - cron: '17 2 * * *'
   workflow_dispatch:
+  # Code that only the nightly run executes gets a real run before merge.
+  # workflow_dispatch only sees the workflow on the default branch.
+  pull_request:
+    paths:
+      - .github/workflows/nightly.yml
+      - scripts/nightly-red.sh
+      - scripts/test-tmpfs.sh
+      - crates/birka/tests/issue_changes/nightly.rs
 
 permissions:
   contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   nightly:
@@ -62,48 +74,18 @@ jobs:
 
   report:
     needs: nightly
-    if: always() && needs.nightly.result != 'success'
+    if: always()
     runs-on: ubuntu-latest
     concurrency: nightly-red
     permissions:
+      contents: read
       issues: write
     steps:
+      - uses: actions/checkout@v6
       - name: Open or update nightly red
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           FAILED_SEED: ${{ needs.nightly.outputs.failed-seed }}
-        run: |
-          body="$RUNNER_TEMP/nightly-red.md"
-          cat > "$body" <<EOF
-          Failed [nightly run]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID) at \`$GITHUB_SHA\`.
-          A rerun keeps the run ID, so it replays the same commit and seeds:
-
-          \`\`\`sh
-          gh run rerun $GITHUB_RUN_ID --repo $GH_REPO
-          \`\`\`
-
-          The state machine replays locally:
-
-          \`\`\`sh
-          PROPTEST_RNG_SEED=$GITHUB_RUN_ID PROPTEST_CASES=1024 cargo test --locked -p birka-core --lib
-          \`\`\`
-          EOF
-          if [[ -n "$FAILED_SEED" ]]; then
-            cat >> "$body" <<EOF
-
-          The writer history failed with seed \`$FAILED_SEED\`:
-
-          \`\`\`sh
-          BIRKA_STRESS_SEED=$FAILED_SEED cargo test --locked -p birka --features nightly-tests --test issue_changes stress::long_writer_history -- --exact
-          \`\`\`
-          EOF
-          fi
-          # Search hides pull requests; the filter drops titles that only contain the phrase.
-          issue=$(gh issue list --state open --search 'in:title "nightly red"' --json number,title \
-            --jq 'map(select(.title == "nightly red"))[0].number // empty')
-          if [[ -n "$issue" ]]; then
-            gh issue comment "$issue" --body-file "$body"
-          else
-            gh issue create --title "nightly red" --body-file "$body"
-          fi
+          NIGHTLY_RED_DRY_RUN: ${{ (github.event_name == 'pull_request' || needs.nightly.result == 'success') && '1' || '' }}
+        run: bash scripts/nightly-red.sh
