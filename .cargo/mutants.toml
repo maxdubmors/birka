@@ -1,10 +1,14 @@
 # `cargo xtask mutants` runs only the core's unit and state machine tests
 # (ADR 0014), so some lines can never be observed here.
+# Each pattern matches a line of `cargo mutants --list -p birka-core
+# --in-diff target/mutants.diff`: list the mutants before excluding one.
 exclude_re = [
     # Waiting for another process's lock is time-based. Only the
     # multi-process CLI tests observe it.
     "replace busy_timeout -> Duration with",
     "with - in enable_wal",
+    # Fault injection is armed only by the CLI tests' `fail/failpoints`.
+    "arm_test_faults",
     # SQLite answers `wal` for every local file, so the refusal branch is
     # unreachable through Store::open.
     "replace match guard mode == \"wal\" with true in enable_wal",

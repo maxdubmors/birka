@@ -243,6 +243,50 @@ fn linux_check(root: &Path) -> io::Result<()> {
     }
 }
 
+/// The prefix of every environment variable that changes `birka` for a test.
+const KNOB_PREFIX: &[u8] = b"BIRKA_TEST_";
+
+/// Names of test knobs whose text a binary still holds.
+fn knob_names(binary: &[u8]) -> BTreeSet<String> {
+    binary
+        .split(|&b| !(b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'))
+        .filter_map(|word| {
+            let start = word
+                .windows(KNOB_PREFIX.len())
+                .position(|window| window == KNOB_PREFIX)?;
+            word.get(start..)
+        })
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect()
+}
+
+/// Builds `birka` as a packager might, with every workspace feature, and fails
+/// if the binary still names a test knob. A knob read through `test_knob!` in
+/// the core is compiled out unless a test build arms `fail`.
+fn release_knobs(root: &Path) -> io::Result<()> {
+    run(
+        root,
+        &[&[
+            "build",
+            "--release",
+            "--locked",
+            "--workspace",
+            "--all-features",
+            "--bin",
+            "birka",
+        ]],
+    )?;
+    let knobs = knob_names(&fs::read(root.join("target/release/birka"))?);
+    if knobs.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "the --all-features release binary reads test knobs: {}. Read them through test_knob! in birka-core",
+            knobs.into_iter().collect::<Vec<_>>().join(", ")
+        )))
+    }
+}
+
 fn git(root: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     let output = Command::new("git").args(args).current_dir(root).output()?;
     if output.status.success() {
@@ -292,19 +336,10 @@ fn base_bin(root: &Path, base: &str) -> io::Result<()> {
             ],
         )?;
     }
-    // Integration tests build the binary with the core's test hooks, so the base does too.
+    // Build as integration tests do: only their dev-dependencies arm the core's test knobs.
     run_with(
         &src,
-        &[
-            "build",
-            "--locked",
-            "--package",
-            "birka",
-            "--bin",
-            "birka",
-            "--features",
-            "birka-core/testing",
-        ],
+        &["build", "--locked", "--package", "birka", "--tests"],
         &[("CARGO_TARGET_DIR", &utf8(&dir.join("target"))?)],
     )?;
     writeln!(io::stdout(), "{}", dir.join("target/debug/birka").display())
@@ -457,18 +492,20 @@ fn main() -> ExitCode {
             .and_then(|()| exports::check(&root))
             .and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST]))
             .and_then(|()| fresh_rebuild(&root))
+            .and_then(|()| release_knobs(&root))
             .and_then(|()| web_ci(&root)),
         ["install-hooks"] => install_hooks(&root),
         ["schema"] => contract::write_schemas(&root),
         ["check-contract", base] => contract::check(&root, base),
         ["linux-check"] => linux_check(&root),
+        ["release-knobs"] => release_knobs(&root),
         ["mutants"] => mutants(&root, "origin/main"),
         ["mutants", base] => mutants(&root, base),
         ["base-bin"] => base_bin(&root, "origin/main"),
         ["base-bin", base] => base_bin(&root, base),
         _ => {
             eprintln!(
-                "Usage: cargo xtask <check|ci|install-hooks|schema|check-contract BASE|linux-check|mutants [base]|base-bin [base]>"
+                "Usage: cargo xtask <check|ci|install-hooks|schema|check-contract BASE|linux-check|release-knobs|mutants [base]|base-bin [base]>"
             );
             return ExitCode::from(2);
         }
@@ -715,5 +752,19 @@ mod tests {
             "{diff}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn knob_names_are_read_up_to_the_first_other_byte() {
+        let binary = b"\0BIRKA_TEST_KILL_AT\0x BIRKA_TEST_FULL_DISKBIRKA_TEST_KILL_AT2 BIRKA_TES";
+        let names: Vec<_> = knob_names(binary).into_iter().collect();
+        assert_eq!(
+            names,
+            [
+                "BIRKA_TEST_FULL_DISKBIRKA_TEST_KILL_AT2",
+                "BIRKA_TEST_KILL_AT"
+            ]
+        );
+        assert!(knob_names(b"BIRKA_ACTOR BIRKA_TES").is_empty());
     }
 }
