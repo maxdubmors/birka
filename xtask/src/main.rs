@@ -374,6 +374,19 @@ fn mutants(root: &Path, base: &str) -> io::Result<()> {
     )
 }
 
+fn web_ci(root: &Path) -> io::Result<()> {
+    if cfg!(target_os = "linux") {
+        let status = Command::new("bun")
+            .args(["run", "ci"])
+            .current_dir(root.join("web"))
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other(format!("bun run ci exited with {status}")));
+        }
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let Ok(root) = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -389,7 +402,8 @@ fn main() -> ExitCode {
         ["ci"] => require(&root, "nextest")
             .and_then(|()| contract::check_ci(&root))
             .and_then(|()| exports::check(&root))
-            .and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST])),
+            .and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST]))
+            .and_then(|()| web_ci(&root)),
         ["install-hooks"] => install_hooks(&root),
         ["schema"] => contract::write_schemas(&root),
         ["check-contract", base] => contract::check(&root, base),

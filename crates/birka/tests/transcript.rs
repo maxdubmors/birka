@@ -101,6 +101,17 @@ fn prepare(case: &Path, sandbox: &Sandbox) -> Result<()> {
 fn run_case(case: &Path) -> Result<Vec<String>> {
     let sandbox = Sandbox::new()?;
     prepare(case, &sandbox)?;
+    // Keep the configured port occupied for the entire real serve invocation.
+    let _occupied = if case.file_stem().is_some_and(|stem| stem == "serve") {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        fs::write(
+            sandbox.root().join("config/config.toml"),
+            format!("[serve]\nport = {}\n", listener.local_addr()?.port()),
+        )?;
+        Some(listener)
+    } else {
+        None
+    };
     let driver = env::current_exe()?;
     for name in ["birka", "contract-error"] {
         symlink(&driver, sandbox.root().join(name))?;

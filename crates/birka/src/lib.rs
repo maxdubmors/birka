@@ -44,6 +44,12 @@ pub enum Invocation {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Serve the read-only web UI on loopback.
+    Serve {
+        /// Override [serve] port. Zero selects a free port.
+        #[arg(long)]
+        port: Option<u16>,
+    },
     /// Show the current Actor, its source and other candidates.
     Whoami,
     /// Show birka and SQLite versions and how to update.
@@ -410,6 +416,9 @@ pub enum ProjectCommand {
 #[derive(Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum Response {
+    Serving {
+        url: String,
+    },
     Config(Box<birka_core::config::Config>),
     Whoami(ActorResolution),
     Adapter {

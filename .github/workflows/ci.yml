@@ -25,6 +25,15 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.152
+      - if: runner.os == 'Linux'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - if: runner.os == 'Linux'
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bunx --bun playwright install --with-deps --only-shell chromium
       - run: cargo xtask ci
         env:
           BIRKA_CI_BASE: ${{ github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || github.sha }}

@@ -36,6 +36,12 @@ impl Sandbox {
         self.root.path()
     }
 
+    /// Time left for a foreground server, its clients and other child processes.
+    #[must_use]
+    pub fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
     /// Sets up a real Git fixture under the same isolation and process deadline.
     ///
     /// # Errors
@@ -79,7 +85,7 @@ impl Sandbox {
             .stdout(stdout.try_clone()?)
             .stderr(stderr.try_clone()?)
             .spawn()?;
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        let remaining = self.remaining();
         match child.wait_timeout(remaining) {
             Ok(Some(status)) => Ok(Output {
                 status,

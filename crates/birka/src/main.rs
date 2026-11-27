@@ -1,6 +1,7 @@
 mod body;
 mod config_output;
 mod history;
+mod serve;
 
 use std::{
     env,
@@ -156,30 +157,54 @@ fn label_command(
     }
 }
 
-fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
-    let command = match cli.command {
-        Invocation::Adapter => {
-            return Ok(Response::Adapter {
+fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<serve::Server>)> {
+    match cli.command {
+        Invocation::Adapter => Ok((
+            Response::Adapter {
                 adapter: include_str!("adapter.md"),
-            });
-        }
-        Invocation::Config => return config_output::inspect(cli.json),
-        Invocation::Command(command) => *command,
-    };
+            },
+            None,
+        )),
+        Invocation::Config => Ok((config_output::inspect(cli.json)?, None)),
+        Invocation::Command(command) => execute_command(
+            *command,
+            cli.json,
+            cli.actor.as_deref(),
+            cli.project.as_deref(),
+            warning,
+        ),
+    }
+}
+
+fn execute_command(
+    command: Command,
+    json: bool,
+    actor_flag: Option<&str>,
+    project_flag: Option<&str>,
+    warning: &mut Option<String>,
+) -> Result<(Response, Option<serve::Server>)> {
     let config = Config::load()?;
     config.validate()?;
     let cwd = Path::new(".");
     // `birka version` must work without a Store, so each command opens its own.
     let open_store = || Store::open_with_roots(&birka_core::data_dir()?, config.root);
     let env_project = env::var("BIRKA_PROJECT").ok();
-    let selected = ProjectOverride::select(cli.project.as_deref(), env_project.as_deref());
+    let selected = ProjectOverride::select(project_flag, env_project.as_deref());
     let project = selected.map(|p| p.name);
     let mut resolve_actor = || -> Result<ActorResolution> {
-        let actor = config.actor.resolve(cli.actor.as_deref())?;
+        let actor = config.actor.resolve(actor_flag)?;
         *warning = actor.warning();
         Ok(actor)
     };
     let response = match command {
+        Command::Serve { port } => {
+            let (url, server) = serve::bind(
+                open_store()?,
+                port.unwrap_or(config.serve.port.value),
+                project,
+            )?;
+            return Ok((Response::Serving { url }, server));
+        }
         Command::Whoami => Response::Whoami(resolve_actor()?),
         Command::Version => Response::Version {
             birka_version: env!("CARGO_PKG_VERSION"),
@@ -253,11 +278,11 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
             Response::Issues(open_store()?.list(cwd, project, &frontier)?)
         }
         Command::History(args) => {
-            let query = args.query(cli.json)?;
+            let query = args.query(json)?;
             Response::History(open_store()?.history(cwd, project, query)?)
         }
     };
-    Ok(response)
+    Ok((response, None))
 }
 
 /// A binding as `project list` shows it and `project unbind` accepts it:
@@ -377,6 +402,7 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
             ("", "")
         };
         match response {
+            Response::Serving { url } => writeln!(out, "{url}")?,
             Response::Config(config) => config_output::write_config(&mut out, config)?,
             Response::Whoami(actor) => {
                 write_actor(&mut out, &actor.selected)?;
@@ -503,14 +529,15 @@ fn main() -> ExitCode {
     };
     let json = cli.json;
     let mut warning = None;
-    let mut result = execute(cli, &mut warning).and_then(|response| {
+    let mut result = execute(cli, &mut warning).and_then(|(response, server)| {
         match write_response(&response, json) {
             // A reader that stops early, as in `birka view 1 | head -1`, is not a failure.
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
                 warning = None;
                 Ok(())
             }
-            written => Ok(written?),
+            Ok(()) => server.map_or(Ok(()), serve::Server::run),
+            Err(error) => Err(error.into()),
         }
     });
     if let Some(warning) = warning {

@@ -23,6 +23,10 @@
 | Изменение view-model | Playwright против настоящего serve |
 | Исправление `fix:` | Тест, падающий на базовой версии. Для ошибки на границе процесса тест должен упасть на бинаре из base: `BIRKA_TEST_BIN=$(cargo xtask base-bin [base]) cargo test -p birka --test <файл> <тест>`. Команда собирает `birka` в merge base (по умолчанию `origin/main`), а `BIRKA_TEST_BIN` подменяет бинарь в интеграционных тестах и сценариях `trycmd`. Для незакоммиченного фикса поверх своей ветки передайте `HEAD`. Для ошибки, наблюдаемой только из unit-теста, проверяйте мутацию |
 
+## Web UI
+
+На Linux `cargo xtask ci` запускает также проверки из `web/`. Для подготовки Chromium выполните в `web/` команды `bun install --frozen-lockfile` и `bunx --bun playwright install --only-shell chromium`. Запустить только web-проверки на Linux или macOS можно из того же каталога командой `bun run ci`. Сквозной тест запускает бинарь с временным Store и проверяет, что страница работает при убранном каталоге собранных ассетов.
+
 ## Контракт CLI
 
 После добавления поля в ответ `--json` запустите `cargo xtask schema` и закоммитьте схемы из `docs/contract/`. Тест `cargo test -p birka --test contract` сверяет их с типами Rust. `cargo xtask ci` проверяет, что схемы только растут относительно точки ответвления от `origin/main`, а в локальном репозитории без этого ref — относительно `HEAD`. GitHub передаёт базу PR или предыдущую вершину `main` при push через `BIRKA_CI_BASE`. Отдельно сравнение запускается командой `cargo xtask check-contract <ревизия>`.
