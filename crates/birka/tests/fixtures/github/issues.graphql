@@ -8,6 +8,10 @@ query ImportPage($id: ID!, $cursor: String!) {
           comments(first: 100) { nodes { author { login } createdAt body } pageInfo { hasNextPage endCursor } }
           subIssues(first: 1) { nodes { number url repository { nameWithOwner } } pageInfo { hasNextPage endCursor } }
           blockedBy(first: 100) { nodes { number url repository { nameWithOwner } } pageInfo { hasNextPage endCursor } }
+          duplicateOf { url }
+          timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
+            nodes { ... on ClosedEvent { actor { login } duplicateOf { ... on Issue { url } ... on PullRequest { url } } } }
+          }
         }
         pageInfo { hasNextPage endCursor }
       }

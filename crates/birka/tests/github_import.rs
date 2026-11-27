@@ -1,6 +1,6 @@
 mod common;
 
-use std::{error::Error, fs, io, os::unix::fs::PermissionsExt, path::Path, process::Output};
+use std::{error::Error, fs, io, os::unix::fs::PermissionsExt, process::Output};
 
 use birka_testkit::Sandbox;
 use common::{BIRKA, TestResult, failure, success, text};
@@ -28,6 +28,17 @@ fn install_gh(sandbox: &Sandbox, script: &str) -> io::Result<()> {
     fs::set_permissions(gh, fs::Permissions::from_mode(0o755))
 }
 
+/// The replaying stub next to the queries it accepts and the recorded responses.
+fn install_gh_stub(sandbox: &Sandbox) -> io::Result<()> {
+    for entry in fs::read_dir(FIXTURES)? {
+        let path = entry?.path();
+        if let Some(name) = path.file_name() {
+            fs::copy(&path, sandbox.root().join(name))?;
+        }
+    }
+    install_gh(sandbox, include_str!("fixtures/github/gh.sh"))
+}
+
 fn page(nodes: &Value, next: Option<&str>) -> Value {
     json!({"nodes": nodes, "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}})
 }
@@ -39,6 +50,7 @@ fn open_issue(number: u32) -> Value {
         "createdAt": "2025-01-01T00:00:00Z", "closedAt": null, "state": "OPEN", "stateReason": null,
         "title": format!("Issue {number}"), "author": null, "body": "#5\r\nПривет",
         "labels": empty, "comments": empty, "subIssues": empty, "blockedBy": empty,
+        "duplicateOf": null, "timelineItems": {"nodes": []},
     })
 }
 
@@ -51,7 +63,7 @@ fn reply(sandbox: &Sandbox, request: &str, response: &Value) -> TestResult {
 }
 
 fn repository(sandbox: &Sandbox, issues: &Value, labels: &Value) -> TestResult {
-    install_gh(sandbox, include_str!("fixtures/github/gh.sh"))?;
+    install_gh_stub(sandbox)?;
     reply(
         sandbox,
         "example-work",
@@ -90,24 +102,9 @@ fn reports_gh_stderr_in_the_hint() -> TestResult {
 #[test]
 fn imports_a_recorded_repository_with_paginated_sub_issues() -> TestResult {
     let sandbox = project()?;
-    install_gh(&sandbox, include_str!("fixtures/github/gh.sh"))?;
-    // Recorded with gh api graphql from https://github.com/kato-takeshi1/sub-issues-test.
-    // The first request used first: 2 for issues and first: 1 for subIssues.
-    for (request, recording) in [
-        ("kato-takeshi1-sub-issues-test", "repository"),
-        (
-            "R_kgDOOc5Tmg-issues-Y3Vyc29yOnYyOpK0MjAyNS0wNC0yMVQwMTo1NDo1MlrOs0EN8g==",
-            "issues",
-        ),
-        ("I_kwDOOc5Tms6zQQ1U-subIssues-MQ", "sub-issues"),
-    ] {
-        for ext in ["graphql", "json"] {
-            fs::copy(
-                Path::new(FIXTURES).join(format!("{recording}.{ext}")),
-                sandbox.root().join(format!("{request}.{ext}")),
-            )?;
-        }
-    }
+    // Recorded from https://github.com/kato-takeshi1/sub-issues-test with small
+    // page sizes, so the import follows real continuation cursors.
+    install_gh_stub(&sandbox)?;
     let call = |args: &[&str]| success(&run(&sandbox, args)?);
     let import = [
         "import",
@@ -156,10 +153,30 @@ fn closed_issue(number: u32, reason: &str) -> Result<Value, Box<dyn Error>> {
     Ok(issue)
 }
 
+/// A duplicate with its original as GitHub links it on the Issue and on the closing event.
+fn duplicate_issue(
+    number: u32,
+    original: Value,
+    closed_event: Option<Value>,
+) -> Result<Value, Box<dyn Error>> {
+    let mut issue = closed_issue(number, "DUPLICATE")?;
+    let fields = issue.as_object_mut().ok_or("expected Issue")?;
+    fields.insert("duplicateOf".into(), original);
+    fields.insert(
+        "timelineItems".into(),
+        json!({"nodes": closed_event.into_iter().collect::<Vec<_>>()}),
+    );
+    Ok(issue)
+}
+
 #[test]
 fn imports_a_duplicate_with_the_original_link_at_the_time_of_closure() -> TestResult {
     let sandbox = project()?;
-    let mut duplicate = closed_issue(7, "DUPLICATE")?;
+    let mut duplicate = duplicate_issue(
+        7,
+        json!({"url":"https://github.com/Elsewhere/Original/issues/12"}),
+        Some(json!({"actor":{"login":"maintainer"},"duplicateOf":null})),
+    )?;
     let fields = duplicate.as_object_mut().ok_or("expected Issue")?;
     fields.insert(
         "comments".into(),
@@ -174,18 +191,6 @@ fn imports_a_duplicate_with_the_original_link_at_the_time_of_closure() -> TestRe
         &sandbox,
         &page(&json!([duplicate]), None),
         &page(&json!([]), None),
-    )?;
-    reply(
-        &sandbox,
-        "I_7-duplicate",
-        &json!({"data":{"node":{
-            "duplicateOf":{"url":"https://github.com/Elsewhere/Original/issues/12"},
-            "timelineItems":{"nodes":[{"actor":{"login":"maintainer"},"duplicateOf":null}]}
-        }}}),
-    )?;
-    fs::copy(
-        Path::new(FIXTURES).join("duplicate.graphql"),
-        sandbox.root().join("I_7-duplicate.graphql"),
     )?;
     success(&run(&sandbox, IMPORT)?)?;
     let issue = success(&run(&sandbox, &["view", "7"])?)?;
@@ -212,20 +217,13 @@ fn imports_a_duplicate_with_the_original_link_at_the_time_of_closure() -> TestRe
 #[test]
 fn ordinary_not_planned_closures_and_pr_duplicates_keep_their_distinction() -> TestResult {
     let sandbox = project()?;
-    let issues = json!([
-        closed_issue(2, "NOT_PLANNED")?,
-        closed_issue(3, "DUPLICATE")?
-    ]);
-    repository(&sandbox, &page(&issues, None), &page(&json!([]), None))?;
-    reply(
-        &sandbox,
-        "I_3-duplicate",
-        &json!({"data":{"node":{
-            "duplicateOf":null, "timelineItems":{"nodes":[{
-                "actor":null, "duplicateOf":{"url":"https://github.com/Example/Work/pull/1"}
-            }]}
-        }}}),
+    let pr_duplicate = duplicate_issue(
+        3,
+        Value::Null,
+        Some(json!({"actor":null, "duplicateOf":{"url":"https://github.com/Example/Work/pull/1"}})),
     )?;
+    let issues = json!([closed_issue(2, "NOT_PLANNED")?, pr_duplicate]);
+    repository(&sandbox, &page(&issues, None), &page(&json!([]), None))?;
     success(&run(&sandbox, IMPORT)?)?;
     let wontfix = success(&run(&sandbox, &["view", "2"])?)?;
     assert_eq!(text(&wontfix, "close_reason")?, "not_planned");
@@ -247,14 +245,13 @@ fn retries_the_whole_import_when_a_duplicate_target_becomes_visible() -> TestRes
         .as_object_mut()
         .ok_or("expected Issue")?
         .insert("stateReason".into(), Value::Null);
-    let issues = page(&json!([older, closed_issue(7, "DUPLICATE")?]), None);
-    repository(&sandbox, &issues, &page(&json!([]), None))?;
-    let details = |original: Value| {
-        json!({"data":{"node":{
-            "duplicateOf":original, "timelineItems":{"nodes":[]}
-        }}})
+    let issues = |original: Value| -> Result<Value, Box<dyn Error>> {
+        Ok(page(
+            &json!([older, duplicate_issue(7, original, None)?]),
+            None,
+        ))
     };
-    reply(&sandbox, "I_7-duplicate", &details(Value::Null))?;
+    repository(&sandbox, &issues(Value::Null)?, &page(&json!([]), None))?;
     let error = failure(&run(&sandbox, IMPORT)?, 12, "source_unavailable")?;
     assert!(text(&error, "hint")?.contains("original for duplicate #7"));
     assert_eq!(
@@ -262,10 +259,10 @@ fn retries_the_whole_import_when_a_duplicate_target_becomes_visible() -> TestRes
         json!([])
     );
 
-    reply(
+    repository(
         &sandbox,
-        "I_7-duplicate",
-        &details(json!({"url":"https://github.com/Example/Work/issues/2"})),
+        &issues(json!({"url":"https://github.com/Example/Work/issues/2"}))?,
+        &page(&json!([]), None),
     )?;
     let plan = success(&run(&sandbox, IMPORT)?)?;
     assert_eq!(plan.get("skipped"), Some(&json!([])));

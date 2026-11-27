@@ -1,5 +1,6 @@
 mod contract;
 mod exports;
+mod github;
 
 use std::{
     collections::BTreeSet,
@@ -503,9 +504,10 @@ fn main() -> ExitCode {
         ["mutants", base] => mutants(&root, base),
         ["base-bin"] => base_bin(&root, "origin/main"),
         ["base-bin", base] => base_bin(&root, base),
+        ["record-github"] => github::record(&root),
         _ => {
             eprintln!(
-                "Usage: cargo xtask <check|ci|install-hooks|schema|check-contract BASE|linux-check|release-knobs|mutants [base]|base-bin [base]>"
+                "Usage: cargo xtask <check|ci|install-hooks|schema|check-contract BASE|linux-check|release-knobs|mutants [base]|base-bin [base]|record-github>"
             );
             return ExitCode::from(2);
         }

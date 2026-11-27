@@ -1,3 +1,6 @@
+//! Tests replay these queries from `tests/fixtures/github`: see the GitHub import section
+//! of `docs/agents/testing.md` before changing a selection.
+
 use std::{collections::BTreeMap, path::Path};
 
 use birka_core::{CloseReason, Error, ErrorCode, ExternalRef, Label, Result};
@@ -7,6 +10,7 @@ use serde_json::{Value, json};
 mod graphql;
 use graphql::{Connection, Page, query, unavailable};
 mod duplicate;
+use duplicate::{ClosedEvents, Link};
 
 const REPO_LABELS: Connection =
     Connection::new("Repository", "labels", 100, "name color description");
@@ -48,6 +52,8 @@ struct Issue {
     comments: Page<Comment>,
     sub_issues: Page<RelatedIssue>,
     blocked_by: Page<RelatedIssue>,
+    duplicate_of: Option<Link>,
+    timeline_items: ClosedEvents,
 }
 
 #[derive(Deserialize)]
@@ -128,83 +134,84 @@ impl Issue {
         LABELS.complete(&self.id, &mut self.labels)?;
         COMMENTS.complete(&self.id, &mut self.comments)?;
         CHILDREN.complete(&self.id, &mut self.sub_issues)?;
-        BLOCKERS.complete(&self.id, &mut self.blocked_by)?;
-        if matches!(self.state, State::Closed)
-            && matches!(self.state_reason, Some(StateReason::Duplicate))
-        {
-            self.comments.nodes.push(duplicate::comment(self)?);
-        }
-        Ok(())
+        BLOCKERS.complete(&self.id, &mut self.blocked_by)
     }
 
-    fn into_snapshot(self, repo: &str, parent: Option<(String, usize)>) -> Value {
+    fn close_reason(&self) -> Option<CloseReason> {
+        match (&self.state, &self.state_reason) {
+            (State::Open, _) => None,
+            (State::Closed, Some(StateReason::NotPlanned | StateReason::Duplicate)) => {
+                Some(CloseReason::NotPlanned)
+            }
+            // The snapshot requires a reason for every closure.
+            (State::Closed, _) => Some(CloseReason::Completed),
+        }
+    }
+
+    fn into_snapshot(mut self, repo: &str, parent: Option<(String, usize)>) -> Result<Value> {
+        if matches!(
+            (&self.state, &self.state_reason),
+            (State::Closed, Some(StateReason::Duplicate))
+        ) {
+            let note = duplicate::comment(&mut self)?;
+            self.comments.nodes.push(note);
+        }
+        let reason = self.close_reason();
         let (parent, position) = parent.unzip();
         let source = external_ref(repo, self.number, self.url);
         let key = source.key.clone();
-        let mut refs = vec![source];
-        refs.extend(
-            self.sub_issues
-                .nodes
-                .into_iter()
-                .filter(|child| !child.local_to(repo))
-                .map(RelatedIssue::external_ref),
-        );
-        let mut blocked_by = Vec::new();
-        for blocker in self.blocked_by.nodes {
-            if blocker.local_to(repo) {
-                blocked_by.push(issue_key(repo, blocker.number));
-            } else {
-                refs.push(blocker.external_ref());
-            }
-        }
-        let (state, reason) = match self.state {
-            State::Open => ("open", None),
-            State::Closed => (
-                "closed",
-                Some(match self.state_reason {
-                    Some(StateReason::NotPlanned | StateReason::Duplicate) => {
-                        CloseReason::NotPlanned
-                    }
-                    _ => CloseReason::Completed,
-                }),
-            ),
-        };
+        let (local_blockers, external_blockers): (Vec<_>, Vec<_>) = self
+            .blocked_by
+            .nodes
+            .into_iter()
+            .partition(|blocker| blocker.local_to(repo));
+        let external_children = self
+            .sub_issues
+            .nodes
+            .into_iter()
+            .filter(|child| !child.local_to(repo));
+        let refs: Vec<_> = std::iter::once(source)
+            .chain(
+                external_children
+                    .chain(external_blockers)
+                    .map(RelatedIssue::external_ref),
+            )
+            .collect();
+        let blocked_by: Vec<_> = local_blockers
+            .iter()
+            .map(|blocker| issue_key(repo, blocker.number))
+            .collect();
         let comments: Vec<_> = self
             .comments
             .nodes
             .into_iter()
-            .map(|c| {
-                json!({
-                    "author": actor(c.author.as_ref()), "at": c.created_at, "body": c.body
-                })
-            })
+            .map(
+                |c| json!({"author": actor(c.author.as_ref()), "at": c.created_at, "body": c.body}),
+            )
             .collect();
-        json!({
+        let labels: Vec<_> = self.labels.nodes.into_iter().map(|l| l.name).collect();
+        Ok(json!({
             "ref": key, "number": self.number, "title": self.title, "body": self.body,
-            "author": actor(self.author.as_ref()), "created_at": self.created_at, "closed_at": self.closed_at,
-            "state": state, "reason": reason, "comments": comments,
-            "labels": self.labels.nodes.into_iter().map(|l| l.name).collect::<Vec<_>>(),
+            "author": actor(self.author.as_ref()), "created_at": self.created_at,
+            "closed_at": self.closed_at, "state": if reason.is_some() { "closed" } else { "open" },
+            "reason": reason, "comments": comments, "labels": labels,
             "parent": parent, "position": position, "blocked_by": blocked_by, "refs": refs,
-        })
+        }))
     }
 }
 
 impl Repository {
     fn fetch(owner: &str, repo: &str) -> Result<Self> {
         let fields = format!(
-            "id number url title body state stateReason createdAt closedAt author {{ login }} {} {} {} {}",
-            LABELS.selection(""),
-            COMMENTS.selection(""),
-            CHILDREN.selection(""),
-            BLOCKERS.selection("")
+            "id number url title body state stateReason createdAt closedAt author {{ login }}
+            {LABELS} {COMMENTS} {CHILDREN} {BLOCKERS} {}",
+            duplicate::FIELDS
         );
         let issues = Connection::new("Repository", "issues", 25, &fields);
         let document = format!(
             "query ImportRepository($owner: String!, $repo: String!) {{
-            repository(owner: $owner, name: $repo) {{ id nameWithOwner {} {} }}
-        }}",
-            REPO_LABELS.selection(""),
-            issues.selection("")
+            repository(owner: $owner, name: $repo) {{ id nameWithOwner {REPO_LABELS} {issues} }}
+        }}"
         );
         let RepositoryData { mut repository } =
             query(&document, &[("owner", owner), ("repo", repo)])?;
@@ -239,7 +246,7 @@ impl Repository {
                 }
             }
         }
-        let issues: Vec<_> = self
+        let issues = self
             .issues
             .nodes
             .into_iter()
@@ -247,7 +254,7 @@ impl Repository {
                 let parent = parents.remove(&issue.number);
                 issue.into_snapshot(repo, parent)
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
         if let Some(number) = parents.keys().next() {
             return Err(unavailable(format!(
                 "GitHub did not return local child #{number}."

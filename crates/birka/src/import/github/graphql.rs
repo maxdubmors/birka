@@ -63,8 +63,8 @@ struct PageInfo {
 }
 
 #[derive(Deserialize)]
-pub(super) struct NodeData<T> {
-    pub node: T,
+struct NodeData<T> {
+    node: T,
 }
 
 #[derive(Deserialize)]
@@ -95,7 +95,7 @@ impl<'a> Connection<'a> {
         }
     }
 
-    pub fn selection(&self, after: &str) -> String {
+    fn selection(&self, after: &str) -> String {
         let Self {
             name,
             first,
@@ -121,12 +121,12 @@ impl<'a> Connection<'a> {
                         self.name
                     ))
                 })?;
-            let selection = self.selection(", after: $cursor");
             let document = format!(
                 "query ImportPage($id: ID!, $cursor: String!) {{
-                node(id: $id) {{ ... on {} {{ page: {selection} }} }}
+                node(id: $id) {{ ... on {} {{ page: {} }} }}
             }}",
-                self.parent_type
+                self.parent_type,
+                self.selection(", after: $cursor")
             );
             let next: NodeData<Continuation<T>> =
                 query(&document, &[("id", id), ("cursor", &cursor)])?;
@@ -135,5 +135,12 @@ impl<'a> Connection<'a> {
             page.page_info = next.node.page.page_info;
         }
         Ok(())
+    }
+}
+
+/// The first page of the connection, as selected inside its parent.
+impl fmt::Display for Connection<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.selection(""))
     }
 }
