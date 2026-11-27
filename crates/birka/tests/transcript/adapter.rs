@@ -27,7 +27,10 @@ fn shell_examples(guide: &str) -> Result<String> {
             fence if fence.starts_with("```") || fence.starts_with("~~~") => {
                 return Err(format!("unsupported adapter example fence: {fence}").into());
             }
-            _ if in_example => writeln!(script, "{line}")?,
+            _ if in_example => {
+                check_conventions(line)?;
+                writeln!(script, "{line}")?;
+            }
             _ if line
                 .split('`')
                 .skip(1)
@@ -48,17 +51,44 @@ fn shell_examples(guide: &str) -> Result<String> {
     Ok(script)
 }
 
+/// ADR 0009 fixes how every adapter command talks to birka.
+fn check_conventions(line: &str) -> Result<()> {
+    for command in line.split('|').map(str::trim) {
+        let Some(args) = command.strip_prefix("birka ") else {
+            continue;
+        };
+        let args: Vec<_> = args.split_whitespace().collect();
+        let broken = if !args.contains(&"--json") {
+            "pass --json"
+        } else if args.contains(&"--body") {
+            "pipe the body to --body-file -"
+        } else if args.first() == Some(&"edit")
+            && args.contains(&"--body-file")
+            && !args.contains(&"--if-revision")
+        {
+            "edit the body with --if-revision"
+        } else {
+            continue;
+        };
+        return Err(format!("{broken}: {command}").into());
+    }
+    Ok(())
+}
+
 pub(super) fn check_coverage() -> Result<()> {
     let first = "```sh\nbirka view 1 --json\n```";
-    let second = "```sh\nbirka close 1 --json\n```";
+    let second = "```sh\nprintf x | birka comment 1 --body-file - --json\n```";
     assert_eq!(
         shell_examples(&format!("{first}\n\n{second}"))?,
-        "birka view 1 --json\nbirka close 1 --json\n"
+        "birka view 1 --json\nprintf x | birka comment 1 --body-file - --json\n"
     );
     for missed in [
         "```bash\nbirka close 1 --json\n```",
         "Use `birka close 1 --json`.",
         "```sh\nbirka close 1 --json",
+        "```sh\nbirka close 1\n```",
+        "```sh\nbirka comment 1 --body x --json\n```",
+        "```sh\nprintf x | birka edit 1 --body-file - --json\n```",
     ] {
         assert!(
             shell_examples(&format!("{first}\n\n{missed}")).is_err(),

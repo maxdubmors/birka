@@ -72,10 +72,10 @@ birka claim --next 1 --json
 
 Resolve by posting the answer as a Markdown comment, then closing the ticket.
 For research, this comment replaces the `research/<name>` branch and holds
-the findings and sources. Read the map again
-and append a one-line decision with the ticket's title and number to
-**Decisions so far**. Send the entire updated body, preserving the other
-entries and sections. The map in this example is still at revision 1.
+the findings and sources. Read the map again and append a one-line decision
+with the ticket's title and number to **Decisions so far**. Send the entire
+updated body, preserving the other entries and sections, with the `revision`
+you just read. Here the map is still at revision 1.
 
 ```sh
 printf '%s\n' 'Both readers accept JSON.' | birka comment 2 --body-file - --json

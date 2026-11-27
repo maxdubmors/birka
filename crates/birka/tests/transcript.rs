@@ -73,31 +73,36 @@ fn cli_transcripts() -> Result<()> {
     Ok(())
 }
 
+/// Some cases need files in the Sandbox before trycmd runs them.
 fn prepare(case: &Path, sandbox: &Sandbox) -> Result<()> {
-    if case.file_stem().is_some_and(|stem| stem == "adapter") {
-        return adapter::prepare(sandbox);
+    match case.file_stem().and_then(|stem| stem.to_str()) {
+        Some("adapter") => adapter::prepare(sandbox),
+        Some("worktrees") => worktrees(sandbox),
+        _ => Ok(()),
     }
-    if case.file_stem().is_some_and(|stem| stem == "worktrees") {
-        for args in [
-            &["init", "-q"][..],
-            &[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.org",
-                "commit",
-                "-qm",
-                "Initial",
-                "--allow-empty",
-            ],
-            &["worktree", "add", "-q", "--detach", "../left"],
-            &["worktree", "add", "-q", "--detach", "../right"],
-        ] {
-            sandbox.git(&sandbox.root().join("project"), args)?;
-        }
-        for dir in ["project", "left", "right"] {
-            fs::create_dir(sandbox.root().join(dir).join("service"))?;
-        }
+}
+
+/// A repository with two linked worktrees beside it.
+fn worktrees(sandbox: &Sandbox) -> Result<()> {
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-qm",
+            "Initial",
+            "--allow-empty",
+        ],
+        &["worktree", "add", "-q", "--detach", "../left"],
+        &["worktree", "add", "-q", "--detach", "../right"],
+    ] {
+        sandbox.git(&sandbox.root().join("project"), args)?;
+    }
+    for dir in ["project", "left", "right"] {
+        fs::create_dir(sandbox.root().join(dir).join("service"))?;
     }
     Ok(())
 }
