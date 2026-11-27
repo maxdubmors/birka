@@ -22,7 +22,8 @@
             "config_invalid",
             "sqlite_unsupported",
             "source_unavailable",
-            "import_conflict"
+            "import_conflict",
+            "port_in_use"
           ]
         },
         "data": {
