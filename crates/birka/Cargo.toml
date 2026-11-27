@@ -2,16 +2,22 @@
 name = "birka"
 version.workspace = true
 edition.workspace = true
+include = ["src/**", "build.rs", "web-placeholder/**", "web-dist/**", "tests/**"]
 
 [dependencies]
+axum.workspace = true
 birka-core.workspace = true
 clap.workspace = true
+rust-embed.workspace = true
 rustix = { workspace = true, features = ["fs", "termios"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shlex.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+ureq.workspace = true
 
 [dev-dependencies]
 birka-core = { workspace = true, features = ["testing"] }
@@ -21,6 +27,7 @@ rusqlite.workspace = true
 trycmd.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+wait-timeout.workspace = true
 
 [[test]]
 name = "transcript"

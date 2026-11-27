@@ -73,13 +73,24 @@ fn cli_transcripts() -> Result<()> {
     Ok(())
 }
 
-/// Some cases need files in the Sandbox before trycmd runs them.
-fn prepare(case: &Path, sandbox: &Sandbox) -> Result<()> {
+/// Some cases need files in the Sandbox before trycmd runs them. `serve` needs
+/// the configured port occupied while the case runs, so the caller keeps the
+/// returned listener.
+fn prepare(case: &Path, sandbox: &Sandbox) -> Result<Option<std::net::TcpListener>> {
     match case.file_stem().and_then(|stem| stem.to_str()) {
-        Some("adapter") => adapter::prepare(sandbox),
-        Some("worktrees") => worktrees(sandbox),
-        _ => Ok(()),
+        Some("adapter") => adapter::prepare(sandbox)?,
+        Some("serve") => {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+            fs::write(
+                sandbox.root().join("config/config.toml"),
+                format!("[serve]\nport = {}\n", listener.local_addr()?.port()),
+            )?;
+            return Ok(Some(listener));
+        }
+        Some("worktrees") => worktrees(sandbox)?,
+        _ => {}
     }
+    Ok(None)
 }
 
 /// A repository with two linked worktrees beside it.
@@ -109,7 +120,7 @@ fn worktrees(sandbox: &Sandbox) -> Result<()> {
 
 fn run_case(case: &Path) -> Result<Vec<String>> {
     let sandbox = Sandbox::new()?;
-    prepare(case, &sandbox)?;
+    let _occupied = prepare(case, &sandbox)?;
     let driver = env::current_exe()?;
     for name in ["birka", "contract-error"] {
         symlink(&driver, sandbox.root().join(name))?;

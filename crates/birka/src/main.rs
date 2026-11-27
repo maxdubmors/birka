@@ -1,6 +1,7 @@
 mod body;
 mod config_output;
 mod history;
+mod serve;
 
 use std::{
     env,
@@ -160,13 +161,35 @@ fn label_command(
     }
 }
 
-fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
+fn project_command(
+    store: &mut Store,
+    cwd: &Path,
+    selected: Option<ProjectOverride<'_>>,
+    mut actor: impl FnMut() -> Result<String>,
+    command: ProjectCommand,
+) -> Result<Response> {
+    Ok(match command {
+        ProjectCommand::Current => Response::Current(store.current_project(cwd, selected)?),
+        ProjectCommand::List => Response::Projects(store.projects_with_bindings()?),
+        ProjectCommand::Bind { name, path } => {
+            Response::Project(store.bind(&name, path.as_deref().unwrap_or(cwd))?)
+        }
+        ProjectCommand::Unbind { path } => {
+            Response::Unbound(store.unbind(path.as_deref().unwrap_or(cwd))?)
+        }
+        ProjectCommand::Rename { old, new } => {
+            Response::Project(store.rename_project(&old, &new, &actor()?)?)
+        }
+    })
+}
+
+fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<serve::Server>)> {
     let command = match cli.command {
         Invocation::Adapter { pointer } => {
             let adapter = if pointer { ADAPTER_POINTER } else { ADAPTER };
-            return Ok(Response::Adapter { adapter });
+            return Ok((Response::Adapter { adapter }, None));
         }
-        Invocation::Config => return config_output::inspect(cli.json),
+        Invocation::Config => return Ok((config_output::inspect(cli.json)?, None)),
         Invocation::Command(command) => *command,
     };
     let config = Config::load()?;
@@ -183,6 +206,11 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
         Ok(actor)
     };
     let response = match command {
+        Command::Serve { port } => {
+            let port = port.unwrap_or(config.serve.port.value);
+            let (url, server) = serve::bind(open_store()?, port, project)?;
+            return Ok((Response::Serving { url }, server));
+        }
         Command::Whoami => Response::Whoami(resolve_actor()?),
         Command::Version => Response::Version {
             birka_version: env!("CARGO_PKG_VERSION"),
@@ -198,22 +226,13 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
             let actor = resolve_actor()?.selected.actor;
             Response::Project(store.init(cwd, name.as_deref(), &actor)?)
         }
-        Command::Project(ProjectCommand::Current) => {
-            Response::Current(open_store()?.current_project(cwd, selected)?)
-        }
-        Command::Project(ProjectCommand::List) => {
-            Response::Projects(open_store()?.projects_with_bindings()?)
-        }
-        Command::Project(ProjectCommand::Bind { name, path }) => {
-            Response::Project(open_store()?.bind(&name, path.as_deref().unwrap_or(cwd))?)
-        }
-        Command::Project(ProjectCommand::Unbind { path }) => {
-            Response::Unbound(open_store()?.unbind(path.as_deref().unwrap_or(cwd))?)
-        }
-        Command::Project(ProjectCommand::Rename { old, new }) => {
-            let actor = resolve_actor()?.selected.actor;
-            Response::Project(open_store()?.rename_project(&old, &new, &actor)?)
-        }
+        Command::Project(command) => project_command(
+            &mut open_store()?,
+            cwd,
+            selected,
+            || Ok(resolve_actor()?.selected.actor),
+            command,
+        )?,
         Command::Label(command) => label_command(
             &mut open_store()?,
             cwd,
@@ -260,7 +279,7 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<Response> {
             Response::History(open_store()?.history(cwd, project, query)?)
         }
     };
-    Ok(response)
+    Ok((response, None))
 }
 
 /// A binding as `project list` shows it and `project unbind` accepts it:
@@ -380,6 +399,7 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
             ("", "")
         };
         match response {
+            Response::Serving { url } => writeln!(out, "{url}")?,
             Response::Config(config) => config_output::write_config(&mut out, config)?,
             Response::Whoami(actor) => {
                 write_actor(&mut out, &actor.selected)?;
@@ -506,14 +526,15 @@ fn main() -> ExitCode {
     };
     let json = cli.json;
     let mut warning = None;
-    let mut result = execute(cli, &mut warning).and_then(|response| {
+    let mut result = execute(cli, &mut warning).and_then(|(response, server)| {
         match write_response(&response, json) {
             // A reader that stops early, as in `birka view 1 | head -1`, is not a failure.
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
                 warning = None;
                 Ok(())
             }
-            written => Ok(written?),
+            Ok(()) => server.map_or(Ok(()), serve::Server::run),
+            Err(error) => Err(error.into()),
         }
     });
     if let Some(warning) = warning {

@@ -13,7 +13,7 @@ $ birka label create wayfinder:research --json
 {[..]"name":"wayfinder:research"[..]}
 
 $ sh -c 'printf "## Decisions so far\n" | birka create --title Export --label wayfinder:map --body-file - --json'
-{[..]"number":1,"title":"Export","body":"## Decisions so far[..]"[..]"revision":1,[..]}
+{[..]"number":1,"title":"Export",[..]"body":"## Decisions so far[..]"[..]"revision":1,[..]}
 
 $ sh -c 'printf "Which format?" | birka create --title Format --parent 1 --label wayfinder:research --body-file - --json'
 {[..]"number":2,"title":"Format"[..]"position":1,[..]}

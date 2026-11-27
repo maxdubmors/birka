@@ -1,0 +1,17 @@
+export const strings = {
+  brand: "birka",
+  project: "Project",
+  issues: "Issues",
+  number: "Number",
+  title: "Title",
+  state: "State",
+  open: "Open",
+  closed: "Closed",
+  empty: "No issues yet.",
+  noProject: "Run birka init to create a project.",
+  loading: "Loading issues…",
+  offline: "Offline",
+  schemaChanged: "The Store schema changed. Restart birka serve.",
+  missing: "Project not found.",
+  loadFailed: "Could not load issues. Retrying…",
+};
