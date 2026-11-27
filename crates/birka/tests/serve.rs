@@ -214,6 +214,88 @@ fn tree_lists_group_direct_children_and_keep_their_sibling_order() -> TestResult
 }
 
 #[test]
+fn search_filters_the_list_snapshot_before_it_reaches_the_browser() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    cli(&sandbox, &["init", "Demo"])?;
+    cli(&sandbox, &["create", "--title", "Ship Straße"])?;
+    cli(
+        &sandbox,
+        &["create", "--title", "Manual", "--body", "Auf der Straße"],
+    )?;
+    cli(&sandbox, &["create", "--title", "Discussion"])?;
+    cli(&sandbox, &["comment", "3", "--body", "Straße"])?;
+    let server = Server::start(&sandbox)?;
+    let response = server.get("/api/list?q=STRASSE").call()?;
+    let view: Value = serde_json::from_reader(response.into_body().into_reader())?;
+    let issues = view
+        .pointer("/groups/0/issues")
+        .and_then(Value::as_array)
+        .ok_or("missing rows")?;
+    let titles: Vec<_> = issues
+        .iter()
+        .filter_map(|row| row.get("title")?.as_str())
+        .collect();
+    assert_eq!(titles, ["Manual", "Ship Straße"]);
+    Ok(())
+}
+
+#[test]
+fn label_and_assignee_filters_combine_in_the_requested_context() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    cli(&sandbox, &["init", "Demo"])?;
+    for name in ["A", "B & C"] {
+        cli(&sandbox, &["label", "create", name])?;
+    }
+    cli(&sandbox, &["create", "--title", "Map"])?;
+    for (title, labels) in [
+        ("Implementation", &["A", "B & C"][..]),
+        ("Partial", &["B & C"][..]),
+        ("Available", &["A", "B & C"][..]),
+    ] {
+        let mut args = vec!["create", "--title", title, "--parent", "1"];
+        for label in labels {
+            args.extend(["--label", label]);
+        }
+        cli(&sandbox, &args)?;
+    }
+    cli(&sandbox, &["--actor", "none", "claim", "2"])?;
+    cli(&sandbox, &["close", "4"])?;
+    let server = Server::start(&sandbox)?;
+    for (filter, expected) in [
+        ("&assignee=none", &["2"][..]),
+        ("&assignee=", &["4"][..]),
+        ("&assignee=&open=true", &[][..]),
+        ("&label=stale", &[][..]),
+    ] {
+        let response = server
+            .get(&format!("/api/list?tree=1&label=b+%26+c&label=A{filter}"))
+            .call()?;
+        assert_eq!(response.status(), 200);
+        let view: Value = serde_json::from_reader(response.into_body().into_reader())?;
+        let groups = view
+            .get("groups")
+            .and_then(Value::as_array)
+            .ok_or("missing groups")?;
+        let mut numbers = Vec::new();
+        for group in groups {
+            let rows = group
+                .get("issues")
+                .and_then(Value::as_array)
+                .ok_or("missing rows")?;
+            for row in rows {
+                numbers.push(
+                    row.get("number")
+                        .and_then(Value::as_str)
+                        .ok_or("missing number")?,
+                );
+            }
+        }
+        assert_eq!(numbers, expected, "{filter}");
+    }
+    Ok(())
+}
+
+#[test]
 fn list_revalidates_after_a_separate_cli_writer_advances_the_sse_cursor() -> TestResult {
     let sandbox = Sandbox::new()?;
     cli(&sandbox, &["init", "Demo"])?;
@@ -238,7 +320,15 @@ fn list_revalidates_after_a_separate_cli_writer_advances_the_sse_cursor() -> Tes
         .call()?;
     assert_eq!(cached.status(), 304);
     assert_eq!(cached.into_body().read_to_string()?, "");
-    for path in ["/api/sidebar", "/api/list?loose=true", "/api/list?tree=1"] {
+    for path in [
+        "/api/sidebar",
+        "/api/list?loose=true",
+        "/api/list?tree=1",
+        "/api/list?q=50%25%2C%22",
+        "/api/list?assignee=",
+        "/api/list?label=Feature&label=UI",
+        "/api/list?open=true",
+    ] {
         let other = server.get(path).header("If-None-Match", &tag).call()?;
         assert_eq!(
             other.status(),

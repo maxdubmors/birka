@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watchEffect } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import IssueRow from "./IssueRow.vue";
 import IssuePanel from "./IssuePanel.vue";
 import IssueState from "./IssueState.vue";
 import ProjectSidebar from "./ProjectSidebar.vue";
+import IssueFilters from "./IssueFilters.vue";
 import { useLiveViews } from "./live-list";
 import {
+  listFilters,
   listUrl,
   panelUrl,
   parseRoute,
@@ -19,6 +21,23 @@ import { strings } from "./strings";
 const route = useRoute();
 const router = useRouter();
 const page = computed(() => parseRoute(route));
+const filters = computed(() => listFilters(route.query));
+const hideClosedKey = "birka.hideClosed";
+function readHideClosed() {
+  try {
+    return localStorage.getItem(hideClosedKey) === "true";
+  } catch {
+    return false;
+  }
+}
+const hideClosed = ref(readHideClosed());
+watch(hideClosed, (hidden) => {
+  try {
+    localStorage.setItem(hideClosedKey, String(hidden));
+  } catch {
+    // The preference still works for this page when browser storage is disabled.
+  }
+});
 const panelRequest = computed(() => panelUrl(page.value, route.query.issue));
 const {
   sidebar,
@@ -28,8 +47,9 @@ const {
   notice,
 } = useLiveViews(
   computed(() => sidebarUrl(page.value)),
-  computed(() => listUrl(page.value)),
+  computed(() => listUrl(page.value, filters.value, hideClosed.value)),
   panelRequest,
+  computed(() => route.path),
 );
 const list = computed(() =>
   response.value?.kind === "groups" ? response.value : undefined,
@@ -45,6 +65,13 @@ const heading = computed(
     (page.value.kind === "loose" ? strings.loose : strings.all),
 );
 const emptyHint = computed(() => {
+  if (
+    filters.value.q ||
+    filters.value.labels.length ||
+    filters.value.assignee !== undefined ||
+    hideClosed.value
+  )
+    return strings.noMatches;
   if (page.value.kind === "tree") return strings.emptyTree;
   return page.value.kind === "loose" ? strings.emptyLoose : strings.empty;
 });
@@ -117,6 +144,13 @@ onUnmounted(() => {
           <span aria-hidden="true">/</span>
           <h1 aria-current="page">{{ heading }}</h1>
         </nav>
+        <IssueFilters
+          v-model:hide-closed="hideClosed"
+          :filters="filters"
+          :label-aliases="list.label_aliases"
+          :former-assignee="list.former_assignee"
+          :options="sidebar?.filters"
+        />
         <div :key="route.path" class="groups">
           <details
             v-for="group in list.groups"
@@ -141,6 +175,16 @@ onUnmounted(() => {
           <p v-if="!list.groups.length" class="message">
             {{ emptyHint }}
           </p>
+          <RouterLink
+            v-if="filters.q && page.kind !== 'all'"
+            :to="{
+              path: projectPath(list.project),
+              query: { ...route.query, issue: undefined },
+            }"
+            class="expand-search"
+          >
+            {{ strings.searchProject }}
+          </RouterLink>
         </div>
       </template>
       <p v-else-if="!notice" role="status" class="message">
@@ -237,6 +281,14 @@ ul {
   padding: 1.2rem var(--inset);
   margin: 0;
   color: var(--muted);
+}
+.expand-search {
+  display: inline-block;
+  margin: 0.8rem var(--inset);
+  color: var(--accent);
+}
+.expand-search:hover {
+  text-decoration: underline;
 }
 .notice {
   margin: 0;

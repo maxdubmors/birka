@@ -8,7 +8,7 @@ use std::{
 use birka_core::{
     ActorResolution, AssigneeFilter, Binding, CloseReason, CurrentProject, Error, ErrorCode,
     ExternalRef, HistoryEvent, HistoryQuery, ImportPlan, Issue, IssueSelector, Label, LabelFilter,
-    ListQuery, ListState, ListedIssue, Project, ProjectWithBindings, StoreInfo,
+    ListFilters, ListQuery, ListState, ListedIssue, Project, ProjectWithBindings, StoreInfo,
 };
 use clap::{
     Args, Parser, Subcommand,
@@ -194,21 +194,23 @@ fn parse_ref_filter(value: &str) -> birka_core::Result<ExternalRef> {
 impl From<ListArgs> for ListQuery {
     fn from(args: ListArgs) -> Self {
         Self {
-            state: args.state,
-            labels: if args.no_label {
-                LabelFilter::Unlabeled
-            } else {
-                LabelFilter::AllOf(args.labels)
+            filters: ListFilters {
+                state: args.state,
+                labels: if args.no_label {
+                    LabelFilter::Unlabeled
+                } else {
+                    LabelFilter::AllOf(args.labels)
+                },
+                assignee: if args.no_assignee {
+                    AssigneeFilter::Unassigned
+                } else {
+                    args.assignee
+                        .map_or(AssigneeFilter::Any, AssigneeFilter::Actor)
+                },
+                search: args.search,
             },
             parent: args.parent,
-            assignee: if args.no_assignee {
-                AssigneeFilter::Unassigned
-            } else {
-                args.assignee
-                    .map_or(AssigneeFilter::Any, AssigneeFilter::Actor)
-            },
             blocked: (args.blocked || args.unblocked).then_some(args.blocked),
-            search: args.search,
             external_ref: args.external_ref,
             limit: args.limit,
             comments: args.comments,

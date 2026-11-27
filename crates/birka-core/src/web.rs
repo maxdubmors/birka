@@ -1,13 +1,13 @@
 //! Short Store snapshots for the read-only web UI.
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior};
 use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
-    ActorName, ErrorCode, Project, ProjectOverride, Result, Store, issue::IssueHeading,
-    project::resolve_project, store::SCHEMA_VERSION,
+    ActorName, AssigneeFilter, ErrorCode, ListFilters, Project, ProjectOverride, Result, Store,
+    issue::IssueHeading, project::resolve_project, store::SCHEMA_VERSION,
 };
 
 mod activity;
@@ -48,7 +48,7 @@ pub struct Snapshot<T> {
 type IssueLink = IssueHeading<String>;
 
 #[derive(Serialize)]
-struct ActorView {
+pub struct ActorView {
     short: String,
     full: String,
 }
@@ -70,6 +70,31 @@ impl ActorView {
         }
         .into())
     }
+
+    fn former_assignee(
+        tx: &Connection,
+        project: Uuid,
+        filter: &AssigneeFilter,
+    ) -> rusqlite::Result<Option<Self>> {
+        let AssigneeFilter::Actor(full) = filter else {
+            return Ok(None);
+        };
+        // Current assignees already have a display name in the sidebar.
+        let prefix_len: Option<usize> = tx.query_row(
+            "SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM issues WHERE project_id = ?1 AND assignee = ?2)
+             THEN (SELECT actor_prefix_len FROM events WHERE project_id = ?1 AND actor = ?2
+                   AND actor_prefix_len IS NOT NULL ORDER BY seq DESC LIMIT 1) END",
+            rusqlite::params![project, full],
+            |row| row.get(0),
+        )?;
+        Ok(prefix_len.map(|len| {
+            ActorName {
+                full,
+                prefix_len: Some(len),
+            }
+            .into()
+        }))
+    }
 }
 
 #[derive(Serialize)]
@@ -84,6 +109,28 @@ pub struct Sidebar {
     projects: Vec<String>,
     trees: Vec<IssueLink>,
     working: Vec<WorkingIssue>,
+    filters: FilterOptions,
+}
+
+#[derive(Serialize)]
+struct FilterOptions {
+    labels: Vec<String>,
+    assignees: Vec<ActorView>,
+}
+
+impl FilterOptions {
+    fn read(tx: &Connection, project: Option<Uuid>) -> rusqlite::Result<Self> {
+        let labels = tx
+            .prepare("SELECT name FROM labels WHERE project_id = ?1 ORDER BY name_key")?
+            .query_map([project], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let assignees = tx
+            .prepare("SELECT assignee, max(assignee_prefix_len) AS assignee_prefix_len FROM issues
+                      WHERE project_id = ?1 AND assignee IS NOT NULL GROUP BY assignee ORDER BY assignee")?
+            .query_map([project], ActorView::assignee)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Self { labels, assignees })
+    }
 }
 
 fn latest_seq(conn: &Connection) -> Result<i64> {
@@ -196,6 +243,7 @@ impl Store {
                 projects,
                 trees,
                 working,
+                filters: FilterOptions::read(tx, project)?,
             })
         })
     }
@@ -209,12 +257,15 @@ impl Store {
         cwd: &Path,
         name: Option<&str>,
         scope: ListScope,
+        filters: &ListFilters,
     ) -> Result<Snapshot<IssueList>> {
         self.web_snapshot(cwd, name, |tx, project| match project {
-            Some(id) => scope.list(tx, id),
+            Some(id) => scope.list(tx, id, filters),
             None => Ok(IssueList::Groups {
                 breadcrumbs: vec![],
                 groups: vec![],
+                label_aliases: BTreeMap::new(),
+                former_assignee: None,
             }),
         })
     }

@@ -1,5 +1,6 @@
 use std::{
     convert::Infallible,
+    hash::{DefaultHasher, Hash, Hasher},
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -7,7 +8,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::{Query, RawQuery, State},
     http::{HeaderMap, StatusCode, header},
     response::{
         IntoResponse, Response, Sse,
@@ -17,7 +18,7 @@ use axum::{
 };
 use birka::ErrorResponse;
 use birka_core::{
-    Error, ErrorCode, Result, Store,
+    AssigneeFilter, Error, ErrorCode, LabelFilter, ListFilters, ListState, Result, Store,
     web::{ListScope, Snapshot, StoreRevision},
 };
 use serde::{Deserialize, Serialize};
@@ -134,11 +135,16 @@ struct ListQuery {
     loose: bool,
     tree: Option<i64>,
     around: Option<i64>,
+    q: Option<String>,
+    assignee: Option<String>,
+    #[serde(default)]
+    open: bool,
 }
 
 async fn list(
     State(app): State<App>,
     Query(query): Query<ListQuery>,
+    RawQuery(raw): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let scope = match (query.loose, query.tree, query.around) {
@@ -150,14 +156,38 @@ async fn list(
     };
     let project = query.project.or(app.project);
     let named = project.is_some();
+    // Keep arbitrary filter text out of the ETag while validating this exact URL.
+    let mut key = DefaultHasher::new();
+    raw.hash(&mut key);
+    // Axum's Query handles scalar fields, but label may occur more than once.
+    let labels = form_urlencoded::parse(raw.as_deref().unwrap_or_default().as_bytes())
+        .filter(|(key, _)| key == "label")
+        .map(|(_, value)| value.into_owned())
+        .collect();
+    let filters = ListFilters {
+        search: query.q,
+        labels: LabelFilter::AllOf(labels),
+        assignee: match query.assignee {
+            None => AssigneeFilter::Any,
+            Some(name) if name.is_empty() => AssigneeFilter::Unassigned,
+            Some(name) => AssigneeFilter::Actor(name),
+        },
+        state: if query.open {
+            ListState::Open
+        } else {
+            ListState::All
+        },
+    };
     let view = app
         .db
-        .read(move |store| store.web_issue_list(Path::new("."), project.as_deref(), scope))
+        .read(move |store| {
+            store.web_issue_list(Path::new("."), project.as_deref(), scope, &filters)
+        })
         .await;
     snapshot_response(
         &app.identity,
         &headers,
-        &format!("list:{scope:?}"),
+        &format!("list:{:x}", key.finish()),
         named,
         view,
     )

@@ -1,16 +1,43 @@
 import { expect, test } from "bun:test";
 import { createMemoryHistory, createRouter } from "vue-router";
 import {
+  listFilters,
   listUrl,
   panelUrl,
   parseRoute,
   projectPath,
   treePath,
   routes,
+  searchIssueNumber,
 } from "../../src/routes";
 
 const router = createRouter({ history: createMemoryHistory(), routes });
 const parse = (url: string) => parseRoute(router.resolve(url));
+
+test("list bookmarks decode repeated labels and distinguish an empty assignee from a missing one", () => {
+  const route = router.resolve(
+    "/p/Demo/tree/3?q=50%25&q=second&label=A%2BB&label=R%26D&label=A%2BB&assignee=&issue=42",
+  );
+  const filters = listFilters(route.query);
+  expect(filters).toEqual({ q: "50%", labels: ["A+B", "R&D"], assignee: "" });
+  expect(listUrl(parseRoute(route), filters, true)).toBe(
+    "/api/list?project=Demo&tree=3&q=50%25&label=A%2BB&label=R%26D&assignee=&open=true",
+  );
+  expect(listFilters({}).assignee).toBeUndefined();
+  expect(listFilters({ assignee: null }).assignee).toBe("");
+  expect(listFilters({ assignee: "none" }).assignee).toBe("none");
+  expect(listUrl(parse("/p/Demo/42"), filters, true)).toBe(
+    "/api/list?project=Demo&around=42",
+  );
+});
+
+test("search recognizes only positive Issue numbers in SQLite's exact range", () => {
+  expect(searchIssueNumber(" #00042 ")).toBe("42");
+  expect(searchIssueNumber("9223372036854775807")).toBe("9223372036854775807");
+  for (const text of ["#0", "1.2", "#42 notes", "-1", "9223372036854775808"]) {
+    expect(searchIssueNumber(text)).toBeUndefined();
+  }
+});
 
 test("bookmarks resolve to a Project and list independently of the selected Issue", () => {
   expect(listUrl(parse("/p/api?issue=17"))).toBe("/api/list?project=api");

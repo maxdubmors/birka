@@ -1,4 +1,8 @@
-import type { RouteLocationResolved, RouteRecordRaw } from "vue-router";
+import type {
+  LocationQuery,
+  RouteLocationResolved,
+  RouteRecordRaw,
+} from "vue-router";
 
 const component = () => import("./IssueListPage.vue");
 export const routes: RouteRecordRaw[] = [
@@ -58,6 +62,10 @@ function issueNumber(value: unknown) {
   return undefined;
 }
 
+export function searchIssueNumber(text: string) {
+  return issueNumber(text.trim().replace(/^#/, ""));
+}
+
 export function panelUrl(page: Page, selection: unknown) {
   const issue = issueNumber(selection);
   if (
@@ -98,11 +106,48 @@ export function sidebarUrl(page: Page) {
         new URLSearchParams({ project: page.project }).toString();
 }
 
-export function listUrl(page: Page) {
+export interface ListFilters {
+  q: string;
+  labels: string[];
+  assignee: string | undefined;
+}
+
+export function listFilters(query: LocationQuery): ListFilters {
+  const first = (value: LocationQuery[string] | undefined) =>
+    Array.isArray(value) ? value[0] : value;
+  const assignee = first(query.assignee);
+  return {
+    q: first(query.q) ?? "",
+    labels: [
+      ...new Set(
+        [query.label]
+          .flat()
+          .filter(
+            (label): label is string =>
+              typeof label === "string" && label.length > 0,
+          ),
+      ),
+    ],
+    // Missing includes all Actors. An empty value selects unassigned Issues.
+    assignee: assignee === null ? "" : assignee,
+  };
+}
+
+export function listUrl(
+  page: Page,
+  filters = listFilters({}),
+  hideClosed = false,
+) {
   if (page.kind === "home" || page.kind === "invalid") return undefined;
   const query = new URLSearchParams({ project: page.project });
   if (page.kind === "tree" || page.kind === "around")
     query.set(page.kind, page.number);
   if (page.kind === "loose") query.set("loose", "true");
+  if (page.kind !== "around") {
+    if (filters.q) query.set("q", filters.q);
+    for (const label of filters.labels) query.append("label", label);
+    if (filters.assignee !== undefined) query.set("assignee", filters.assignee);
+    if (hideClosed) query.set("open", "true");
+  }
   return "/api/list?" + query.toString();
 }
