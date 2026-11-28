@@ -16,6 +16,8 @@ For test levels, required coverage by change, and local checks, see [Testing](do
 
 For review, refactoring or cleanup, follow [CODING_STANDARDS.md](CODING_STANDARDS.md).
 
+For `web/` changes, read the `Web UI` sections of both files: build loop and screenshots in Testing, review rules in CODING_STANDARDS.md.
+
 ### Commits
 
 The commit body lists each non-obvious decision as "decision — why": deviations from the issue or ADRs, behaviour a review demanded, trade-offs you rejected. The next agent sees the commit, not your thread.
