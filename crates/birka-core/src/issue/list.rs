@@ -146,6 +146,7 @@ impl ListFilters {
         match &self.labels {
             LabelFilter::Unlabeled => filters
                 .push(" AND NOT EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id)".into()),
+            // An empty intersection keeps every Issue. The guard only skips the subquery.
             LabelFilter::AllOf(names) if !names.is_empty() => {
                 let keys: BTreeSet<_> = names.iter().map(|name| name_key(name)).collect();
                 let slots: Vec<_> = keys.into_iter().map(|key| bind(key.into())).collect();
