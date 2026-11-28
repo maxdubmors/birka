@@ -7,6 +7,7 @@ import {
   useTemplateRef,
   watch,
   watchEffect,
+  watchSyncEffect,
 } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import IssueList from "./IssueList.vue";
@@ -112,16 +113,10 @@ function parentList() {
 }
 
 const keyboard = createShortcutRegistry();
-watch(
-  panelOpen,
-  (open) => {
-    keyboard.setActive("panel", open);
-  },
-  {
-    immediate: true,
-    flush: "sync",
-  },
-);
+// A key can arrive before Vue flushes the route change that opened the panel.
+watchSyncEffect(() => {
+  keyboard.setActive("panel", panelOpen.value);
+});
 
 function keydown(event: KeyboardEvent) {
   const target = event.target;

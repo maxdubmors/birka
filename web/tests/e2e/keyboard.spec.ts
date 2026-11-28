@@ -55,6 +55,9 @@ test("the list cursor opens and browses Issue details in visible order", async (
     await expect(active).toContainText("Second child");
     await page.keyboard.press("ArrowUp");
     await expect(active).toContainText("First child");
+    // The keys act on one row, so the focus ring marks that row.
+    await expect(list).toHaveCSS("outline-style", "none");
+    await expect(active).toHaveCSS("outline-style", "solid");
   });
 });
 

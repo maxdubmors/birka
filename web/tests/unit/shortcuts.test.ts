@@ -50,6 +50,12 @@ test("English and Russian key events invoke the same list commands", () => {
       expect(registry.commandFor({ key, code })?.id).toBe(id);
     }
   }
+  // Dvorak prints j on KeyC and h on KeyJ. The printed Latin letter decides.
+  expect(registry.commandFor({ key: "j", code: "KeyC" })?.id).toBe("nextIssue");
+  expect(registry.commandFor({ key: "h", code: "KeyJ" })).toBeUndefined();
+  expect(registry.commandFor({ key: "[", code: "Minus" })?.id).toBe(
+    "parentList",
+  );
   for (const [code, key] of [
     ["Slash", "?"],
     ["Slash", ","],

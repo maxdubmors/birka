@@ -113,6 +113,14 @@ defineExpose({ focus, move, openIssue, active });
 </template>
 
 <style scoped>
+/* A ring around the whole list does not show which row the keys act on. */
+[role="listbox"]:focus-visible {
+  outline: none;
+}
+[role="listbox"]:focus-visible li[aria-selected="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 summary {
   display: flex;
   align-items: center;

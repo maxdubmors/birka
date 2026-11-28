@@ -148,10 +148,13 @@ function shortcutKey(event: KeyPress) {
     event.metaKey
   )
     return undefined;
-  // The printed punctuation can also live on another physical key (Russian Shift+7).
+  // A printed bound character wins wherever it lives (Russian Shift+7, Dvorak J on KeyC).
+  // Other characters fall back to the US key in that place, so Russian "о" is j.
   if (event.key === "?") return "Shift+Slash";
   if (event.key === "/") return "Slash";
   if (event.shiftKey) return "Shift+" + event.code;
+  if (event.key === "[") return "BracketLeft";
+  if (/^[a-z]$/.test(event.key)) return "Key" + event.key.toUpperCase();
   // Named keys are layout-independent, including Enter on the numeric keypad.
   return event.key.length > 1 ? event.key : event.code;
 }
