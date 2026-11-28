@@ -49,7 +49,6 @@ jobs:
         run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-installer.sh | sh
       - id: plan
         run: bash scripts/plan-release.sh >> "$GITHUB_OUTPUT"
-      - run: python3 scripts/tests/test_release.py
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
@@ -164,18 +163,19 @@ jobs:
         with:
           name: release-files
           path: target/release-files
-      - run: bash scripts/nightly-red.sh --check
+      # Each publishing job starts with this gate, so a rerun respects a new
+      # nightly red or a newer release.
+      - &channel
+        id: channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check-release-channel.sh >> "$GITHUB_OUTPUT"
       - id: auth
         if: env.BOOTSTRAP != 'true'
         uses: rust-lang/crates-io-auth-action@v1
       - run: bash scripts/publish-crates.sh "$VERSION"
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_BOOTSTRAP_TOKEN }}
-      - &channel
-        id: channel
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/check-release-channel.sh >> "$GITHUB_OUTPUT"
       - run: bash scripts/publish-release.sh "$GITHUB_REF_NAME" "$LATEST"
         env:
           LATEST: ${{ steps.channel.outputs.latest }}
@@ -186,12 +186,19 @@ jobs:
     steps:
       - *checkout
       - *channel
+      - id: token
+        if: steps.channel.outputs.latest == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          repositories: homebrew-tap
       - if: steps.channel.outputs.latest == 'true'
         uses: actions/checkout@v6
         with:
           repository: maxdubmors/homebrew-tap
           path: tap
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          token: ${{ steps.token.outputs.token }}
       - if: steps.channel.outputs.latest == 'true'
         env:
           GH_TOKEN: ${{ github.token }}

@@ -6,14 +6,19 @@ on:
 permissions:
   contents: read
 
+# The release app's token, unlike GITHUB_TOKEN, starts workflows. The release
+# PR then runs the checks that main requires, and the tag starts release.yml.
 jobs:
   release-pr:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
     concurrency: release-plz-pr
     steps:
+      - &token
+        id: token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
       - &checkout
         uses: actions/checkout@v6
         with:
@@ -26,29 +31,17 @@ jobs:
           command: release-pr
           version: 0.4.3
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.token.outputs.token }}
 
   tag:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: read
-      actions: write
     steps:
+      - *token
       - *checkout
       - *rust
-      - id: release
-        uses: release-plz/action@v0.5
+      - uses: release-plz/action@v0.5
         with:
           command: release
           version: 0.4.3
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-      # Tags created with GITHUB_TOKEN do not trigger push workflows.
-      - if: steps.release.outputs.releases_created == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASES: ${{ steps.release.outputs.releases }}
-        run: |
-          tag=$(jq -er '.[] | select(.package_name == "birka") | .tag' <<< "$RELEASES")
-          gh workflow run release.yml --ref "$tag"
+          GITHUB_TOKEN: ${{ steps.token.outputs.token }}

@@ -183,9 +183,9 @@ where
     Ok(())
 }
 
-/// Lints the workflows and the scripts outside them. actionlint passes `run:`
-/// blocks to shellcheck only when it is installed, so shellcheck runs first
-/// and fails a machine without it.
+/// Lints the workflows and the scripts outside them, then tests the release
+/// scripts. actionlint passes `run:` blocks to shellcheck only when it is
+/// installed, so shellcheck runs first and fails a machine without it.
 fn lint_ci(root: &Path) -> io::Result<()> {
     let mut scripts = fs::read_dir(root.join("scripts"))?
         .map(|entry| entry.map(|entry| entry.path()))
@@ -193,7 +193,8 @@ fn lint_ci(root: &Path) -> io::Result<()> {
     scripts.retain(|path| path.extension() == Some(OsStr::new("sh")));
     scripts.sort();
     tool(root, "shellcheck", &scripts)?;
-    tool(root, "actionlint", [] as [&str; 0])
+    tool(root, "actionlint", [] as [&str; 0])?;
+    tool(root, "python3", ["scripts/tests/test_release.py"])
 }
 
 /// Clippy and tests for the selected packages, or the workspace for `None`.

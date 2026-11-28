@@ -4,3 +4,12 @@ paths:
       # GitHub supports queue: max. actionlint 1.7.12 does not recognize it yet.
       # https://github.com/rhysd/actionlint/issues/657
       - '^unexpected key "queue" for "concurrency" section'
+      # create-github-app-token v3 deprecates app-id in favor of client-id.
+      # actionlint 1.7.12 still has the inputs of an older release.
+      - 'input "app-id" which is required by action "actions/create-github-app-token@v3"'
+      - 'input "client-id" is not defined in action "actions/create-github-app-token@v3"'
+  .github/workflows/release-plz.yml:
+    ignore:
+      # See the create-github-app-token note above.
+      - 'input "app-id" which is required by action "actions/create-github-app-token@v3"'
+      - 'input "client-id" is not defined in action "actions/create-github-app-token@v3"'

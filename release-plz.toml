@@ -1,5 +1,7 @@
+# Option semantics: https://release-plz.dev/docs/config
 [workspace]
 # The tag selects the candidate. release.yml publishes it after testing the archives.
+# git_only reads versions from tags and skips `cargo publish`.
 git_only = true
 release_always = false
 release = false
@@ -19,5 +21,6 @@ changelog_include = ["birka-core"]
 name = "birka-core"
 release = true
 version_group = "birka"
+# birka-core inherits git_tag_name, so git_only finds its version in birka's tag.
 git_tag_enable = false
 changelog_update = false

@@ -24,6 +24,5 @@ for name in birka-core birka; do
     fi
 done
 if (( ${#packages[@]} )); then
-    bash scripts/nightly-red.sh --check
     cargo publish --locked --allow-dirty "${packages[@]}"
 fi

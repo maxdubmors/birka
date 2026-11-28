@@ -165,7 +165,6 @@ index="${url##*/}.index"
 while [[ $1 != -o ]]; do shift; done
 if [[ -f $index ]]; then cp "$index" "$2"; printf 200; else printf 404; fi
 """)
-        self.cli("gh", """printf '[]' | jq -r "${!#}" """)
 
         uploads = self.root / "uploads"
         for published, expected in [
