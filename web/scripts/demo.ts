@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-function binaryPath(): string {
+export function binaryPath(): string {
   if (process.env.BIRKA_BIN) return process.env.BIRKA_BIN;
   const metadata = execFileSync(
     "cargo",

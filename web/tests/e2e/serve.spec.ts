@@ -151,20 +151,20 @@ test("bookmarks open the right list after reload and flat views follow edits", a
     await page.goto(origin);
     await expect(page).toHaveURL(origin + "/p/Demo");
     const frontier = page.getByRole("group", { name: "Frontier" });
-    await expect(frontier.getByRole("listitem")).toHaveCount(4);
-    await expect(frontier.getByRole("listitem").first()).toContainText(
+    await expect(frontier.getByRole("option")).toHaveCount(4);
+    await expect(frontier.getByRole("option").first()).toContainText(
       "Ship release",
     );
-    const latest = frontier.getByRole("listitem").first().locator("time");
+    const latest = frontier.getByRole("option").first().locator("time");
     await expect(latest).toHaveText("now");
     await expect(latest).toHaveAttribute("datetime", /Z$/);
     await page.getByRole("link", { name: "Without parent" }).click();
     await expect(page).toHaveURL(origin + "/p/Demo/loose");
-    await expect(frontier.getByRole("listitem")).toHaveCount(2);
+    await expect(frontier.getByRole("option")).toHaveCount(2);
     await expect(frontier.getByText("First child")).toHaveCount(0);
     await expect(frontier.getByText("Ship release")).toHaveCount(0);
     demo.cli("edit", "4", "--title", "Loose notes updated");
-    await expect(frontier.getByRole("listitem").first()).toContainText(
+    await expect(frontier.getByRole("option").first()).toContainText(
       "Loose notes updated",
     );
 

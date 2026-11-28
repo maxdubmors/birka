@@ -4,6 +4,7 @@ import { useRoute } from "vue-router";
 import MarkdownBlock from "./MarkdownBlock.vue";
 import type { PanelResponse } from "./panel";
 import { selectIssue } from "./routes";
+import { shortcutTitle } from "./shortcuts";
 import { activityText, strings } from "./strings";
 import { absoluteTime, relativeTime } from "./time";
 
@@ -28,7 +29,7 @@ const relations = [
         class="close"
         :to="selectIssue(route)"
         :aria-label="strings.closePanel"
-        :title="strings.closePanel"
+        :title="shortcutTitle('closePanel')"
       >
         ×
       </RouterLink>

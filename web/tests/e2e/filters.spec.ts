@@ -20,7 +20,7 @@ test("search stays in the current list until expanded to the Project", async ({
     const input = page.getByRole("searchbox", { name: "Search issues" });
     await input.pressSequentially("STRASSE");
     await expect(page).toHaveURL(demo.url + "/tree/2?q=STRASSE");
-    const rows = page.getByRole("main").getByRole("listitem");
+    const rows = page.getByRole("listbox").getByRole("option");
     await expect(rows).toHaveText([/Manual/]);
     await expect(input).toBeFocused();
     await page.getByRole("link", { name: "Search entire project" }).click();
@@ -91,7 +91,7 @@ test("label intersections and assignee choices round-trip through a bookmark", a
     await page.getByRole("menuitemcheckbox", { name: "Docs" }).click();
     await page.getByRole("menuitemcheckbox", { name: "Web & UI" }).click();
     await page.keyboard.press("Escape");
-    const rows = page.getByRole("main").getByRole("listitem");
+    const rows = page.getByRole("listbox").getByRole("option");
     await expect(rows).toHaveText([/Ship guide/, /Ship preview/]);
     const assignee = page.getByRole("combobox", { name: "Assignee" });
     await expect(
@@ -139,7 +139,7 @@ test("assignee bookmarks preserve literal names and former session names", async
       demo.cli("create", "--title", "Follow up");
       demo.cli("--actor", "null", "claim", "3");
       await page.goto(demo.url + "?assignee=null");
-      const rows = page.getByRole("main").getByRole("listitem");
+      const rows = page.getByRole("listbox").getByRole("option");
       const assignee = page.getByRole("combobox", { name: "Assignee" });
       const selected = assignee.locator("option:checked");
       await expect(rows).toHaveText([/Follow up/]);
