@@ -1,4 +1,4 @@
-use std::{path::Path, str::FromStr};
+use std::{collections::BTreeSet, path::Path, str::FromStr};
 
 use rusqlite::{Connection, TransactionBehavior, params_from_iter, types::Value};
 use serde::Serialize;
@@ -79,15 +79,21 @@ pub enum AssigneeFilter {
     Actor(String),
 }
 
+/// The same Issue predicates drive CLI lists and the grouped web views.
 #[derive(Debug, Default)]
-pub struct ListQuery {
+pub struct ListFilters {
     pub state: ListState,
     pub labels: LabelFilter,
-    pub parent: Option<IssueSelector>,
     pub assignee: AssigneeFilter,
+    pub search: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct ListQuery {
+    pub filters: ListFilters,
+    pub parent: Option<IssueSelector>,
     /// Whether at least one blocker is open. None includes both cases.
     pub blocked: Option<bool>,
-    pub search: Option<String>,
     /// Match (system, key) regardless of the stored URL.
     pub external_ref: Option<ExternalRef>,
     pub limit: Option<usize>,
@@ -132,36 +138,22 @@ impl Store {
     }
 }
 
-impl ListQuery {
-    /// Selects the Frontier of `map`: its open, unassigned children without
-    /// open blockers, in position order.
-    #[must_use]
-    pub fn frontier(map: IssueSelector) -> Self {
-        Self {
-            parent: Some(map),
-            assignee: AssigneeFilter::Unassigned,
-            blocked: Some(false),
-            ..Self::default()
-        }
-    }
-
-    /// Runs the query inside the caller's transaction, so a writer can act on the snapshot it read.
-    pub(super) fn select(&self, tx: &Connection, project: Uuid) -> Result<Vec<ListedIssue>> {
-        // ?1 is the Project in PROJECT_ISSUES. Every other value takes the next number.
-        let mut values = vec![Value::from(project)];
-        let mut bind = |value| super::bind(&mut values, value);
+impl ListFilters {
+    /// Appends ` AND …` predicates on the Issue aliased as `i`, binding their values after `values`.
+    pub(crate) fn conditions(&self, values: &mut Vec<Value>) -> String {
+        let mut bind = |value| super::bind(values, value);
         let mut filters = vec![self.state.condition().to_owned()];
         match &self.labels {
             LabelFilter::Unlabeled => filters
                 .push(" AND NOT EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id)".into()),
+            // An empty intersection keeps every Issue. The guard only skips the subquery.
             LabelFilter::AllOf(names) if !names.is_empty() => {
-                // Resolving first rejects unknown spellings and merges repeated ones.
-                let labels = resolve_names(tx, project, names)?;
-                let slots: Vec<_> = labels.iter().map(|l| bind(name_key(l).into())).collect();
+                let keys: BTreeSet<_> = names.iter().map(|name| name_key(name)).collect();
+                let slots: Vec<_> = keys.into_iter().map(|key| bind(key.into())).collect();
+                // Counting per Issue uses the primary key and needs no Project slot from the caller.
                 filters.push(format!(
-                    " AND i.id IN (SELECT issue_id FROM issue_labels
-                     WHERE project_id = ?1 AND name_key IN ({})
-                     GROUP BY issue_id HAVING count(*) = {})",
+                    " AND (SELECT count(*) FROM issue_labels
+                     WHERE issue_id = i.id AND name_key IN ({})) = {}",
                     slots.join(", "),
                     slots.len(),
                 ));
@@ -175,17 +167,46 @@ impl ListQuery {
                 filters.push(format!(" AND i.assignee = {}", bind(actor.clone().into())));
             }
         }
-        if let Some(blocked) = self.blocked {
-            filters.push(format!(
-                " AND {}EXISTS (SELECT 1 FROM blocker_states b WHERE b.issue_id = i.id AND b.is_open)",
-                if blocked { "" } else { "NOT " },
-            ));
-        }
         if let Some(search) = &self.search {
             let needle = bind(UniCase::new(search).to_folded_case().into());
             filters.push(format!(
                 " AND (instr(birka_casefold(i.title), {needle}) > 0
                  OR instr(birka_casefold(i.body), {needle}) > 0)"
+            ));
+        }
+        filters.concat()
+    }
+}
+
+impl ListQuery {
+    /// Selects the Frontier of `map`: its open, unassigned children without
+    /// open blockers, in position order.
+    #[must_use]
+    pub fn frontier(map: IssueSelector) -> Self {
+        Self {
+            filters: ListFilters {
+                assignee: AssigneeFilter::Unassigned,
+                ..ListFilters::default()
+            },
+            parent: Some(map),
+            blocked: Some(false),
+            ..Self::default()
+        }
+    }
+
+    /// Runs the query inside the caller's transaction, so a writer can act on the snapshot it read.
+    pub(super) fn select(&self, tx: &Connection, project: Uuid) -> Result<Vec<ListedIssue>> {
+        if let LabelFilter::AllOf(names) = &self.filters.labels {
+            // CLI typos get suggestions. A bookmarked web filter can outlive its Label.
+            resolve_names(tx, project, names)?;
+        }
+        let mut values = vec![Value::from(project)];
+        let mut filters = vec![self.filters.conditions(&mut values)];
+        let mut bind = |value| super::bind(&mut values, value);
+        if let Some(blocked) = self.blocked {
+            filters.push(format!(
+                " AND {}EXISTS (SELECT 1 FROM blocker_states b WHERE b.issue_id = i.id AND b.is_open)",
+                if blocked { "" } else { "NOT " },
             ));
         }
         if let Some(reference) = &self.external_ref {

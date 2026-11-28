@@ -68,18 +68,21 @@ interface Demo {
 }
 
 /** Both Vite and Playwright seed an isolated Store with the released CLI commands. */
-export async function withDemo(use: (demo: Demo) => Promise<void>) {
+export async function withDemo(
+  use: (demo: Demo) => Promise<void>,
+  actorEnv: Record<string, string> = { BIRKA_ACTOR: "demo" },
+) {
   const binary = binaryPath();
   const deadline = Date.now() + 30_000;
   const remaining = () => Math.max(1, deadline - Date.now());
   const cwd = mkdtempSync(join(tmpdir(), "birka-web-"));
   const env = {
+    ...actorEnv,
     HOME: cwd,
     TMPDIR: cwd,
     USER: "demo",
     BIRKA_DATA_DIR: join(cwd, "data"),
     BIRKA_CONFIG_DIR: join(cwd, "config"),
-    BIRKA_ACTOR: "demo",
   };
   const cli = (...args: string[]) =>
     execFileSync(binary, args, {

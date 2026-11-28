@@ -21,7 +21,7 @@ mod list;
 pub(crate) mod relations;
 pub use claim::{AssigneeChange, ClaimTarget};
 pub use external_ref::ExternalRef;
-pub use list::{AssigneeFilter, LabelFilter, ListQuery, ListState, ListedIssue};
+pub use list::{AssigneeFilter, LabelFilter, ListFilters, ListQuery, ListState, ListedIssue};
 pub use relations::{MoveTo, ParentChange, RelationEdit};
 
 pub(crate) const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number,

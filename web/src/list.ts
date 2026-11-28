@@ -34,6 +34,9 @@ export interface IssueList extends Snapshot {
   kind: "groups";
   breadcrumbs: IssueLink[];
   groups: { kind: GroupKind; issues: IssueRow[] }[];
+  filter_options: { labels: string[]; assignees: Actor[] };
+  label_aliases?: Record<string, string>;
+  former_assignee?: Actor;
 }
 
 export type ListResponse =

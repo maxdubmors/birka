@@ -1,8 +1,8 @@
 use birka_testkit::Sandbox;
 
 use crate::{
-    AssigneeFilter, CloseReason, ErrorCode, IssueChange, Label, LabelFilter, ListQuery,
-    ParentChange, RelationEdit, Store,
+    AssigneeFilter, CloseReason, ErrorCode, IssueChange, Label, LabelFilter, ListFilters,
+    ListQuery, ParentChange, RelationEdit, Store,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -82,11 +82,14 @@ fn list_matches_labeled_children_against_live_blockers_and_literal_text() -> Tes
         },
     )?;
     let mut query = ListQuery {
-        labels: LabelFilter::AllOf(vec![" STRASSE".into(), "Straße".into()]),
+        filters: ListFilters {
+            labels: LabelFilter::AllOf(vec![" STRASSE".into(), "Straße".into()]),
+            assignee: AssigneeFilter::Unassigned,
+            search: Some("дО 50%_".into()),
+            ..ListFilters::default()
+        },
         parent: Some(root.id.to_string().parse()?),
         blocked: Some(true),
-        assignee: AssigneeFilter::Unassigned,
-        search: Some("дО 50%_".into()),
         limit: Some(1),
         comments: true,
         ..ListQuery::default()
@@ -128,8 +131,11 @@ fn list_matches_labeled_children_against_live_blockers_and_literal_text() -> Tes
     assert!(listed.iter().map(|i| i.fields.number).eq([2]));
 
     let unlabeled = ListQuery {
-        labels: LabelFilter::Unlabeled,
-        state: "all".parse()?,
+        filters: ListFilters {
+            labels: LabelFilter::Unlabeled,
+            state: "all".parse()?,
+            ..ListFilters::default()
+        },
         ..ListQuery::default()
     };
     assert!(
@@ -139,7 +145,7 @@ fn list_matches_labeled_children_against_live_blockers_and_literal_text() -> Tes
             .map(|i| i.fields.number)
             .eq([1])
     );
-    query.labels = LabelFilter::AllOf(vec!["unknown".into()]);
+    query.filters.labels = LabelFilter::AllOf(vec!["unknown".into()]);
     assert_eq!(
         store.list(&cwd, None, &query).err().map(|e| e.code),
         Some(ErrorCode::Invalid)

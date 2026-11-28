@@ -12,6 +12,9 @@ exclude_re = [
     # SQLite answers `wal` for every local file, so the refusal branch is
     # unreachable through Store::open.
     "replace match guard mode == \"wal\" with true in enable_wal",
+    # SQLite reads `IN ()` as false, so an empty Label intersection counts
+    # zero matches and keeps every Issue. The guard only skips the subquery.
+    "replace match guard !names.is_empty\\(\\) with true in ListFilters::conditions",
     # std::ops::Range has no new, from or from_iter constructor, so these
     # guesses for a returned Range never compile and only cost a build.
     "with .*Range::(new|from|from_iter)\\(",

@@ -46,7 +46,8 @@ pub use import::{ImportInput, ImportPlan};
 pub use issue::{
     AssigneeChange, AssigneeFilter, Blocker, ChildIssue, ClaimTarget, CloseReason, Comment,
     ExternalRef, Issue, IssueChange, IssueEdit, IssueFields, IssueRef, IssueSelector, IssueTarget,
-    LabelFilter, ListQuery, ListState, ListedIssue, MoveTo, ParentChange, RelationEdit,
+    LabelFilter, ListFilters, ListQuery, ListState, ListedIssue, MoveTo, ParentChange,
+    RelationEdit,
 };
 pub use label::{Label, LabelChanges, LabelEdit};
 pub use project::{CurrentProject, ProjectOverride, ProjectSource, ProjectWithBindings};

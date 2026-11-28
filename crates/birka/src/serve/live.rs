@@ -1,5 +1,6 @@
 use std::{
     convert::Infallible,
+    hash::{DefaultHasher, Hash, Hasher},
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -7,7 +8,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::{Query, RawQuery, State},
     http::{HeaderMap, StatusCode, header},
     response::{
         IntoResponse, Response, Sse,
@@ -17,7 +18,7 @@ use axum::{
 };
 use birka::ErrorResponse;
 use birka_core::{
-    Error, ErrorCode, Result, Store,
+    AssigneeFilter, Error, ErrorCode, LabelFilter, ListFilters, ListState, Result, Store,
     web::{ListScope, Snapshot, StoreRevision},
 };
 use serde::{Deserialize, Serialize};
@@ -134,11 +135,42 @@ struct ListQuery {
     loose: bool,
     tree: Option<i64>,
     around: Option<i64>,
+    q: Option<String>,
+    assignee: Option<String>,
+    #[serde(default)]
+    open: bool,
+}
+
+impl ListQuery {
+    /// Axum's Query reads the scalar fields, but `label` may repeat in `raw`.
+    fn filters(&self, raw: &str) -> ListFilters {
+        ListFilters {
+            search: self.q.clone(),
+            labels: LabelFilter::AllOf(
+                form_urlencoded::parse(raw.as_bytes())
+                    .filter(|(key, _)| key == "label")
+                    .map(|(_, value)| value.into_owned())
+                    .collect(),
+            ),
+            // Every nonempty Actor name stays addressable, so empty means unassigned.
+            assignee: match self.assignee.as_deref() {
+                None => AssigneeFilter::Any,
+                Some("") => AssigneeFilter::Unassigned,
+                Some(name) => AssigneeFilter::Actor(name.to_owned()),
+            },
+            state: if self.open {
+                ListState::Open
+            } else {
+                ListState::All
+            },
+        }
+    }
 }
 
 async fn list(
     State(app): State<App>,
     Query(query): Query<ListQuery>,
+    RawQuery(raw): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let scope = match (query.loose, query.tree, query.around) {
@@ -148,16 +180,23 @@ async fn list(
         (false, None, Some(n @ 1..)) => ListScope::Around(n),
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
+    let raw = raw.unwrap_or_default();
+    let filters = query.filters(&raw);
+    // Keep arbitrary filter text out of the ETag while validating this exact URL.
+    let mut key = DefaultHasher::new();
+    raw.hash(&mut key);
     let project = query.project.or(app.project);
     let named = project.is_some();
     let view = app
         .db
-        .read(move |store| store.web_issue_list(Path::new("."), project.as_deref(), scope))
+        .read(move |store| {
+            store.web_issue_list(Path::new("."), project.as_deref(), scope, &filters)
+        })
         .await;
     snapshot_response(
         &app.identity,
         &headers,
-        &format!("list:{scope:?}"),
+        &format!("list:{:x}", key.finish()),
         named,
         view,
     )

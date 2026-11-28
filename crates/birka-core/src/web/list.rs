@@ -7,10 +7,11 @@ use rusqlite::{
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{ActorView, IssueLink};
+use super::{ActorView, FilterOptions, IssueLink};
 use crate::{
-    Result,
+    LabelFilter, ListFilters, Result,
     issue::{bind, json_column},
+    label::find_label,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -28,6 +29,13 @@ pub enum IssueList {
     Groups {
         breadcrumbs: Vec<IssueLink>,
         groups: Vec<IssueGroup>,
+        // The same snapshot resolves the URL's filters, so choices and selections agree.
+        filter_options: FilterOptions,
+        /// Alternate spellings from this URL mapped to the Project's display names.
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        label_aliases: BTreeMap<String, String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        former_assignee: Option<ActorView>,
     },
     Location {
         parent: Option<String>,
@@ -134,10 +142,12 @@ fn locate(tx: &Connection, project: Uuid, number: i64) -> Result<IssueList> {
 
 fn rows(
     tx: &Connection,
-    values: Vec<Value>,
-    filter: &str,
+    mut values: Vec<Value>,
+    context: &str,
     order: &str,
+    filters: &ListFilters,
 ) -> rusqlite::Result<Vec<(GroupKind, IssueRow)>> {
+    let conditions = filters.conditions(&mut values);
     let sql = format!(
         "SELECT CAST(i.number AS TEXT) AS number, i.title, i.close_reason, i.assignee, i.assignee_prefix_len, i.updated_at,
                 count(c.id) AS children, count(c.close_reason) AS closed_children,
@@ -146,7 +156,7 @@ fn rows(
                 (SELECT json_group_array(l.name ORDER BY l.name_key) FROM issue_labels il
                  JOIN labels l USING (project_id, name_key) WHERE il.issue_id = i.id) AS labels
          FROM issues i LEFT JOIN issues c ON c.parent_id = i.id
-         WHERE {filter} GROUP BY i.id ORDER BY {order}"
+         WHERE {context}{conditions} GROUP BY i.id ORDER BY {order}"
     );
     tx.prepare(&sql)?
         .query_map(params_from_iter(values), IssueRow::grouped)?
@@ -157,6 +167,7 @@ pub(super) fn tree_rows(
     tx: &Connection,
     project: Uuid,
     number: i64,
+    filters: &ListFilters,
 ) -> rusqlite::Result<Vec<(GroupKind, IssueRow)>> {
     let mut values = Vec::new();
     let p = bind(&mut values, project.into());
@@ -166,11 +177,17 @@ pub(super) fn tree_rows(
         values,
         &format!("i.parent_id = (SELECT id FROM issues WHERE project_id = {p} AND number = {n})"),
         "i.position",
+        filters,
     )
 }
 
 impl ListScope {
-    pub(super) fn list(self, tx: &Connection, project: Uuid) -> Result<IssueList> {
+    pub(super) fn list(
+        self,
+        tx: &Connection,
+        project: Uuid,
+        filters: &ListFilters,
+    ) -> Result<IssueList> {
         let (breadcrumbs, rows) = match self {
             Self::Around(number) => return locate(tx, project, number),
             Self::Tree(number) => {
@@ -178,18 +195,24 @@ impl ListScope {
                 if path.is_empty() {
                     return Ok(IssueList::MissingIssue);
                 }
-                (path, tree_rows(tx, project, number)?)
+                (path, tree_rows(tx, project, number, filters)?)
             }
             Self::All | Self::Loose => {
                 let mut values = Vec::new();
                 let p = bind(&mut values, project.into());
-                let mut filter = format!("i.project_id = {p}");
+                let mut context = format!("i.project_id = {p}");
                 if matches!(self, Self::Loose) {
-                    filter.push_str(" AND i.parent_id IS NULL AND c.id IS NULL");
+                    context.push_str(" AND i.parent_id IS NULL AND c.id IS NULL");
                 }
                 (
                     vec![],
-                    rows(tx, values, &filter, "i.updated_at DESC, i.number DESC")?,
+                    rows(
+                        tx,
+                        values,
+                        &context,
+                        "i.updated_at DESC, i.number DESC",
+                        filters,
+                    )?,
                 )
             }
         };
@@ -199,10 +222,33 @@ impl ListScope {
         }
         Ok(IssueList::Groups {
             breadcrumbs,
+            filter_options: FilterOptions::read(tx, project)?,
+            label_aliases: label_aliases(tx, project, &filters.labels)?,
+            former_assignee: ActorView::former_assignee(tx, project, &filters.assignee)?,
             groups: groups
                 .into_iter()
                 .map(|(kind, issues)| IssueGroup { kind, issues })
                 .collect(),
         })
     }
+}
+
+/// Maps each URL spelling that differs from its Label's display name to that name.
+fn label_aliases(
+    tx: &Connection,
+    project: Uuid,
+    filter: &LabelFilter,
+) -> Result<BTreeMap<String, String>> {
+    let LabelFilter::AllOf(names) = filter else {
+        return Ok(BTreeMap::new());
+    };
+    let mut aliases = BTreeMap::new();
+    for name in names {
+        if let Some(label) = find_label(tx, project, name)?
+            && label.name != *name
+        {
+            aliases.insert(name.clone(), label.name);
+        }
+    }
+    Ok(aliases)
 }

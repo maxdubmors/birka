@@ -19,16 +19,19 @@ function useRegion<T extends Snapshot>(
   url: Readonly<Ref<string | undefined>>,
   updates: Ref<number>,
   stopped: Readonly<Ref<boolean>>,
+  context = url,
 ) {
   const view = shallowRef<T>();
   const missing = ref(false);
   const failed = ref(false);
   watch(
-    [url, stopped],
-    ([url, stopped], [previousUrl], cleanup) => {
+    [url, stopped, context],
+    ([url, stopped, context], [previousUrl, , previousContext], cleanup) => {
       // A terminal event freezes the current view. It cannot serve another URL.
       if (stopped && url === previousUrl) return;
-      view.value = undefined;
+      // Keep the list and its focused controls mounted while new filters load.
+      if (!url || stopped || context !== previousContext)
+        view.value = undefined;
       missing.value = false;
       failed.value = false;
       if (!url || stopped) return;
@@ -69,12 +72,13 @@ export function useLiveViews(
   sidebarUrl: Readonly<Ref<string>>,
   listUrl: Readonly<Ref<string | undefined>>,
   panelUrl: Readonly<Ref<string | undefined>>,
+  listContext: Readonly<Ref<string>>,
 ) {
   const updates = ref(0);
   const connection = ref<"offline" | "schemaChanged" | null>(null);
   const stopped = computed(() => connection.value === "schemaChanged");
   const sidebar = useRegion<Sidebar>(sidebarUrl, updates, stopped);
-  const list = useRegion<ListResponse>(listUrl, updates, stopped);
+  const list = useRegion<ListResponse>(listUrl, updates, stopped, listContext);
   const panel = useRegion<PanelResponse>(panelUrl, updates, stopped);
   const notice = computed(
     () =>

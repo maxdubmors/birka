@@ -71,6 +71,63 @@ fn sidebar_uses_the_selected_project_and_falls_back_only_for_an_unbound_director
 }
 
 #[test]
+fn filter_options_list_every_project_label_and_current_assignee() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let options = |store: &Store, cwd: &Path| -> Result<_> {
+        let view = store.web_issue_list(cwd, None, ListScope::All, &ListFilters::default())?;
+        Ok(serde_json::to_value(view)?)
+    };
+    let one = store.init(first.path(), Some("One"), "agent")?;
+    store.init(second.path(), Some("Two"), "agent")?;
+    store.create(one.id, "agent", "One Issue".into(), String::new())?;
+    assert_eq!(
+        options(&store, dir.path())?.get("filter_options"),
+        Some(&serde_json::json!({"labels": [], "assignees": []}))
+    );
+    store.create_label(
+        one.id,
+        "owner",
+        crate::Label {
+            name: "Unused".into(),
+            color: None,
+            description: None,
+        },
+    )?;
+    store.claim(
+        first.path(),
+        None,
+        crate::ClaimTarget::Issue("1"),
+        ActorName {
+            full: "session:abcdefghijkl",
+            prefix_len: Some(8),
+        },
+    )?;
+    let target = store.issue_target(first.path(), None, "1")?;
+    store.change_issue(
+        &target,
+        "owner",
+        crate::IssueChange::Close {
+            reason: crate::CloseReason::Completed,
+            comment: None,
+        },
+    )?;
+    assert_eq!(
+        options(&store, first.path())?.get("filter_options"),
+        Some(
+            &serde_json::json!({"labels": ["Unused"], "assignees": [{"full": "session:abcdefghijkl", "short": "session:efghijkl"}]})
+        )
+    );
+    assert_eq!(
+        options(&store, second.path())?.get("filter_options"),
+        Some(&serde_json::json!({"labels": [], "assignees": []}))
+    );
+    Ok(())
+}
+
+#[test]
 fn list_contexts_use_live_parents_blockers_and_session_names() -> TestResult {
     use crate::{ClaimTarget, CloseReason, IssueChange, ParentChange, RelationEdit};
     use serde_json::{json, to_value};
@@ -93,7 +150,16 @@ fn list_contexts_use_live_parents_blockers_and_session_names() -> TestResult {
         },
     )?;
     let list = |store: &Store, scope| -> Result<_> {
-        Ok(to_value(store.web_issue_list(cwd, Some("Demo"), scope)?)?)
+        let all = ListFilters {
+            state: crate::ListState::All,
+            ..ListFilters::default()
+        };
+        Ok(to_value(store.web_issue_list(
+            cwd,
+            Some("Demo"),
+            scope,
+            &all,
+        )?)?)
     };
     let tree = list(&store, ListScope::Tree(1))?;
     assert_eq!(tree.pointer("/groups/0/kind"), Some(&json!("blocked")));
@@ -165,6 +231,96 @@ fn list_contexts_use_live_parents_blockers_and_session_names() -> TestResult {
         list(&store, ListScope::Tree(9))?.get("kind"),
         Some(&json!("missing_issue"))
     );
+    Ok(())
+}
+
+#[test]
+fn a_bookmarked_label_can_be_missing_or_spelled_differently_in_the_project() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path();
+    let mut store = Store::open(cwd)?;
+    let project = store.init(cwd, Some("Demo"), "owner")?.id;
+    store.create(project, "owner", "Release notes".into(), String::new())?;
+    let filters = ListFilters {
+        labels: crate::LabelFilter::AllOf(vec![" STRASSE ".into(), "Straße".into()]),
+        ..ListFilters::default()
+    };
+    let view = serde_json::to_value(store.web_issue_list(cwd, None, ListScope::All, &filters)?)?;
+    assert_eq!(view.get("groups"), Some(&serde_json::json!([])));
+    assert!(view.get("label_aliases").is_none());
+    store.create_label(
+        project,
+        "owner",
+        crate::Label {
+            name: "Straße".into(),
+            color: None,
+            description: None,
+        },
+    )?;
+    store.create_with(
+        project,
+        "owner",
+        "Matched".into(),
+        String::new(),
+        &["Straße".into()],
+        &crate::RelationEdit::default(),
+    )?;
+    let view = serde_json::to_value(store.web_issue_list(cwd, None, ListScope::All, &filters)?)?;
+    assert_eq!(
+        view.get("label_aliases"),
+        Some(&serde_json::json!({" STRASSE ": "Straße"}))
+    );
+    assert_eq!(
+        view.pointer("/groups/0/issues/0/title"),
+        Some(&serde_json::json!("Matched"))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_bookmark_preserves_the_short_name_of_a_former_session_assignee() -> TestResult {
+    use serde_json::{json, to_value};
+
+    let cwd = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    let mut store = Store::open(cwd.path())?;
+    let project = store.init(cwd.path(), Some("Demo"), "owner")?.id;
+    store.init(other.path(), Some("Other"), "owner")?;
+    store.create(project, "owner", "Task".into(), String::new())?;
+    let actor = ActorName {
+        full: "session:abcdefghijkl",
+        prefix_len: Some(8),
+    };
+    store.claim(cwd.path(), None, crate::ClaimTarget::Issue("1"), actor)?;
+    let filters = ListFilters {
+        assignee: crate::AssigneeFilter::Actor(actor.full.into()),
+        ..ListFilters::default()
+    };
+    let list = |store: &Store, cwd: &Path| -> Result<_> {
+        Ok(to_value(store.web_issue_list(
+            cwd,
+            None,
+            ListScope::All,
+            &filters,
+        )?)?)
+    };
+    assert!(list(&store, cwd.path())?.get("former_assignee").is_none());
+    let target = store.issue_target(cwd.path(), None, "1")?;
+    store.change_issue(
+        &target,
+        "owner",
+        crate::IssueChange::Edit(Box::new(crate::IssueEdit {
+            assignee: crate::AssigneeChange::Clear,
+            ..crate::IssueEdit::default()
+        })),
+    )?;
+    let view = list(&store, cwd.path())?;
+    assert_eq!(view.get("groups"), Some(&json!([])));
+    assert_eq!(
+        view.get("former_assignee"),
+        Some(&json!({"full": actor.full, "short": "session:efghijkl"}))
+    );
+    assert!(list(&store, other.path())?.get("former_assignee").is_none());
     Ok(())
 }
 

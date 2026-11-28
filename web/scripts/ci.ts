@@ -3,7 +3,7 @@ import { mkdtempSync, renameSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 
 await $`bun install --frozen-lockfile`;
-await $`bun fmt --check`;
+await $`bun run fmt --check`;
 await $`bun run lint`;
 await $`bun run typecheck`;
 await $`bun test`;

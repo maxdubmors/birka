@@ -8,7 +8,7 @@ use super::{
     list::{ChildCount, GroupKind, tree_rows},
     markdown::Markdown,
 };
-use crate::{ExternalRef, Result, issue::IssueKey};
+use crate::{ExternalRef, ListFilters, ListState, Result, issue::IssueKey};
 
 #[cfg(test)]
 mod tests;
@@ -103,7 +103,11 @@ impl IssuePanel {
         let body_html = markdown.render(&fields.body)?;
         let activity = super::activity::read(&markdown, fields.id)?;
         let (blocked_by, blocks) = blockers(tx, fields.id)?;
-        let children: Vec<_> = tree_rows(tx, project, number)?
+        let all = ListFilters {
+            state: ListState::All,
+            ..ListFilters::default()
+        };
+        let children: Vec<_> = tree_rows(tx, project, number, &all)?
             .into_iter()
             .map(|(kind, row)| PanelChild {
                 issue: row.issue,
