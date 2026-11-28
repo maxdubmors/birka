@@ -2,7 +2,17 @@
 name = "birka"
 version.workspace = true
 edition.workspace = true
-include = ["src/**", "build.rs", "web-placeholder/**", "web-dist/**", "tests/**"]
+description = "Local Issue tracker for parallel agent sessions"
+license.workspace = true
+repository.workspace = true
+homepage = "https://github.com/maxdubmors/birka#readme"
+readme.workspace = true
+include = ["src/**", "build.rs", "web-dist/**", "web-ui.sha256", "LICENSE-*", "tests/**"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }.tar.xz"
+pkg-fmt = "txz"
+bin-dir = "{ name }-{ target }/{ bin }"
 
 [features]
 # Long or Linux-only scenarios that the nightly workflow runs with extra setup.

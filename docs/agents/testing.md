@@ -38,6 +38,8 @@
 
 ## Web UI
 
+Команда `bun run build` обновляет контрольные суммы в `crates/birka/web-ui.sha256`. Включайте изменившийся файл в коммит вместе с исходниками интерфейса, чтобы release-plz увидел изменение пакета CLI.
+
 На Linux `cargo xtask ci` запускает также проверки из `web/`. Для подготовки Chromium выполните в `web/` команды `bun install --frozen-lockfile` и `bunx --bun playwright install --only-shell chromium`. Запустить только web-проверки на Linux или macOS можно из того же каталога командой `bun run ci`. Форматирует фронтенд `bun run fmt`, а не Prettier. Сквозной тест запускает бинарь с временным Store и проверяет, что страница работает при убранном каталоге собранных ассетов.
 
 Быстрый цикл для одного сценария из `web/`: `bun run build`, `cargo build --locked -p birka`, затем `bunx --bun playwright test <файл>`. Бинарь встраивает `crates/birka/web-dist` при сборке, поэтому `globalSetup` (`web/scripts/fresh.ts`) останавливает прогон, если бандл старше `web/src` или бинарь старше бандла и исходников Rust, и называет команду пересборки. Скриншоты состояний снимает `bun scripts/shots.ts / j Enter`: шаг с `/` открывает путь demo-сервера, остальные шаги нажимают клавиши Playwright, `--cli` добавляет Issue (JSON-массив аргументов), а PNG печатаются в stdout.

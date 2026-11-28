@@ -1,0 +1,23 @@
+[workspace]
+# The tag selects the candidate. release.yml publishes it after testing the archives.
+git_only = true
+release_always = false
+release = false
+git_tag_name = "v{{ version }}"
+git_release_enable = false
+# Birka versions the CLI and JSON contracts. Conventional Commits mark breaks.
+semver_check = false
+
+[[package]]
+name = "birka"
+release = true
+version_group = "birka"
+changelog_path = "CHANGELOG.md"
+changelog_include = ["birka-core"]
+
+[[package]]
+name = "birka-core"
+release = true
+version_group = "birka"
+git_tag_enable = false
+changelog_update = false

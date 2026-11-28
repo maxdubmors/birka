@@ -3,13 +3,16 @@ members = ["crates/birka", "crates/birka-core", "crates/birka-testkit", "xtask"]
 resolver = "3"
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/maxdubmors/birka"
+readme = "README.md"
 
 [workspace.dependencies]
 ammonia = "4"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
-birka-core = { path = "crates/birka-core" }
+birka-core = { path = "crates/birka-core", version = "=0.1.0" }
 birka-testkit = { path = "crates/birka-testkit" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
@@ -60,3 +63,7 @@ dbg_macro = "deny"
 print_stdout = "deny"
 disallowed_methods = "deny"
 allow_attributes_without_reason = "deny"
+
+[profile.dist]
+inherits = "release"
+lto = "thin"

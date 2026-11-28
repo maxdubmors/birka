@@ -1,0 +1,54 @@
+name: Release-plz
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release-pr:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency: release-plz-pr
+    steps:
+      - &checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - &rust
+        uses: dtolnay/rust-toolchain@stable
+      - uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+          version: 0.4.3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  tag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: write
+    steps:
+      - *checkout
+      - *rust
+      - id: release
+        uses: release-plz/action@v0.5
+        with:
+          command: release
+          version: 0.4.3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      # Tags created with GITHUB_TOKEN do not trigger push workflows.
+      - if: steps.release.outputs.releases_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASES: ${{ steps.release.outputs.releases }}
+        run: |
+          tag=$(jq -er '.[] | select(.package_name == "birka") | .tag' <<< "$RELEASES")
+          gh workflow run release.yml --ref "$tag"

@@ -1,0 +1,27 @@
+pkgname=birka
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Local Issue tracker for parallel agent sessions'
+arch=('x86_64' 'aarch64')
+url='https://github.com/maxdubmors/birka'
+license=('MIT OR Apache-2.0')
+depends=('glibc' 'gcc-libs' 'sqlite>=3.51.3')
+makedepends=('cargo' 'pkgconf')
+source=("https://static.crates.io/crates/birka/birka-$pkgver.crate")
+sha256sums=('@CRATE_SHA256@')
+
+prepare() {
+    cd "birka-$pkgver"
+    cargo fetch --locked
+}
+
+build() {
+    cd "birka-$pkgver"
+    LIBSQLITE3_SYS_USE_PKG_CONFIG=1 cargo build --frozen --release --target-dir target
+}
+
+package() {
+    cd "birka-$pkgver"
+    install -Dm755 target/release/birka "$pkgdir/usr/bin/birka"
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE-MIT LICENSE-APACHE
+}
