@@ -18,7 +18,6 @@ export interface Sidebar extends Snapshot {
   projects: string[];
   trees: IssueLink[];
   working: (IssueLink & { assignee: Actor })[];
-  filters: { labels: string[]; assignees: Actor[] };
 }
 
 export interface IssueRow extends IssueLink {
@@ -35,6 +34,7 @@ export interface IssueList extends Snapshot {
   kind: "groups";
   breadcrumbs: IssueLink[];
   groups: { kind: GroupKind; issues: IssueRow[] }[];
+  filter_options: { labels: string[]; assignees: Actor[] };
   label_aliases?: Record<string, string>;
   former_assignee?: Actor;
 }

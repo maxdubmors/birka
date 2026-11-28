@@ -7,7 +7,7 @@ use rusqlite::{
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{ActorView, IssueLink};
+use super::{ActorView, FilterOptions, IssueLink};
 use crate::{
     LabelFilter, ListFilters, Result,
     issue::{bind, json_column},
@@ -29,6 +29,8 @@ pub enum IssueList {
     Groups {
         breadcrumbs: Vec<IssueLink>,
         groups: Vec<IssueGroup>,
+        // The same snapshot resolves the URL's filters, so choices and selections agree.
+        filter_options: FilterOptions,
         /// Alternate spellings from this URL mapped to the Project's display names.
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
         label_aliases: BTreeMap<String, String>,
@@ -220,6 +222,7 @@ impl ListScope {
         }
         Ok(IssueList::Groups {
             breadcrumbs,
+            filter_options: FilterOptions::read(tx, project)?,
             label_aliases: label_aliases(tx, project, &filters.labels)?,
             former_assignee: ActorView::former_assignee(tx, project, &filters.assignee)?,
             groups: groups

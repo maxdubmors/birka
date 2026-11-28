@@ -109,17 +109,17 @@ pub struct Sidebar {
     projects: Vec<String>,
     trees: Vec<IssueLink>,
     working: Vec<WorkingIssue>,
-    filters: FilterOptions,
 }
 
-#[derive(Serialize)]
-struct FilterOptions {
+/// Every choice of the filter bar, read with the rows it filters.
+#[derive(Default, Serialize)]
+pub struct FilterOptions {
     labels: Vec<String>,
     assignees: Vec<ActorView>,
 }
 
 impl FilterOptions {
-    fn read(tx: &Connection, project: Option<Uuid>) -> rusqlite::Result<Self> {
+    fn read(tx: &Connection, project: Uuid) -> rusqlite::Result<Self> {
         let labels = tx
             .prepare("SELECT name FROM labels WHERE project_id = ?1 ORDER BY name_key")?
             .query_map([project], |r| r.get(0))?
@@ -243,7 +243,6 @@ impl Store {
                 projects,
                 trees,
                 working,
-                filters: FilterOptions::read(tx, project)?,
             })
         })
     }
@@ -264,6 +263,7 @@ impl Store {
             None => Ok(IssueList::Groups {
                 breadcrumbs: vec![],
                 groups: vec![],
+                filter_options: FilterOptions::default(),
                 label_aliases: BTreeMap::new(),
                 former_assignee: None,
             }),

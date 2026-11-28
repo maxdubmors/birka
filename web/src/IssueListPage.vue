@@ -144,7 +144,7 @@ onUnmounted(() => {
           :filters="filters"
           :label-aliases="list.label_aliases"
           :former-assignee="list.former_assignee"
-          :options="sidebar?.filters"
+          :options="list.filter_options"
         />
         <div :key="route.path" class="groups">
           <details

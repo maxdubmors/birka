@@ -35,21 +35,57 @@ fn sidebar_uses_the_selected_project_and_falls_back_only_for_an_unbound_director
     };
     assert_eq!(
         view(&store, dir.path(), None)?,
-        serde_json::json!({"project": null, "projects": [], "trees": [], "working": [], "filters": {"labels": [], "assignees": []}, "seq": 0})
+        serde_json::json!({"project": null, "projects": [], "trees": [], "working": [], "seq": 0})
     );
     let one = store.init(first.path(), Some("One"), "agent")?;
     store.init(second.path(), Some("Two"), "agent")?;
     store.create(one.id, "agent", "One Issue".into(), String::new())?;
-    let expected = serde_json::json!({"seq": 3, "project": "One", "projects": ["One", "Two"], "trees": [], "working": [], "filters": {"labels": [], "assignees": []}});
+    let expected = serde_json::json!({"seq": 3, "project": "One", "projects": ["One", "Two"], "trees": [], "working": []});
     assert_eq!(view(&store, dir.path(), None)?, expected);
     assert_eq!(view(&store, second.path(), Some("one"))?, expected);
     assert_eq!(
         view(&store, second.path(), None)?,
-        serde_json::json!({"seq": 3, "project": "Two", "projects": ["One", "Two"], "trees": [], "working": [], "filters": {"labels": [], "assignees": []}})
+        serde_json::json!({"seq": 3, "project": "Two", "projects": ["One", "Two"], "trees": [], "working": []})
     );
     assert_eq!(
         view(&store, first.path(), Some("absent"))?,
-        serde_json::json!({"seq": 3, "project": null, "projects": ["One", "Two"], "trees": [], "working": [], "filters": {"labels": [], "assignees": []}})
+        serde_json::json!({"seq": 3, "project": null, "projects": ["One", "Two"], "trees": [], "working": []})
+    );
+    assert_eq!(store.web_launch_project(dir.path(), None)?, Some(one));
+    assert_eq!(
+        store
+            .web_launch_project(first.path(), Some("absent"))
+            .err()
+            .ok_or("opened an unknown Project")?
+            .code,
+        ErrorCode::ProjectNotFound
+    );
+    assert_eq!(
+        view(&store, &dir.path().join("gone"), None)
+            .err()
+            .ok_or("masked an inaccessible directory")?
+            .code,
+        ErrorCode::Invalid
+    );
+    Ok(())
+}
+
+#[test]
+fn filter_options_list_every_project_label_and_current_assignee() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let options = |store: &Store, cwd: &Path| -> Result<_> {
+        let view = store.web_issue_list(cwd, None, ListScope::All, &ListFilters::default())?;
+        Ok(serde_json::to_value(view)?)
+    };
+    let one = store.init(first.path(), Some("One"), "agent")?;
+    store.init(second.path(), Some("Two"), "agent")?;
+    store.create(one.id, "agent", "One Issue".into(), String::new())?;
+    assert_eq!(
+        options(&store, dir.path())?.get("filter_options"),
+        Some(&serde_json::json!({"labels": [], "assignees": []}))
     );
     store.create_label(
         one.id,
@@ -79,31 +115,14 @@ fn sidebar_uses_the_selected_project_and_falls_back_only_for_an_unbound_director
         },
     )?;
     assert_eq!(
-        view(&store, first.path(), None)?.get("filters"),
+        options(&store, first.path())?.get("filter_options"),
         Some(
             &serde_json::json!({"labels": ["Unused"], "assignees": [{"full": "session:abcdefghijkl", "short": "session:efghijkl"}]})
         )
     );
     assert_eq!(
-        view(&store, second.path(), None)?.get("filters"),
+        options(&store, second.path())?.get("filter_options"),
         Some(&serde_json::json!({"labels": [], "assignees": []}))
-    );
-
-    assert_eq!(store.web_launch_project(dir.path(), None)?, Some(one));
-    assert_eq!(
-        store
-            .web_launch_project(first.path(), Some("absent"))
-            .err()
-            .ok_or("opened an unknown Project")?
-            .code,
-        ErrorCode::ProjectNotFound
-    );
-    assert_eq!(
-        view(&store, &dir.path().join("gone"), None)
-            .err()
-            .ok_or("masked an inaccessible directory")?
-            .code,
-        ErrorCode::Invalid
     );
     Ok(())
 }

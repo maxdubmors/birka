@@ -8,7 +8,7 @@ import {
 } from "reka-ui";
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
-import type { Actor, Sidebar } from "./list";
+import type { Actor, IssueList } from "./list";
 import { searchIssueNumber, withQuery, type ListFilters } from "./routes";
 import { strings } from "./strings";
 
@@ -16,7 +16,7 @@ const props = defineProps<{
   filters: ListFilters;
   labelAliases?: Record<string, string>;
   formerAssignee?: Actor;
-  options?: Sidebar["filters"];
+  options: IssueList["filter_options"];
 }>();
 const hideClosed = defineModel<boolean>("hideClosed", { required: true });
 const route = useRoute();
@@ -28,10 +28,10 @@ const selectedLabels = computed(() => {
 });
 // A bookmark can still name a Label or Actor that has left the Project.
 const labels = computed(() => [
-  ...new Set([...(props.options?.labels ?? []), ...selectedLabels.value]),
+  ...new Set([...props.options.labels, ...selectedLabels.value]),
 ]);
 const assignees = computed(() => {
-  const choices = props.options?.assignees ?? [];
+  const choices = props.options.assignees;
   const full = props.filters.assignee;
   if (!full || choices.some((actor) => actor.full === full)) return choices;
   const former = props.formerAssignee;
