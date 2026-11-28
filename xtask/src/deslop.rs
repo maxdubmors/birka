@@ -83,14 +83,13 @@ fn require_pinned() -> io::Result<()> {
     let found = version("deslop-please");
     if found.as_deref() != Some(wanted.as_str()) {
         return Err(io::Error::other(format!(
-            "{wanted} is required, found {}. Run: cargo install --locked deslop-please@{VERSION} \
-             (CI pins its version in .github/workflows/ci.yml)",
+            "{wanted} is required, found {}. Run: bash scripts/install-tools.sh",
             found.as_deref().unwrap_or("none")
         )));
     }
     if version("rust-analyzer").is_none() {
         return Err(io::Error::other(
-            "rust-analyzer is not installed. Run: rustup component add rust-analyzer rust-src",
+            "rust-analyzer is not installed. Run: bash scripts/install-tools.sh",
         ));
     }
     Ok(())

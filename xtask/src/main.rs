@@ -173,7 +173,7 @@ where
         .status()
         .map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => io::Error::other(format!(
-                "{program} is not installed (CI pins its version in .github/workflows/ci.yml)"
+                "{program} is not installed. Run: bash scripts/install-tools.sh"
             )),
             _ => error,
         })?;
@@ -245,8 +245,7 @@ fn require(root: &Path, tool: &str) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other(format!(
-            "cargo-{tool} is not installed. Run: cargo install --locked cargo-{tool} \
-             (CI pins its version in .github/workflows/ci.yml)"
+            "cargo-{tool} is not installed. Run: bash scripts/install-tools.sh"
         )))
     }
 }

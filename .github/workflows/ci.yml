@@ -26,8 +26,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           # xtask requires this deslop-please version: see VERSION in xtask/src/deslop.rs.
-          tool: cargo-nextest@0.9.152,shellcheck@0.11.0,deslop-please@0.1.6
-      - run: bash scripts/install-actionlint.sh
+          tool: cargo-nextest@0.9.152,deslop-please@0.1.6
+      - run: bash scripts/install-linters.sh
       - if: runner.os == 'Linux'
         uses: oven-sh/setup-bun@v2
         with:
