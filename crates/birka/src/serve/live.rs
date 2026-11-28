@@ -141,6 +141,32 @@ struct ListQuery {
     open: bool,
 }
 
+impl ListQuery {
+    /// Axum's Query reads the scalar fields, but `label` may repeat in `raw`.
+    fn filters(&self, raw: &str) -> ListFilters {
+        ListFilters {
+            search: self.q.clone(),
+            labels: LabelFilter::AllOf(
+                form_urlencoded::parse(raw.as_bytes())
+                    .filter(|(key, _)| key == "label")
+                    .map(|(_, value)| value.into_owned())
+                    .collect(),
+            ),
+            // Every nonempty Actor name stays addressable, so empty means unassigned.
+            assignee: match self.assignee.as_deref() {
+                None => AssigneeFilter::Any,
+                Some("") => AssigneeFilter::Unassigned,
+                Some(name) => AssigneeFilter::Actor(name.to_owned()),
+            },
+            state: if self.open {
+                ListState::Open
+            } else {
+                ListState::All
+            },
+        }
+    }
+}
+
 async fn list(
     State(app): State<App>,
     Query(query): Query<ListQuery>,
@@ -154,30 +180,13 @@ async fn list(
         (false, None, Some(n @ 1..)) => ListScope::Around(n),
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
-    let project = query.project.or(app.project);
-    let named = project.is_some();
+    let raw = raw.unwrap_or_default();
+    let filters = query.filters(&raw);
     // Keep arbitrary filter text out of the ETag while validating this exact URL.
     let mut key = DefaultHasher::new();
     raw.hash(&mut key);
-    // Axum's Query handles scalar fields, but label may occur more than once.
-    let labels = form_urlencoded::parse(raw.as_deref().unwrap_or_default().as_bytes())
-        .filter(|(key, _)| key == "label")
-        .map(|(_, value)| value.into_owned())
-        .collect();
-    let filters = ListFilters {
-        search: query.q,
-        labels: LabelFilter::AllOf(labels),
-        assignee: match query.assignee {
-            None => AssigneeFilter::Any,
-            Some(name) if name.is_empty() => AssigneeFilter::Unassigned,
-            Some(name) => AssigneeFilter::Actor(name),
-        },
-        state: if query.open {
-            ListState::Open
-        } else {
-            ListState::All
-        },
-    };
+    let project = query.project.or(app.project);
+    let named = project.is_some();
     let view = app
         .db
         .read(move |store| {

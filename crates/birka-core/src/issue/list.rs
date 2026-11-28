@@ -139,7 +139,7 @@ impl Store {
 }
 
 impl ListFilters {
-    /// Both projections bind the Project to ?1 and select Issues as i.
+    /// Appends ` AND …` predicates on the Issue aliased as `i`, binding their values after `values`.
     pub(crate) fn conditions(&self, values: &mut Vec<Value>) -> String {
         let mut bind = |value| super::bind(values, value);
         let mut filters = vec![self.state.condition().to_owned()];
@@ -149,10 +149,10 @@ impl ListFilters {
             LabelFilter::AllOf(names) if !names.is_empty() => {
                 let keys: BTreeSet<_> = names.iter().map(|name| name_key(name)).collect();
                 let slots: Vec<_> = keys.into_iter().map(|key| bind(key.into())).collect();
+                // Counting per Issue uses the primary key and needs no Project slot from the caller.
                 filters.push(format!(
-                    " AND i.id IN (SELECT issue_id FROM issue_labels
-                     WHERE project_id = ?1 AND name_key IN ({})
-                     GROUP BY issue_id HAVING count(*) = {})",
+                    " AND (SELECT count(*) FROM issue_labels
+                     WHERE issue_id = i.id AND name_key IN ({})) = {}",
                     slots.join(", "),
                     slots.len(),
                 ));

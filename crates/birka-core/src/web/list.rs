@@ -141,7 +141,7 @@ fn locate(tx: &Connection, project: Uuid, number: i64) -> Result<IssueList> {
 fn rows(
     tx: &Connection,
     mut values: Vec<Value>,
-    filter: &str,
+    context: &str,
     order: &str,
     filters: &ListFilters,
 ) -> rusqlite::Result<Vec<(GroupKind, IssueRow)>> {
@@ -154,7 +154,7 @@ fn rows(
                 (SELECT json_group_array(l.name ORDER BY l.name_key) FROM issue_labels il
                  JOIN labels l USING (project_id, name_key) WHERE il.issue_id = i.id) AS labels
          FROM issues i LEFT JOIN issues c ON c.parent_id = i.id
-         WHERE {filter}{conditions} GROUP BY i.id ORDER BY {order}"
+         WHERE {context}{conditions} GROUP BY i.id ORDER BY {order}"
     );
     tx.prepare(&sql)?
         .query_map(params_from_iter(values), IssueRow::grouped)?
@@ -198,16 +198,16 @@ impl ListScope {
             Self::All | Self::Loose => {
                 let mut values = Vec::new();
                 let p = bind(&mut values, project.into());
-                let mut filter = format!("i.project_id = {p}");
+                let mut context = format!("i.project_id = {p}");
                 if matches!(self, Self::Loose) {
-                    filter.push_str(" AND i.parent_id IS NULL AND c.id IS NULL");
+                    context.push_str(" AND i.parent_id IS NULL AND c.id IS NULL");
                 }
                 (
                     vec![],
                     rows(
                         tx,
                         values,
-                        &filter,
+                        &context,
                         "i.updated_at DESC, i.number DESC",
                         filters,
                     )?,
@@ -218,19 +218,9 @@ impl ListScope {
         for (kind, issue) in rows {
             groups.entry(kind).or_default().push(issue);
         }
-        let mut label_aliases = BTreeMap::new();
-        if let LabelFilter::AllOf(names) = &filters.labels {
-            for name in names {
-                if let Some(label) = find_label(tx, project, name)?
-                    && label.name != *name
-                {
-                    label_aliases.insert(name.clone(), label.name);
-                }
-            }
-        }
         Ok(IssueList::Groups {
             breadcrumbs,
-            label_aliases,
+            label_aliases: label_aliases(tx, project, &filters.labels)?,
             former_assignee: ActorView::former_assignee(tx, project, &filters.assignee)?,
             groups: groups
                 .into_iter()
@@ -238,4 +228,24 @@ impl ListScope {
                 .collect(),
         })
     }
+}
+
+/// Maps each URL spelling that differs from its Label's display name to that name.
+fn label_aliases(
+    tx: &Connection,
+    project: Uuid,
+    filter: &LabelFilter,
+) -> Result<BTreeMap<String, String>> {
+    let LabelFilter::AllOf(names) = filter else {
+        return Ok(BTreeMap::new());
+    };
+    let mut aliases = BTreeMap::new();
+    for name in names {
+        if let Some(label) = find_label(tx, project, name)?
+            && label.name != *name
+        {
+            aliases.insert(name.clone(), label.name);
+        }
+    }
+    Ok(aliases)
 }

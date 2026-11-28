@@ -1,6 +1,10 @@
 #!/bin/sh
-# Installed by `cargo xtask install-hooks`. CI runs the same check after push.
+# Installed by `cargo xtask install-hooks`. CI runs the same checks after push.
 if ! cargo fmt --all --check >/dev/null 2>&1; then
     echo "pre-commit: formatting differs. Run cargo fmt --all and stage the result." >&2
+    exit 1
+fi
+if ! git diff --cached --quiet -- web && ! (cd web && bun run fmt --check >/dev/null 2>&1); then
+    echo "pre-commit: web formatting differs. Run bun run fmt in web/ and stage the result." >&2
     exit 1
 fi

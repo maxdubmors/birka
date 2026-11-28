@@ -9,7 +9,7 @@ import {
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import type { Actor, Sidebar } from "./list";
-import { searchIssueNumber, type ListFilters } from "./routes";
+import { searchIssueNumber, withQuery, type ListFilters } from "./routes";
 import { strings } from "./strings";
 
 const props = defineProps<{
@@ -39,11 +39,7 @@ const assignees = computed(() => {
 });
 
 function changeFilter(patch: LocationQueryRaw) {
-  void router.push({
-    path: route.path,
-    query: { ...route.query, ...patch },
-    hash: route.hash,
-  });
+  void router.push(withQuery(route, patch));
 }
 
 function setLabel(name: string, checked: boolean) {
@@ -69,18 +65,14 @@ watch([() => props.filters.q, () => route.query.issue], ([q, issue]) => {
 
 function search(value: string) {
   const number = searchIssueNumber(value);
+  // A number opens its panel. Typing past a number closes the panel it opened.
   const issue =
     number ?? (searchIssueNumber(text.value) ? undefined : route.query.issue);
   text.value = value;
-  void router.replace({
-    path: route.path,
-    query: {
-      ...route.query,
-      q: number ? undefined : value || undefined,
-      issue,
-    },
-    hash: route.hash,
-  });
+  // Typing replaces the history entry, so Back leaves the search in one step.
+  void router.replace(
+    withQuery(route, { q: number ? undefined : value || undefined, issue }),
+  );
 }
 </script>
 

@@ -8,6 +8,7 @@ import ProjectSidebar from "./ProjectSidebar.vue";
 import IssueFilters from "./IssueFilters.vue";
 import { useLiveViews } from "./live-list";
 import {
+  isFiltered,
   listFilters,
   listUrl,
   panelUrl,
@@ -65,13 +66,7 @@ const heading = computed(
     (page.value.kind === "loose" ? strings.loose : strings.all),
 );
 const emptyHint = computed(() => {
-  if (
-    filters.value.q ||
-    filters.value.labels.length ||
-    filters.value.assignee !== undefined ||
-    hideClosed.value
-  )
-    return strings.noMatches;
+  if (isFiltered(filters.value) || hideClosed.value) return strings.noMatches;
   if (page.value.kind === "tree") return strings.emptyTree;
   return page.value.kind === "loose" ? strings.emptyLoose : strings.empty;
 });

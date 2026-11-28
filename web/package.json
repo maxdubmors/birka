@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "ci": "bun scripts/ci.ts",
+    "fmt": "bun fmt",
     "dev": "cargo build --locked -p birka && bun scripts/dev.ts",
     "build": "bun --bun vite build && cat node_modules/@fontsource-variable/inter/LICENSE >> ../crates/birka/web-dist/licenses.md",
     "lint": "bun --bun eslint . --max-warnings 0",

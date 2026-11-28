@@ -1,5 +1,6 @@
 import type {
   LocationQuery,
+  LocationQueryRaw,
   RouteLocationResolved,
   RouteRecordRaw,
 } from "vue-router";
@@ -39,15 +40,19 @@ export function treePath(project: string, number: string) {
   return projectPath(project) + "/tree/" + number;
 }
 
-export function selectIssue(
-  route: Pick<RouteLocationResolved, "path" | "query" | "hash">,
-  issue?: string,
-) {
+type Here = Pick<RouteLocationResolved, "path" | "query" | "hash">;
+
+/** The current page with some query keys replaced. An undefined value removes its key. */
+export function withQuery(route: Here, patch: LocationQueryRaw) {
   return {
     path: route.path,
-    query: { ...route.query, issue },
+    query: { ...route.query, ...patch },
     hash: route.hash,
   };
+}
+
+export function selectIssue(route: Here, issue?: string) {
+  return withQuery(route, { issue });
 }
 
 function issueNumber(value: unknown) {
@@ -118,19 +123,18 @@ export function listFilters(query: LocationQuery): ListFilters {
   const assignee = first(query.assignee);
   return {
     q: first(query.q) ?? "",
-    labels: [
-      ...new Set(
-        [query.label]
-          .flat()
-          .filter(
-            (label): label is string =>
-              typeof label === "string" && label.length > 0,
-          ),
-      ),
-    ],
+    labels: [...new Set([query.label].flat())].filter(
+      (label): label is string => !!label,
+    ),
     // Missing includes all Actors. An empty value selects unassigned Issues.
     assignee: assignee === null ? "" : assignee,
   };
+}
+
+export function isFiltered(filters: ListFilters) {
+  return (
+    !!filters.q || !!filters.labels.length || filters.assignee !== undefined
+  );
 }
 
 export function listUrl(
