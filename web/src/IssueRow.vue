@@ -2,21 +2,29 @@
 import { useRoute } from "vue-router";
 import type { IssueRow } from "./list";
 import { selectIssue, treePath } from "./routes";
+import { shortcutTitle } from "./shortcuts";
 import { strings } from "./strings";
 import { absoluteTime, relativeTime } from "./time";
 
-defineProps<{ issue: IssueRow; project: string; now: number }>();
+defineProps<{
+  issue: IssueRow;
+  project: string;
+  now: number;
+  active: boolean;
+}>();
 const route = useRoute();
 </script>
 
 <template>
-  <li :class="{ selected: route.query.issue === issue.number }">
+  <li role="option" :aria-selected="active">
     <RouterLink
       :to="selectIssue(route, issue.number)"
       :aria-current-value="
         route.query.issue === issue.number ? 'true' : 'false'
       "
       class="issue-link"
+      :title="shortcutTitle('openIssue')"
+      tabindex="-1"
     >
       <span class="number">#{{ issue.number }}</span>
       <span>{{ issue.title }}</span>
@@ -25,6 +33,8 @@ const route = useRoute();
       v-if="issue.children.total"
       :to="treePath(project, issue.number)"
       class="chip children"
+      :title="shortcutTitle('openChildren')"
+      :tabindex="active ? 0 : -1"
       :aria-label="
         strings.children(
           issue.title,
@@ -43,6 +53,7 @@ const route = useRoute();
       :to="selectIssue(route, n)"
       :aria-current-value="route.query.issue === n ? 'true' : 'false'"
       class="chip blocker"
+      :tabindex="active ? 0 : -1"
       :aria-label="strings.blockedBy(n)"
       :title="strings.blockedBy(n)"
     >
@@ -73,7 +84,7 @@ li {
 li:hover {
   background: var(--hover);
 }
-li.selected {
+li[aria-selected="true"] {
   background: var(--selected);
 }
 .issue-link {

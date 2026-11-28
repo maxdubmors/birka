@@ -6,10 +6,16 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuItemIndicator,
 } from "reka-ui";
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from "vue";
 import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import type { Actor, IssueList } from "./list";
-import { searchIssueNumber, withQuery, type ListFilters } from "./routes";
+import {
+  searchIssueNumber,
+  selectIssue,
+  withQuery,
+  type ListFilters,
+} from "./routes";
+import { shortcutTitle } from "./shortcuts";
 import { strings } from "./strings";
 
 const props = defineProps<{
@@ -22,6 +28,11 @@ const hideClosed = defineModel<boolean>("hideClosed", { required: true });
 const route = useRoute();
 const router = useRouter();
 const text = ref(props.filters.q);
+const input = useTemplateRef<HTMLInputElement>("input");
+const emit = defineEmits<{ searchFocus: [focused: boolean] }>();
+onBeforeUnmount(() => {
+  emit("searchFocus", false);
+});
 const selectedLabels = computed(() => {
   const aliases = new Map(Object.entries(props.labelAliases ?? {}));
   return new Set(props.filters.labels.map((name) => aliases.get(name) ?? name));
@@ -74,15 +85,37 @@ function search(value: string) {
     withQuery(route, { q: number ? undefined : value || undefined, issue }),
   );
 }
+
+function focus() {
+  const field = input.value;
+  if (!field) return;
+  field.focus();
+  if (route.query.issue === undefined) return;
+  // Wide layouts let the panel stay open. Dismiss it if it covers the search field.
+  const { left, top, width, height } = field.getBoundingClientRect();
+  if (document.elementFromPoint(left + width / 2, top + height / 2) !== field)
+    void router.push(selectIssue(route));
+}
+
+defineExpose({
+  focus,
+  clear: () => {
+    search("");
+  },
+});
 </script>
 
 <template>
   <div class="filters" role="search">
     <input
+      ref="input"
       type="search"
+      :title="shortcutTitle('focusSearch')"
       :aria-label="strings.search"
       :placeholder="strings.search"
       :value="text"
+      @focus="emit('searchFocus', true)"
+      @blur="emit('searchFocus', false)"
       @input="search(($event.target as HTMLInputElement).value)"
     />
     <DropdownMenuRoot :modal="false">

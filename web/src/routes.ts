@@ -55,7 +55,7 @@ export function selectIssue(route: Here, issue?: string) {
   return withQuery(route, { issue });
 }
 
-function issueNumber(value: unknown) {
+export function issueNumber(value: unknown) {
   if (typeof value !== "string" || !/^\d+$/.test(value)) return undefined;
   const number = value.replace(/^0+/, "");
   if (

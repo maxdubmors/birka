@@ -1,11 +1,20 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
+import {
+  computed,
+  onMounted,
+  onUnmounted,
+  ref,
+  useTemplateRef,
+  watch,
+  watchEffect,
+} from "vue";
 import { useRoute, useRouter } from "vue-router";
-import IssueRow from "./IssueRow.vue";
+import IssueList from "./IssueList.vue";
 import IssuePanel from "./IssuePanel.vue";
-import IssueState from "./IssueState.vue";
 import ProjectSidebar from "./ProjectSidebar.vue";
 import IssueFilters from "./IssueFilters.vue";
+import ShortcutHelp from "./ShortcutHelp.vue";
+import { createShortcutRegistry } from "./shortcuts";
 import { useLiveViews } from "./live-list";
 import {
   isFiltered,
@@ -14,6 +23,7 @@ import {
   panelUrl,
   parseRoute,
   projectPath,
+  selectIssue,
   sidebarUrl,
   treePath,
 } from "./routes";
@@ -59,6 +69,86 @@ const context = computed(() => list.value?.breadcrumbs.at(-1));
 const panelOpen = computed(
   () => !!list.value?.project && route.query.issue !== undefined,
 );
+const issueList = useTemplateRef("issueList");
+const issueFilters = useTemplateRef("issueFilters");
+const help = useTemplateRef("help");
+
+let focusPath: string | undefined;
+function visitList(path: string) {
+  focusPath = path;
+  void router.push(path);
+}
+// Changing context remounts the list after its snapshot arrives.
+watch(
+  issueList,
+  (view) => {
+    if (!view) return;
+    if (focusPath === route.path && document.activeElement === document.body)
+      view.focus();
+    focusPath = undefined;
+  },
+  { flush: "post" },
+);
+
+function openChildren() {
+  const project = page.value.project;
+  const row = issueList.value?.active;
+  const detail = panel.value?.issue;
+  const parent = detail ?? row;
+  const progress = detail?.progress ?? row?.children;
+  if (project && parent && progress?.total)
+    visitList(treePath(project, parent.number));
+}
+
+function parentList() {
+  const current = page.value;
+  if (current.kind !== "tree" && current.kind !== "loose") return;
+  const parent = list.value?.breadcrumbs.at(-2);
+  visitList(
+    parent
+      ? treePath(current.project, parent.number)
+      : projectPath(current.project),
+  );
+}
+
+const keyboard = createShortcutRegistry();
+watch(
+  panelOpen,
+  (open) => {
+    keyboard.setActive("panel", open);
+  },
+  {
+    immediate: true,
+    flush: "sync",
+  },
+);
+
+function keydown(event: KeyboardEvent) {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  if (
+    target.closest(
+      'textarea, select, [contenteditable], [role="menu"], input:not([type="search"], [type="checkbox"])',
+    )
+  )
+    return;
+  if (event.key === "Enter" && target.closest("a, button, input, summary"))
+    return;
+  const command = keyboard.commandFor(event);
+  if (!command || !issueList.value || !issueFilters.value || !help.value)
+    return;
+  event.preventDefault();
+  command.run({
+    list: issueList.value,
+    search: issueFilters.value,
+    help: help.value,
+    openChildren,
+    parentList,
+    closePanel() {
+      void router.push(selectIssue(route));
+    },
+  });
+}
 
 const heading = computed(
   () =>
@@ -93,11 +183,13 @@ watchEffect(() => {
 const now = ref(Date.now());
 let clock: number;
 onMounted(() => {
+  window.addEventListener("keydown", keydown);
   clock = window.setInterval(() => {
     now.value = Date.now();
   }, 60_000);
 });
 onUnmounted(() => {
+  window.removeEventListener("keydown", keydown);
   window.clearInterval(clock);
 });
 </script>
@@ -138,49 +230,40 @@ onUnmounted(() => {
           </template>
           <span aria-hidden="true">/</span>
           <h1 aria-current="page">{{ heading }}</h1>
+          <ShortcutHelp
+            ref="help"
+            @toggle="keyboard.setActive('help', $event)"
+          />
         </nav>
         <IssueFilters
+          ref="issueFilters"
           v-model:hide-closed="hideClosed"
           :filters="filters"
           :label-aliases="list.label_aliases"
           :former-assignee="list.former_assignee"
           :options="list.filter_options"
+          @search-focus="keyboard.setActive('search', $event)"
         />
-        <div :key="route.path" class="groups">
-          <details
-            v-for="group in list.groups"
-            :key="group.kind"
-            :open="group.kind !== 'closed'"
-            :aria-label="strings[group.kind]"
-          >
-            <summary>
-              <IssueState :kind="group.kind" />{{ strings[group.kind] }}
-              <span class="count">({{ group.issues.length }})</span>
-            </summary>
-            <ul>
-              <IssueRow
-                v-for="issue in group.issues"
-                :key="issue.number"
-                :issue="issue"
-                :project="list.project"
-                :now="now"
-              />
-            </ul>
-          </details>
-          <p v-if="!list.groups.length" class="message">
-            {{ emptyHint }}
-          </p>
-          <RouterLink
-            v-if="filters.q && page.kind !== 'all'"
-            :to="{
-              path: projectPath(list.project),
-              query: { ...route.query, issue: undefined },
-            }"
-            class="expand-search"
-          >
-            {{ strings.searchProject }}
-          </RouterLink>
-        </div>
+        <IssueList
+          ref="issueList"
+          :key="route.path"
+          :groups="list.groups"
+          :project="list.project"
+          :now="now"
+        />
+        <p v-if="!list.groups.length" class="message">
+          {{ emptyHint }}
+        </p>
+        <RouterLink
+          v-if="filters.q && page.kind !== 'all'"
+          :to="{
+            path: projectPath(list.project),
+            query: { ...route.query, issue: undefined },
+          }"
+          class="expand-search"
+        >
+          {{ strings.searchProject }}
+        </RouterLink>
       </template>
       <p v-else-if="!notice" role="status" class="message">
         {{ strings.loading }}
@@ -236,41 +319,6 @@ h1 {
   margin: 0;
   font-size: 1.15rem;
   font-weight: 650;
-}
-summary {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  padding: 0.55rem var(--inset);
-  background: var(--page);
-  border-bottom: 1px solid var(--line);
-  cursor: pointer;
-  font-weight: 600;
-}
-summary::-webkit-details-marker {
-  display: none;
-}
-summary::after {
-  content: "";
-  width: 0.4rem;
-  height: 0.4rem;
-  margin-inline-start: auto;
-  border: solid var(--muted);
-  border-width: 0 1px 1px 0;
-  transform: rotate(-45deg);
-}
-details[open] > summary::after {
-  transform: rotate(45deg);
-}
-.count {
-  color: var(--muted);
-  font-weight: 450;
-  font-variant-numeric: tabular-nums;
-}
-ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
 }
 .message {
   padding: 1.2rem var(--inset);

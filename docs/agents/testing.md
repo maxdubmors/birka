@@ -37,6 +37,8 @@
 
 На Linux `cargo xtask ci` запускает также проверки из `web/`. Для подготовки Chromium выполните в `web/` команды `bun install --frozen-lockfile` и `bunx --bun playwright install --only-shell chromium`. Запустить только web-проверки на Linux или macOS можно из того же каталога командой `bun run ci`. Форматирует фронтенд `bun run fmt`, а не Prettier. Сквозной тест запускает бинарь с временным Store и проверяет, что страница работает при убранном каталоге собранных ассетов.
 
+Playwright импортирует 2000 открытых Issue через CLI и даёт браузеру 3 с от начала навигации до кадра с полным списком. Подготовка Store проходит до замера. На macOS arm64 отдельный прогон занял около 0,2 с в Chromium и 0,3 с в WebKit.
+
 ## Контракт CLI
 
 После добавления поля в ответ `--json` запустите `cargo xtask schema` и закоммитьте схемы из `docs/contract/`. Тест `cargo test -p birka --test contract` сверяет их с типами Rust. `cargo xtask ci` проверяет, что схемы только растут относительно точки ответвления от `origin/main`, а в локальном репозитории без этого ref — относительно `HEAD`. GitHub передаёт базу PR или предыдущую вершину `main` при push через `BIRKA_CI_BASE`. Отдельно сравнение запускается командой `cargo xtask check-contract <ревизия>`.
