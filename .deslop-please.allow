@@ -1,0 +1,38 @@
+# Diagnostics of deslop-please that the workspace keeps on purpose or for now.
+# `cargo xtask ci` fails when this list differs from the diagnostics in either
+# direction. `cargo xtask deslop --update` rewrites it and appends new entries
+# at the end: move each under the block that explains it, or give it its own.
+
+# Data types: they exist to carry values across a boundary (the `--json`
+# contract, the import snapshot, a serde query), so their fields are the interface.
+field-leak birka::import::github::Issue::sub_issues
+field-leak birka::serve::live::ListQuery::project
+field-leak birka_core::binding::Binding::repo_key
+field-leak birka_core::import::snapshot::SnapshotIssue::closed_at
+field-leak birka_core::import::snapshot::SnapshotIssue::comments
+field-leak birka_core::import::snapshot::SnapshotIssue::created_at
+field-leak birka_core::import::snapshot::SnapshotIssue::labels
+field-leak birka_core::import::snapshot::SnapshotIssue::reference
+field-leak birka_core::import::snapshot::SnapshotIssue::refs
+field-leak birka_core::issue::IssueFields::assignee
+field-leak birka_core::issue::IssueFields::blocked_by
+field-leak birka_core::issue::IssueFields::body
+field-leak birka_core::issue::IssueFields::close_reason
+field-leak birka_core::issue::IssueFields::external_refs
+field-leak birka_core::issue::IssueFields::labels
+field-leak birka_core::issue::IssueFields::parent
+
+# Debt in the core: the event log knows the projections it replays into.
+# https://github.com/maxdubmors/birka/issues/85
+module-cycle birka_core::event,birka_core::issue,birka_core::label,birka_core::project,birka_core::store
+tangle birka_core::event::Event,birka_core::event::EventWriter,birka_core::event::StoredEvent,birka_core::issue::Blocker,birka_core::issue::ChildIssue,birka_core::issue::Issue,birka_core::issue::IssueEdit,birka_core::issue::IssueFields,birka_core::issue::IssueKey,birka_core::issue::IssueRef,birka_core::issue::IssueSelector,birka_core::issue::claim::AssigneeChange,birka_core::issue::external_ref::edit_external_refs,birka_core::issue::relations::RelationEdit,birka_core::issue::relations::blockers,birka_core::issue::relations::children,birka_core::issue::relations::edit_blockers,birka_core::issue::relations::related_id
+tangle birka_core::issue::IssueTarget,birka_core::store::Store
+shallow-module birka_core::issue
+
+# A parent and its child module that call each other; not reviewed yet.
+tangle birka::import::github::Issue,birka::import::github::duplicate::comment
+tangle birka::import::scratch::SourceFile,birka::import::scratch::Tickets,birka::import::scratch::markdown::Document,birka::import::scratch::markdown::blocker,birka::import::scratch::markdown::blockers,birka::import::scratch::markdown::parse
+tangle birka_core::config::Config,birka_core::config::parse::Input,birka_core::config::parse::merge
+
+# The flat module list of the core; not reviewed yet.
+wide-directory crates/birka-core/src/

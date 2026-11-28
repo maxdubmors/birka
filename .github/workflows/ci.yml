@@ -14,17 +14,19 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    # Ubuntu took 7-8 minutes before deslop-please added two rust-analyzer indexes.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: rustfmt, clippy, rust-analyzer, rust-src
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest@0.9.152,shellcheck@0.11.0
+          # xtask requires this deslop-please version: see VERSION in xtask/src/deslop.rs.
+          tool: cargo-nextest@0.9.152,shellcheck@0.11.0,deslop-please@0.1.6
       - run: bash scripts/install-actionlint.sh
       - if: runner.os == 'Linux'
         uses: oven-sh/setup-bun@v2

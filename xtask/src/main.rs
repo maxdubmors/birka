@@ -1,4 +1,5 @@
 mod contract;
+mod deslop;
 mod exports;
 mod github;
 
@@ -531,10 +532,13 @@ fn main() -> ExitCode {
             .and_then(|()| lint_ci(&root))
             .and_then(|()| contract::check_ci(&root))
             .and_then(|()| exports::check(&root))
+            .and_then(|()| deslop::check(&root))
             .and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST]))
             .and_then(|()| fresh_rebuild(&root))
             .and_then(|()| release_knobs(&root))
             .and_then(|()| web_ci(&root)),
+        ["deslop"] => deslop::check(&root),
+        ["deslop", "--update"] => deslop::update(&root),
         ["install-hooks"] => install_hooks(&root),
         ["schema"] => contract::write_schemas(&root),
         ["check-contract", base] => contract::check(&root, base),
@@ -547,7 +551,7 @@ fn main() -> ExitCode {
         ["record-github"] => github::record(&root),
         _ => {
             eprintln!(
-                "Usage: cargo xtask <check|ci|install-hooks|schema|check-contract BASE|linux-check|release-knobs|mutants [base]|base-bin [base]|record-github>"
+                "Usage: cargo xtask <check|ci|deslop [--update]|install-hooks|schema|check-contract BASE|linux-check|release-knobs|mutants [base]|base-bin [base]|record-github>"
             );
             return ExitCode::from(2);
         }
