@@ -8,9 +8,9 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
-    ActorName, Error, ErrorCode, LabelChanges, ProjectOverride, Result, Store,
+    ActorName, Error, ErrorCode, ProjectOverride, Result, Store,
     config::RootRule,
-    event::{CloseReason, Event, EventWriter, IssueEdited},
+    event::{CloseReason, Event, EventWriter, ExternalRef, IssueEdited, LabelChanges},
     label::resolve_names,
     project::resolve_project,
 };
@@ -20,7 +20,6 @@ mod external_ref;
 mod list;
 pub(crate) mod relations;
 pub use claim::{AssigneeChange, ClaimTarget};
-pub use external_ref::ExternalRef;
 pub use list::{AssigneeFilter, LabelFilter, ListFilters, ListQuery, ListState, ListedIssue};
 pub use relations::{MoveTo, ParentChange, RelationEdit};
 

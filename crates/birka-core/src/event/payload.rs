@@ -3,12 +3,36 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize, de::IntoDeserializer};
 use unicase::UniCase;
 
-use crate::LabelChanges;
-
 // SQLite's built-in NOCASE only folds ASCII. Surrounding spaces would let two
 // Labels look identical. Keep the display spelling separately.
 pub(crate) fn name_key(name: &str) -> String {
     UniCase::new(name.trim()).to_folded_case()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Label {
+    pub name: String,
+    pub color: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct LabelChanges {
+    pub add: Vec<String>,
+    pub remove: Vec<String>,
+}
+
+impl LabelChanges {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.add.is_empty() && self.remove.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalRef {
+    pub system: String,
+    pub key: String,
+    pub url: Option<String>,
 }
 
 /// The changes recorded in an `IssueEdited` event, after dropping unchanged fields.

@@ -22,6 +22,7 @@ macro_rules! test_knob {
 
 mod actor;
 mod binding;
+mod commands;
 pub mod config;
 mod context;
 mod error;
@@ -39,17 +40,17 @@ pub mod web;
 
 pub use actor::{ActorCandidate, ActorName, ActorResolution};
 pub use binding::Binding;
+pub use commands::LabelEdit;
 pub use context::data_dir;
 pub use error::{Error, ErrorCode, Result};
-pub use event::CloseReason;
+pub use event::{CloseReason, ExternalRef, Label, LabelChanges};
 pub use history::{HistoryEvent, HistoryKind, HistoryQuery};
 pub use import::{ImportInput, ImportPlan};
 pub use issue::{
-    AssigneeChange, AssigneeFilter, Blocker, ChildIssue, ClaimTarget, Comment, ExternalRef, Issue,
-    IssueChange, IssueEdit, IssueFields, IssueRef, IssueSelector, IssueTarget, LabelFilter,
-    ListFilters, ListQuery, ListState, ListedIssue, MoveTo, ParentChange, RelationEdit,
+    AssigneeChange, AssigneeFilter, Blocker, ChildIssue, ClaimTarget, Comment, Issue, IssueChange,
+    IssueEdit, IssueFields, IssueRef, IssueSelector, IssueTarget, LabelFilter, ListFilters,
+    ListQuery, ListState, ListedIssue, MoveTo, ParentChange, RelationEdit,
 };
-pub use label::{Label, LabelChanges, LabelEdit};
-pub use project::{CurrentProject, ProjectOverride, ProjectSource, ProjectWithBindings};
+pub use project::{CurrentProject, Project, ProjectOverride, ProjectSource, ProjectWithBindings};
 pub use rusqlite::version as sqlite_version;
-pub use store::{Project, Store, StoreInfo};
+pub use store::{Store, StoreInfo};

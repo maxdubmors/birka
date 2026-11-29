@@ -16,6 +16,32 @@ use uuid::Uuid;
 use super::Event;
 use crate::{ErrorCode, Store};
 
+#[test]
+fn rejected_init_preserves_projects_bindings_and_the_event_log() -> Result<(), Box<dyn Error>> {
+    let sandbox = Sandbox::new()?;
+    let bound = sandbox.root().join("project");
+    let free = sandbox.root().join("home");
+    let mut store = Store::open(&sandbox.root().join("data"))?;
+    let owner = store.init(&bound, Some("Owner"), "actor")?;
+
+    for (directory, name) in [(&free, "Bad#Name"), (&bound, "Other")] {
+        let rejected = store.init(directory, Some(name), "actor");
+        assert_eq!(
+            rejected.err().map(|e| e.code),
+            Some(ErrorCode::Invalid),
+            "{name}"
+        );
+    }
+    assert_eq!(store.project(&bound, None)?, owner.id);
+    assert_eq!(
+        store.project(&free, None).err().map(|e| e.code),
+        Some(ErrorCode::ProjectNotFound)
+    );
+    assert_eq!(store.projects()?, [owner]);
+    assert_eq!(store.rebuild()?, 1);
+    Ok(())
+}
+
 fn replay(store: &mut Store, model: &Model) -> Result<(), Box<dyn Error>> {
     store.rebuild()?;
     let mut kinds = Vec::new();

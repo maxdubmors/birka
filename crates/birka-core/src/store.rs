@@ -11,18 +11,12 @@ use unicase::UniCase;
 use uuid::Uuid;
 
 use crate::{
-    ActorName, Error, ErrorCode, Issue, IssueRef, Result,
+    ActorName, Error, ErrorCode, Issue, IssueRef, Project, Result,
     config::RootRule,
     event::{Event, EventWriter},
     filesystem::Filesystem,
     issue::{IssueFields, IssueKey, IssueTarget, PROJECT_ISSUES, RelationEdit, validate_title},
 };
-
-#[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
-pub struct Project {
-    pub id: Uuid,
-    pub name: String,
-}
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct StoreInfo {
