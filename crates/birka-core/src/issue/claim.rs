@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use rusqlite::{Transaction, TransactionBehavior};
+use rusqlite::Transaction;
 use uuid::Uuid;
 
 use super::{Issue, IssueFields, IssueKey, IssueSelector, IssueTarget, ListQuery};
@@ -78,32 +78,33 @@ impl Store {
         target: ClaimTarget<'_>,
         actor: ActorName<'_>,
     ) -> Result<Issue> {
-        // IMMEDIATE holds the write lock from selection to assignment.
-        let tx = self.transaction(TransactionBehavior::Immediate)?;
-        let (project, issue) = match target {
-            ClaimTarget::Issue(reference) => {
-                let target = IssueTarget::resolve(&tx, cwd, project, reference, &self.root_rules)?;
-                let issue = target.key.lookup(&tx, target.project)?;
-                if issue.close_reason.is_some() || issue.assignee.is_some() {
-                    return Err(claim_conflict(&issue));
+        // The write lock covers selection and assignment.
+        self.write_issue(|tx| {
+            let (project, id) = match target {
+                ClaimTarget::Issue(reference) => {
+                    let target =
+                        IssueTarget::resolve(tx, cwd, project, reference, &self.root_rules)?;
+                    let issue = target.read(tx)?;
+                    if issue.close_reason.is_some() || issue.assignee.is_some() {
+                        return Err(claim_conflict(&issue));
+                    }
+                    (target.project, issue.id)
                 }
-                (target.project, issue)
-            }
-            ClaimTarget::Next(map) => {
-                let project = self.selected_project(&tx, cwd, project)?;
-                let frontier = ListQuery::frontier(map).select(&tx, project)?;
-                let issue = frontier.into_iter().next().ok_or_else(|| {
-                    Error::new(ErrorCode::FrontierEmpty, "The map's Frontier is empty.")
-                        .with_hint("Run birka view <map> --json to inspect its children.")
-                })?;
-                (project, issue.fields)
-            }
-        };
-        Event::IssueClaimed { id: issue.id }.record(&tx, project, actor)?;
-        let issue = IssueKey::Id(issue.id)
-            .lookup(&tx, project)?
-            .with_details(&tx)?;
-        tx.commit()?;
-        Ok(issue)
+                ClaimTarget::Next(map) => {
+                    let project = self.selected_project(tx, cwd, project)?;
+                    let frontier = ListQuery::frontier(map).select(tx, project)?;
+                    let issue = frontier.into_iter().next().ok_or_else(|| {
+                        Error::new(ErrorCode::FrontierEmpty, "The map's Frontier is empty.")
+                            .with_hint("Run birka view <map> --json to inspect its children.")
+                    })?;
+                    (project, issue.fields.id)
+                }
+            };
+            Event::IssueClaimed { id }.record(tx, project, actor)?;
+            Ok(IssueTarget {
+                project,
+                key: IssueKey::Id(id),
+            })
+        })
     }
 }

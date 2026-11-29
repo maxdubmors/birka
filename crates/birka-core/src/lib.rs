@@ -33,6 +33,7 @@ mod import;
 mod issue;
 mod label;
 mod project;
+mod sql;
 #[cfg(test)]
 mod state_machine;
 mod store;
