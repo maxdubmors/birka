@@ -886,6 +886,44 @@ echo Stale > "$1"
 }
 
 #[test]
+fn the_editor_saves_to_the_project_resolved_before_it_rebinds_the_directory() -> TestResult {
+    let sandbox = setup()?;
+    let other = sandbox.root().join("other");
+    fs::create_dir(&other)?;
+    for args in [
+        &["init", "Other"][..],
+        &["create", "--title", "Elsewhere", "--body", "Untouched"],
+    ] {
+        success(&sandbox.run(command(&sandbox, args).current_dir(&other))?)?;
+    }
+    let script = sandbox.root().join("rebinding-editor");
+    fs::write(
+        &script,
+        r#"
+test "$(cat "$1")" = Draft || exit 1
+"$BIRKA_EXE" project unbind >/dev/null || exit 1
+"$BIRKA_EXE" project bind Other . >/dev/null || exit 1
+printf Edited > "$1"
+"#,
+    )?;
+    let edited = success(
+        &sandbox.run(
+            command(&sandbox, &["edit", "1", "-e"])
+                .env("BIRKA_EXE", &*BIRKA)
+                .env("EDITOR", format!("/bin/sh '{}'", script.display())),
+        )?,
+    )?;
+    assert_eq!(
+        (text(&edited, "title")?, text(&edited, "body")?),
+        ("Original", "Edited")
+    );
+    assert_eq!(success(&run(&sandbox, &["view", "Demo#1"])?)?, edited);
+    let rebound = success(&run(&sandbox, &["view", "1"])?)?;
+    assert_eq!(text(&rebound, "body")?, "Untouched");
+    Ok(())
+}
+
+#[test]
 fn stdin_and_file_bodies_keep_exact_markdown_and_comments_escape_terminal_controls() -> TestResult {
     let sandbox = setup()?;
     let markdown = "Проверено\r\n\t\u{1b}[2J";
