@@ -2617,7 +2617,10 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "birka-testkit",
+ "proc-macro2",
  "serde_json",
+ "syn 2.0.119",
+ "tempfile",
 ]
 
 [[package]]
