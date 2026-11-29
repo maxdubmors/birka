@@ -17,7 +17,7 @@ use syn::{
     visit::{self, Visit},
 };
 
-use crate::{git, git_with_index, merge_base, packages};
+use crate::{git, git_with_index, merge_base, one_line, packages};
 
 type Files = BTreeMap<PathBuf, String>;
 type Members = BTreeMap<PathBuf, String>;
@@ -65,17 +65,13 @@ fn visibility(vis: &Visibility, module: &[String]) -> (Vec<String>, String) {
         Visibility::Public(_) => (Vec::new(), "pub".into()),
         Visibility::Inherited => (module.to_vec(), "private".into()),
         Visibility::Restricted(restricted) => {
-            let scope = resolve(
-                module,
-                restricted.path.segments.iter().map(|s| s.ident.to_string()),
-            );
-            let path = restricted
+            let segments: Vec<_> = restricted
                 .path
                 .segments
                 .iter()
                 .map(|s| s.ident.to_string())
-                .collect::<Vec<_>>()
-                .join("::");
+                .collect();
+            let path = segments.join("::");
             let spelling = if restricted.in_token.is_some() {
                 format!("pub(in {path})")
             } else if path == "self" {
@@ -83,7 +79,7 @@ fn visibility(vis: &Visibility, module: &[String]) -> (Vec<String>, String) {
             } else {
                 format!("pub({path})")
             };
-            (scope, spelling)
+            (resolve(module, segments), spelling)
         }
     }
 }
@@ -430,7 +426,7 @@ impl ModuleFile {
         let parsed = syn::parse_file(source).map_err(|error| {
             io::Error::other(format!(
                 "{}:{}: {error}",
-                one_line(&self.path.to_string_lossy()),
+                self.path.display(),
                 error.span().start().line
             ))
         })?;
@@ -514,18 +510,6 @@ fn declarations(snapshot: &Snapshot) -> io::Result<Declarations> {
         }
     }
     Ok(declarations)
-}
-
-fn one_line(s: &str) -> String {
-    let mut text = String::new();
-    for ch in s.chars() {
-        if ch.is_control() {
-            text.extend(ch.escape_default());
-        } else {
-            text.push(ch);
-        }
-    }
-    text
 }
 
 /// A use declaration does not say which namespace it imports. Where either
@@ -616,10 +600,7 @@ fn read_sources(root: &Path, members: &Members, paths: &[u8]) -> io::Result<File
                         | io::ErrorKind::IsADirectory
                 ) => {}
             Err(error) => {
-                return Err(io::Error::other(format!(
-                    "{}: {error}",
-                    one_line(&path.to_string_lossy())
-                )));
+                return Err(io::Error::other(format!("{}: {error}", path.display())));
             }
         }
     }
@@ -636,10 +617,7 @@ struct Snapshot {
 impl Snapshot {
     fn read(root: &Path, paths: &[u8]) -> io::Result<Self> {
         let packages = packages(root).ok_or_else(|| {
-            io::Error::other(format!(
-                "cargo metadata failed in {}",
-                one_line(&root.to_string_lossy())
-            ))
+            io::Error::other(format!("cargo metadata failed in {}", root.display()))
         })?;
         let mut members = Members::new();
         let mut roots = BTreeMap::new();
@@ -700,13 +678,7 @@ impl Snapshot {
             .ok_or_else(|| io::Error::other("non-UTF-8 temporary directory"))?;
         git_with_index(
             root,
-            &[
-                "-c",
-                "core.hooksPath=/dev/null",
-                "read-tree",
-                "--no-sparse-checkout",
-                commit,
-            ],
+            &["read-tree", "--no-sparse-checkout", commit],
             Some(&index),
         )?;
         git_with_index(
@@ -748,6 +720,7 @@ fn report_since(base: &str) -> io::Result<String> {
 }
 
 pub(super) fn run(base: &str) -> io::Result<()> {
+    // Errors quote filenames and refs, so they are escaped as a whole.
     let text =
         report_since(base).map_err(|error| io::Error::other(one_line(&error.to_string())))?;
     writeln!(io::stdout().lock(), "{text}")

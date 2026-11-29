@@ -23,3 +23,5 @@ For `web/` changes, read the `Web UI` sections of both files: build loop and scr
 Use Conventional Commits. Release-plz reads the commit subjects and breaking-change markers to choose versions and write the changelog.
 
 The commit body lists each non-obvious decision as "decision — why": deviations from the issue or ADRs, behaviour a review demanded, trade-offs you rejected. The next agent sees the commit, not your thread.
+
+Fixes made after a review get their own review on the diff from the reviewed commit (`git diff <reviewed commit>`) before the final commit.

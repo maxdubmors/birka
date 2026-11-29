@@ -380,6 +380,19 @@ fn git_with_index(root: &Path, args: &[&str], index: Option<&Path>) -> io::Resul
     }
 }
 
+/// Escapes control characters, so a ref or a filename cannot break a line of output.
+fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_control() {
+            line.extend(ch.escape_default());
+        } else {
+            line.push(ch);
+        }
+    }
+    line
+}
+
 fn merge_base(root: &Path, base: &str) -> io::Result<String> {
     let commit = git(root, &["merge-base", base, "HEAD"])?;
     Ok(String::from_utf8_lossy(&commit).trim().to_owned())
@@ -602,18 +615,14 @@ fn main() -> ExitCode {
         }
     };
     // A last line with the verdict survives `| tail` and needs no `echo $?`.
-    let command = match args.as_deref() {
-        Some(["visibility", ..]) => "visibility".to_owned(),
-        _ => args.unwrap_or_default().join(" "),
-    };
+    let command = one_line(&args.unwrap_or_default().join(" "));
     match result {
         Ok(()) => {
             eprintln!("xtask {command}: ok");
             ExitCode::SUCCESS
         }
-        Err(error) if command == "visibility" && error.kind() == io::ErrorKind::BrokenPipe => {
-            ExitCode::SUCCESS
-        }
+        // The reader of stdout (`| head`) has everything it asked for.
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("xtask {command}: failed: {error}");
             ExitCode::FAILURE

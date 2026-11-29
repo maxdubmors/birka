@@ -26,9 +26,10 @@ fn visibility(sandbox: &Sandbox, root: &Path, args: &[&str]) -> io::Result<Strin
         .arg("visibility")
         .args(args);
     let output = sandbox.run(&mut command)?;
+    let command = [&["visibility"], args].concat().join(" ");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "xtask visibility: ok\n"
+        format!("xtask {command}: ok\n")
     );
     assert!(output.status.success());
     String::from_utf8(output.stdout).map_err(io::Error::other)
