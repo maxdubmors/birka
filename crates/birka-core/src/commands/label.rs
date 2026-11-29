@@ -1,9 +1,9 @@
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::TransactionBehavior;
 use uuid::Uuid;
 
 use crate::{
     Error, ErrorCode, Label, Result, Store,
-    event::{Event, name_key},
+    event::{self, Event, name_key},
     label::{find_label, project_labels, unknown_label},
 };
 
@@ -35,15 +35,11 @@ fn occupied(name: &str) -> Error {
     )
 }
 
-/// The latest rename or delete that vacated one of `keys`. Metadata or
+/// Selects a rename or delete that vacated one of `keys`. Metadata or
 /// case-only edits leave the owner in place and must not hide a committed
 /// rename from a retry.
-fn last_vacated_label(conn: &Connection, project: Uuid, keys: &[&str]) -> Result<Option<Event>> {
-    let mut select =
-        conn.prepare("SELECT payload FROM events WHERE project_id = ?1 ORDER BY seq DESC")?;
-    let mut rows = select.query([project])?;
-    while let Some(row) = rows.next()? {
-        let event: Event = serde_json::from_str(&row.get::<_, String>(0)?)?;
+fn vacated_label(keys: &[&str]) -> impl Fn(Event) -> Option<Event> {
+    move |event| {
         let vacated = match &event {
             Event::LabelEdited { old_name, label }
                 if name_key(old_name) != name_key(&label.name) =>
@@ -51,13 +47,10 @@ fn last_vacated_label(conn: &Connection, project: Uuid, keys: &[&str]) -> Result
                 name_key(old_name)
             }
             Event::LabelDeleted { name } => name_key(name),
-            _ => continue,
+            _ => return None,
         };
-        if keys.contains(&vacated.as_str()) {
-            return Ok(Some(event));
-        }
+        keys.contains(&vacated.as_str()).then_some(event)
     }
-    Ok(None)
 }
 
 impl Store {
@@ -108,7 +101,7 @@ impl Store {
         let Some(current) = find_label(&tx, project, name)? else {
             if let Some(new) = &edit.name
                 && let Some(Event::LabelEdited { label: renamed, .. }) =
-                    last_vacated_label(&tx, project, &[&key, &name_key(new)])?
+                    event::latest(&tx, project, vacated_label(&[&key, &name_key(new)]))?
                 && name_key(&renamed.name) == name_key(new)
                 && let Some(label) = find_label(&tx, project, new)?
                 && edit.apply(label.clone())? == label
@@ -141,7 +134,7 @@ impl Store {
         let tx = self.transaction(TransactionBehavior::Immediate)?;
         let Some(label) = find_label(&tx, project, name)? else {
             if matches!(
-                last_vacated_label(&tx, project, &[&name_key(name)])?,
+                event::latest(&tx, project, vacated_label(&[&name_key(name)]))?,
                 Some(Event::LabelDeleted { .. })
             ) {
                 return Ok(());

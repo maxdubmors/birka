@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use rusqlite::{Connection, Params, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior};
 use schemars::JsonSchema;
 use serde::Serialize;
 use uuid::Uuid;
@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::{
     ActorName, CloseReason, ExternalRef, IssueRef, IssueTarget, Label, LabelChanges,
     ProjectOverride, Result, Store,
-    event::{Event, StoredEvent},
+    event::{self, Event, EventFilter},
     project::resolve_project,
 };
 
@@ -244,41 +244,29 @@ impl HistoryKind {
     }
 }
 
-/// Reads the events matching `predicate` in sequence order.
-fn read_events(
-    conn: &Connection,
-    predicate: &str,
-    params: impl Params,
-) -> Result<Vec<HistoryEvent>> {
+/// Reads the events matching `filter` in sequence order.
+fn read_events(conn: &Connection, filter: EventFilter) -> Result<Vec<HistoryEvent>> {
     let mut numbers = conn.prepare("SELECT number FROM issues WHERE id = ?1")?;
-    let mut select = conn.prepare(&format!(
-        "SELECT seq, at, actor, actor_prefix_len, project_id, payload FROM events WHERE {predicate} ORDER BY seq"
-    ))?;
-    let mut rows = select.query(params)?;
-    let mut events = Vec::new();
-    while let Some(row) = rows.next()? {
-        let StoredEvent { import, event } =
-            serde_json::from_str(&row.get::<_, String>("payload")?)?;
+    event::read(conn, filter, |row| {
         let changes_revision =
-            matches!(&event, Event::IssueEdited { edit, .. } if edit.changes_revision());
-        let kind = HistoryKind::new(event, |id| Ok(numbers.query_row([id], |r| r.get(0))?))?;
-        events.push(HistoryEvent {
-            seq: row.get("seq")?,
-            at: row.get("at")?,
-            actor: row.get("actor")?,
-            actor_prefix_len: row.get("actor_prefix_len")?,
+            matches!(&row.event, Event::IssueEdited { edit, .. } if edit.changes_revision());
+        let kind = HistoryKind::new(row.event, |id| Ok(numbers.query_row([id], |r| r.get(0))?))?;
+        Ok(HistoryEvent {
+            seq: row.seq,
+            at: row.at,
+            actor: row.actor,
+            actor_prefix_len: row.actor_prefix_len,
             changes_revision,
-            project: row.get("project_id")?,
-            import,
+            project: row.project_id,
+            import: row.import,
             kind,
-        });
-    }
-    Ok(events)
+        })
+    })
 }
 
 /// Reads the events that change one Issue in sequence order.
 pub(crate) fn issue_history(conn: &Connection, id: Uuid) -> Result<Vec<HistoryEvent>> {
-    read_events(conn, "issue_id = ?1", [id])
+    read_events(conn, EventFilter::Issue(id))
 }
 
 impl Store {
@@ -304,11 +292,13 @@ impl Store {
                 let current = resolve_project(&tx, cwd, selected, &self.root_rules)?;
                 read_events(
                     &tx,
-                    "project_id = ?1 AND seq > ?2",
-                    params![current.project.id, seq],
+                    EventFilter::ProjectSince {
+                        project: current.project.id,
+                        seq,
+                    },
                 )
             }
-            HistoryQuery::StoreSince(seq) => read_events(&tx, "seq > ?1", [seq]),
+            HistoryQuery::StoreSince(seq) => read_events(&tx, EventFilter::StoreSince(seq)),
         }
     }
 }

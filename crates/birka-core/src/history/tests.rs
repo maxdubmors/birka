@@ -1,7 +1,50 @@
 use birka_testkit::Sandbox;
 use serde_json::json;
 
-use crate::{HistoryQuery, IssueChange, Store};
+use crate::{ErrorCode, HistoryQuery, IssueChange, Store};
+
+#[test]
+fn a_malformed_event_only_fails_reads_that_reach_it() -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::new()?;
+    let here = sandbox.root().join("project");
+    let there = sandbox.root().join("home");
+    let mut store = Store::open(&sandbox.root().join("data"))?;
+    store.init(&here, Some("Here"), "owner")?;
+    let project = store.init(&there, Some("There"), "owner")?;
+    let first = store.create(project.id, "writer", "First".into(), String::new())?;
+    store.conn.execute(
+        "INSERT INTO events (id, project_id, at, actor, payload)
+         VALUES (?1, ?2, ?3, 'writer', 'malformed')",
+        rusqlite::params![uuid::Uuid::now_v7(), project.id, first.created_at],
+    )?;
+    let cursor = store.conn.last_insert_rowid();
+    let renamed = store.rename_project("There", "Renamed", "owner")?;
+    store.create(project.id, "writer", "Second".into(), String::new())?;
+
+    // The reverse scan finds the rename before reaching the damaged row.
+    assert_eq!(store.rename_project("There", "Renamed", "owner")?, renamed);
+    let sequences = |cwd, query| -> crate::Result<Vec<i64>> {
+        Ok(store
+            .history(cwd, None, query)?
+            .iter()
+            .map(|e| e.seq)
+            .collect())
+    };
+    assert_eq!(sequences(&here, HistoryQuery::ProjectSince(0))?, [1]);
+    assert_eq!(sequences(&there, HistoryQuery::Issue("1"))?, [3]);
+    for query in [
+        HistoryQuery::StoreSince(cursor),
+        HistoryQuery::ProjectSince(cursor),
+    ] {
+        assert_eq!(sequences(&there, query)?, [cursor + 1, cursor + 2]);
+    }
+    assert!(
+        store
+            .history(&there, None, HistoryQuery::ProjectSince(cursor - 1))
+            .is_err_and(|e| e.code == ErrorCode::Internal)
+    );
+    Ok(())
+}
 
 #[test]
 fn resuming_a_feed_preserves_identity_across_projects_and_renames()
