@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use crate::{
     ActorName, Error, ErrorCode, Label, ProjectOverride, Result, Store,
-    event::{Event, EventWriter, StoreTime},
-    label::{find_label, name_key},
+    event::{Event, EventWriter, StoreTime, name_key},
+    label::find_label,
     project::resolve_project,
 };
 

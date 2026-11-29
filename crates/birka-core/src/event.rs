@@ -3,16 +3,17 @@ use rusqlite::{Connection, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{
-    ActorName, CloseReason, ExternalRef, IssueEdit, Label, LabelChanges, Result,
-    issue::relations::{apply_blocker, apply_move, apply_parent},
-    label::update_issue_labels,
-};
+use crate::{ActorName, CloseReason, ExternalRef, Label, Result};
+
+mod payload;
+pub(crate) use payload::{IssueEdited, name_key};
+pub(crate) use projection::last_position;
 
 #[cfg(test)]
 mod payload_tests;
 #[cfg(test)]
 mod project_tests;
+mod projection;
 
 /// The only spelling of an event time: RFC 3339 UTC with milliseconds, so the web UI
 /// gets UTC (ADR 0013) and text order is time order. `schema.sql` checks the shape.
@@ -134,10 +135,8 @@ pub(crate) enum Event {
     },
     IssueEdited {
         id: Uuid,
-        title: Option<String>,
-        body: Option<String>,
-        #[serde(default, skip_serializing_if = "LabelChanges::is_empty")]
-        labels: LabelChanges,
+        #[serde(flatten)]
+        edit: IssueEdited,
     },
     ParentChanged {
         id: Uuid,
@@ -229,7 +228,8 @@ impl Event {
         Ok(None)
     }
 
-    pub(crate) fn replay(tx: &Transaction<'_>) -> Result<u64> {
+    pub(crate) fn rebuild(tx: &Transaction<'_>) -> Result<u64> {
+        projection::clear(tx)?;
         let mut select = tx.prepare(
             "SELECT seq, project_id, actor, actor_prefix_len, at, payload FROM events ORDER BY seq",
         )?;
@@ -265,166 +265,4 @@ impl Event {
     ) -> Result<()> {
         EventWriter::live(tx, project, actor.into()).record(self)
     }
-
-    fn apply(
-        &self,
-        tx: &Transaction<'_>,
-        project: Uuid,
-        actor: ActorName<'_>,
-        at: &str,
-    ) -> Result<()> {
-        match self {
-            Self::Imported { .. } => {} // The preceding events already projected the snapshot.
-            Self::ProjectCreated { name } => {
-                tx.execute(
-                    "INSERT INTO projects (id, name) VALUES (?1, ?2)",
-                    params![project, name],
-                )?;
-            }
-            Self::ProjectRenamed { name, .. } => {
-                tx.execute(
-                    "UPDATE projects SET name = ?2 WHERE id = ?1",
-                    params![project, name],
-                )?;
-            }
-            Self::LabelCreated { label } => label.insert(tx, project)?,
-            Self::LabelEdited { old_name, label } => label.update(tx, project, old_name, at)?,
-            Self::LabelDeleted { name } => Label::delete(tx, project, name, at)?,
-            Self::IssueCreated {
-                id,
-                number,
-                title,
-                body,
-                labels,
-            } => {
-                tx.execute(
-                    "INSERT INTO issues (id, project_id, number, title, body, author, created_at, updated_at, revision)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 1)",
-                    params![id, project, number, title, body, actor.full, at],
-                )?;
-                update_issue_labels(tx, project, *id, labels, &[])?;
-            }
-            Self::IssueEdited {
-                id,
-                title,
-                body,
-                labels,
-            } => {
-                let revises = IssueEdit::changes_revision(title.as_deref(), body.as_deref());
-                tx.query_row(
-                    "UPDATE issues SET title = COALESCE(?3, title), body = COALESCE(?4, body),
-                     updated_at = ?5, revision = revision + ?6
-                     WHERE project_id = ?1 AND id = ?2 RETURNING id",
-                    params![project, id, title, body, at, revises],
-                    |_| Ok(()),
-                )?;
-                update_issue_labels(tx, project, *id, &labels.add, &labels.remove)?;
-            }
-            Self::ParentChanged { id, parent } => apply_parent(tx, project, *id, *parent, at)?,
-            Self::IssueMoved {
-                id,
-                parent,
-                position,
-            } => {
-                apply_move(tx, project, *id, *parent, *position, at)?;
-            }
-            Self::BlockerAdded { id, blocker } => {
-                apply_blocker(tx, project, *id, *blocker)?;
-                touch_issue(tx, project, *id, at)?;
-            }
-            Self::BlockerRemoved { id, blocker } => {
-                tx.query_row(
-                    "DELETE FROM issue_blockers WHERE issue_id = ?1 AND blocker_id = ?2 RETURNING issue_id",
-                    params![id, blocker],
-                    |_| Ok(()),
-                )?;
-                touch_issue(tx, project, *id, at)?;
-            }
-            Self::IssueClaimed { id } => set_assignee(tx, project, *id, Some(actor), at)?,
-            Self::AssigneeChanged { id, assignee } => {
-                let assignee = assignee.as_deref().map(ActorName::from);
-                set_assignee(tx, project, *id, assignee, at)?;
-            }
-            Self::ExternalRefAdded {
-                id,
-                reference,
-                related_only,
-            } => reference.attach(tx, project, *id, at, *related_only)?,
-            Self::ExternalRefRemoved { id, reference } => reference.detach(tx, project, *id, at)?,
-            Self::IssueClosed { id, reason } => {
-                set_close_reason(tx, project, *id, Some(*reason), at)?;
-            }
-            Self::IssueReopened { id } => {
-                set_close_reason(tx, project, *id, None, at)?;
-                set_assignee(tx, project, *id, None, at)?;
-            }
-            Self::CommentAdded {
-                issue_id,
-                id,
-                body,
-                standalone,
-            } => {
-                touch_issue(tx, project, *issue_id, at)?;
-                tx.execute(
-                    "INSERT INTO comments (id, issue_id, author, at, body, standalone, author_prefix_len)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![id, issue_id, actor.full, at, body, standalone, actor.prefix_len],
-                )?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Projects a close or reopen. `closed_at` follows the reason.
-fn set_close_reason(
-    tx: &Transaction<'_>,
-    project: Uuid,
-    id: Uuid,
-    reason: Option<CloseReason>,
-    at: &str,
-) -> rusqlite::Result<()> {
-    tx.query_row(
-        "UPDATE issues SET close_reason = ?3,
-         closed_at = CASE WHEN ?3 IS NOT NULL THEN ?4 END, updated_at = ?4
-         WHERE project_id = ?1 AND id = ?2 RETURNING id",
-        params![project, id, reason.map(CloseReason::as_str), at],
-        |_| Ok(()),
-    )
-}
-
-/// Projects a Claim or reassignment. `claimed_at` follows the assignee.
-fn set_assignee(
-    tx: &Transaction<'_>,
-    project: Uuid,
-    id: Uuid,
-    assignee: Option<ActorName<'_>>,
-    at: &str,
-) -> rusqlite::Result<()> {
-    tx.query_row(
-        "UPDATE issues SET assignee = ?3, assignee_prefix_len = ?4,
-         claimed_at = CASE WHEN ?3 IS NOT NULL THEN ?5 END, updated_at = ?5
-         WHERE project_id = ?1 AND id = ?2 RETURNING id",
-        params![
-            project,
-            id,
-            assignee.map(|a| a.full),
-            assignee.and_then(|a| a.prefix_len),
-            at
-        ],
-        |_| Ok(()),
-    )
-}
-
-pub(crate) fn touch_issue(
-    tx: &Transaction<'_>,
-    project: Uuid,
-    id: Uuid,
-    at: &str,
-) -> rusqlite::Result<()> {
-    tx.query_row(
-        "UPDATE issues SET updated_at = ?3 WHERE project_id = ?1 AND id = ?2 RETURNING id",
-        params![project, id, at],
-        |_| Ok(()),
-    )
 }

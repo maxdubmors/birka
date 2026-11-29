@@ -1,5 +1,23 @@
 use std::{fs, io, path::Path};
 
+use serde_json::json;
+
+use super::StoredEvent;
+
+#[test]
+fn issue_edits_round_trip_the_stored_payload_with_and_without_labels() -> serde_json::Result<()> {
+    let id = "013d0180-7ac1-7000-8000-000000000001";
+    for payload in [
+        json!({"kind": "issue_edited", "id": id, "title": "Revised", "body": null}),
+        json!({"kind": "issue_edited", "id": id, "title": null, "body": null,
+               "labels": {"add": ["Bug"], "remove": []}}),
+    ] {
+        let stored: StoredEvent = serde_json::from_value(payload.clone())?;
+        assert_eq!(serde_json::to_value(stored)?, payload);
+    }
+    Ok(())
+}
+
 /// SQL that reads JSON from `events.payload` hard-codes the stored field
 /// names, so renaming a field or adding an event kind silently changes its
 /// results. Typed `Event` matches fail to compile instead.

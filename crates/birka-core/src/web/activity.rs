@@ -2,7 +2,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::{ActorView, markdown::Markdown};
-use crate::{CloseReason, HistoryKind, IssueEdit, LabelChanges, Result, history::issue_history};
+use crate::{CloseReason, HistoryKind, LabelChanges, Result, history::issue_history};
 
 #[derive(Serialize)]
 pub(super) struct ActivityEntry {
@@ -72,11 +72,10 @@ pub(super) fn read(md: &Markdown<'_>, id: Uuid) -> Result<Vec<ActivityEntry>> {
                 labels,
                 ..
             } => {
-                let revision =
-                    IssueEdit::changes_revision(title.as_deref(), body.as_deref()).then(|| {
-                        revision += 1;
-                        revision
-                    });
+                let revision = event.changes_revision.then(|| {
+                    revision += 1;
+                    revision
+                });
                 Detail::Edited {
                     title,
                     body_changed: body.is_some(),

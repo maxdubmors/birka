@@ -5,11 +5,11 @@ use uuid::Uuid;
 
 use super::{
     Blocker, ChildIssue, ExternalRef, IssueFields, IssueKey, IssueRef, IssueSelector,
-    external_ref::edit_external_refs, issue_state, not_found,
+    external_ref::edit_external_refs, issue_state,
 };
 use crate::{
     ActorName, Error, ErrorCode, Result,
-    event::{Event, EventWriter},
+    event::{Event, EventWriter, last_position},
     project::project_by_name,
 };
 
@@ -99,14 +99,6 @@ pub enum MoveTo {
     Last,
 }
 
-fn other_project() -> Error {
-    Error::new(
-        ErrorCode::Invalid,
-        "Related Issues must belong to the same Project.",
-    )
-    .with_hint("Check the selected Project with birka project current and pass an Issue from it.")
-}
-
 pub(super) fn related_id(
     conn: &Connection,
     project: Uuid,
@@ -115,7 +107,7 @@ pub(super) fn related_id(
     if let Some(name) = &reference.qualifier
         && project_by_name(conn, name)?.id != project
     {
-        return Err(other_project());
+        return Err(Error::other_project());
     }
     match reference.key {
         IssueKey::Id(id) => {
@@ -124,9 +116,9 @@ pub(super) fn related_id(
                     r.get(0)
                 })
                 .optional()?
-                .ok_or_else(not_found)?;
+                .ok_or_else(Error::not_found)?;
             if owner != project {
-                return Err(other_project());
+                return Err(Error::other_project());
             }
             Ok(id)
         }
@@ -137,7 +129,7 @@ pub(super) fn related_id(
                 |r| r.get(0),
             )
             .optional()?
-            .ok_or_else(not_found),
+            .ok_or_else(Error::not_found),
     }
 }
 
@@ -160,14 +152,6 @@ pub(super) fn children(conn: &Connection, parent: Uuid) -> rusqlite::Result<Vec<
         })
     })?
     .collect()
-}
-
-pub(crate) fn last_position(conn: &Connection, parent: Uuid) -> rusqlite::Result<i64> {
-    conn.query_row(
-        "SELECT COALESCE(MAX(position), 0) FROM issues WHERE parent_id = ?1",
-        [parent],
-        |r| r.get(0),
-    )
 }
 
 pub(super) fn move_child(
@@ -233,136 +217,6 @@ pub(crate) fn record_position(
         })?;
     }
     Ok(())
-}
-
-enum Edge {
-    Parent,
-    Blocker,
-}
-
-impl Edge {
-    /// Check persisted UUIDs on the common path for new events and Store rebuild.
-    fn validate(&self, tx: &Transaction<'_>, project: Uuid, id: Uuid, target: Uuid) -> Result<()> {
-        let (next, message, hint) = match self {
-            Self::Parent => (
-                "SELECT i.parent_id FROM issues i JOIN reachable r ON i.id = r.id WHERE i.parent_id IS NOT NULL",
-                "This parent would create a cycle.",
-                "Choose a --parent outside this Issue's subtree.",
-            ),
-            Self::Blocker => (
-                "SELECT b.blocker_id FROM issue_blockers b JOIN reachable r ON b.issue_id = r.id",
-                "This blocker would create a cycle.",
-                "Use birka view <number> to choose a blocker that does not depend on this Issue.",
-            ),
-        };
-        let sql = format!("WITH RECURSIVE reachable(id) AS (VALUES (?1) UNION {next})
-            SELECT s.project_id = ?3 AND t.project_id = ?3, EXISTS(SELECT 1 FROM reachable WHERE id = ?2)
-            FROM issues s JOIN issues t ON t.id = ?1 WHERE s.id = ?2");
-        let (local, cycle): (bool, bool) = tx
-            .prepare_cached(&sql)?
-            .query_row(params![target, id, project], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?
-            .ok_or_else(not_found)?;
-        if !local {
-            return Err(other_project());
-        }
-        if cycle {
-            return Err(Error::new(ErrorCode::Invalid, message).with_hint(hint));
-        }
-        Ok(())
-    }
-}
-
-pub(crate) fn apply_blocker(
-    tx: &Transaction<'_>,
-    project: Uuid,
-    id: Uuid,
-    blocker: Uuid,
-) -> Result<()> {
-    Edge::Blocker.validate(tx, project, id, blocker)?;
-    tx.execute(
-        "INSERT INTO issue_blockers (issue_id, blocker_id) VALUES (?1, ?2)",
-        params![id, blocker],
-    )?;
-    Ok(())
-}
-
-pub(crate) fn apply_parent(
-    tx: &Transaction<'_>,
-    project: Uuid,
-    id: Uuid,
-    parent: Option<Uuid>,
-    at: &str,
-) -> Result<()> {
-    let (old_parent, old_position): (Option<Uuid>, Option<i64>) = tx.query_row(
-        "SELECT parent_id, position FROM issues WHERE id = ?1 AND project_id = ?2",
-        params![id, project],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if old_parent == parent {
-        return Ok(());
-    }
-    let placement = if let Some(parent) = parent {
-        Edge::Parent.validate(tx, project, id, parent)?;
-        Some((parent, last_position(tx, parent)? + 1))
-    } else {
-        None
-    };
-    tx.execute(
-        "UPDATE issues SET position = position - 1 WHERE parent_id = ?1 AND position > ?2",
-        params![old_parent, old_position],
-    )?;
-    write_placement(tx, project, id, placement, at)?;
-    Ok(())
-}
-
-pub(crate) fn apply_move(
-    tx: &Transaction<'_>,
-    project: Uuid,
-    id: Uuid,
-    parent: Uuid,
-    position: i64,
-    at: &str,
-) -> Result<()> {
-    let previous: Option<i64> = tx
-        .query_row(
-            "SELECT position FROM issues WHERE id = ?1 AND project_id = ?2 AND parent_id = ?3
-            AND ?4 BETWEEN 1 AND (SELECT MAX(position) FROM issues WHERE parent_id = ?3)",
-            params![id, project, parent, position],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(previous) = previous else {
-        return Err(Error::new(
-            ErrorCode::Invalid,
-            "The move is outside this Issue's sibling order.",
-        )
-        .with_hint("Check the parent's children with birka view <number>."));
-    };
-    // Only siblings between the old and new slots shift, one position each.
-    tx.execute(
-        "UPDATE issues SET position = position + CASE WHEN ?3 < ?4 THEN -1 ELSE 1 END
-         WHERE parent_id = ?1 AND id != ?2 AND position BETWEEN MIN(?3, ?4) AND MAX(?3, ?4)",
-        params![parent, id, previous, position],
-    )?;
-    write_placement(tx, project, id, Some((parent, position)), at)?;
-    Ok(())
-}
-
-fn write_placement(
-    tx: &Transaction<'_>,
-    project: Uuid,
-    id: Uuid,
-    placement: Option<(Uuid, i64)>,
-    at: &str,
-) -> rusqlite::Result<()> {
-    let (parent, position) = placement.unzip();
-    tx.query_row(
-        "UPDATE issues SET parent_id = ?3, position = ?4, updated_at = ?5
-         WHERE project_id = ?1 AND id = ?2 RETURNING id",
-        params![project, id, parent, position, at],
-        |_| Ok(()),
-    )
 }
 
 pub(super) fn blockers(conn: &Connection, issue: Uuid) -> rusqlite::Result<(Vec<Blocker>, u64)> {

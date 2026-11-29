@@ -11,12 +11,15 @@ field-leak birka_core::import::snapshot::SnapshotIssue::created_at
 field-leak birka_core::import::snapshot::SnapshotIssue::labels
 field-leak birka_core::issue::IssueFields::assignee
 field-leak birka_core::issue::IssueFields::close_reason
+field-leak birka_core::issue::IssueFields::external_refs
 field-leak birka_core::issue::IssueFields::parent
 
-# Debt in the core: the event log knows the projections it replays into.
+# Commands check blocker membership in the same transaction that records the event.
+field-leak birka_core::event::EventWriter::tx
+
+# The stored payload shares types with issue and label. Issue commands also live on Store.
 # https://github.com/maxdubmors/birka/issues/85
 module-cycle birka_core::event,birka_core::issue,birka_core::label,birka_core::project,birka_core::store
-tangle birka_core::event::Event,birka_core::event::EventWriter,birka_core::event::StoredEvent,birka_core::issue::Blocker,birka_core::issue::ChildIssue,birka_core::issue::Issue,birka_core::issue::IssueEdit,birka_core::issue::IssueFields,birka_core::issue::IssueKey,birka_core::issue::IssueRef,birka_core::issue::IssueSelector,birka_core::issue::claim::AssigneeChange,birka_core::issue::external_ref::edit_external_refs,birka_core::issue::relations::RelationEdit,birka_core::issue::relations::blockers,birka_core::issue::relations::children,birka_core::issue::relations::edit_blockers,birka_core::issue::relations::related_id
 tangle birka_core::issue::IssueTarget,birka_core::store::Store
 shallow-module birka_core::issue
 
