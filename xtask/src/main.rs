@@ -3,6 +3,7 @@ mod deslop;
 mod exports;
 mod github;
 mod payload;
+mod visibility;
 
 use std::{
     collections::BTreeSet,
@@ -63,6 +64,13 @@ struct Package {
     name: String,
     dir: PathBuf,
     deps: Vec<String>,
+    targets: Vec<CargoTarget>,
+}
+
+struct CargoTarget {
+    name: String,
+    kind: String,
+    source: PathBuf,
 }
 
 /// Lists workspace packages with their directories and declared dependencies.
@@ -87,6 +95,23 @@ fn packages(root: &Path) -> Option<Vec<Package>> {
                     .iter()
                     .filter_map(|dep| text(dep, "name"))
                     .collect(),
+                targets: package
+                    .get("targets")?
+                    .as_array()?
+                    .iter()
+                    .map(|target| {
+                        Some(CargoTarget {
+                            name: text(target, "name")?,
+                            kind: target
+                                .get("kind")?
+                                .as_array()?
+                                .first()?
+                                .as_str()?
+                                .to_owned(),
+                            source: text(target, "src_path")?.into(),
+                        })
+                    })
+                    .collect::<Option<_>>()?,
             })
         })
         .collect()
@@ -335,7 +360,15 @@ fn release_knobs(root: &Path) -> io::Result<()> {
 }
 
 fn git(root: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
-    let output = Command::new("git").args(args).current_dir(root).output()?;
+    git_with_index(root, args, None)
+}
+
+fn git_with_index(root: &Path, args: &[&str], index: Option<&Path>) -> io::Result<Vec<u8>> {
+    let mut command = Command::new("git");
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    let output = command.args(args).current_dir(root).output()?;
     if output.status.success() {
         Ok(output.stdout)
     } else {
@@ -549,6 +582,8 @@ fn main() -> ExitCode {
             .and_then(|()| web_ci(&root)),
         ["deslop"] => deslop::check(&root),
         ["deslop", "--update"] => deslop::update(&root),
+        ["visibility"] => visibility::run("origin/main"),
+        ["visibility", base] => visibility::run(base),
         ["install-hooks"] => install_hooks(&root),
         ["schema"] => contract::write_schemas(&root),
         ["check-contract", base] => contract::check(&root, base),
@@ -561,16 +596,22 @@ fn main() -> ExitCode {
         ["record-github"] => github::record(&root),
         _ => {
             eprintln!(
-                "Usage: cargo xtask <check|ci|deslop [--update]|install-hooks|schema|check-contract BASE|linux-check|release-knobs|mutants [base]|base-bin [base]|record-github>"
+                "Usage: cargo xtask <check|ci|deslop [--update]|visibility [base]|install-hooks|schema|check-contract BASE|linux-check|release-knobs|mutants [base]|base-bin [base]|record-github>"
             );
             return ExitCode::from(2);
         }
     };
     // A last line with the verdict survives `| tail` and needs no `echo $?`.
-    let command = args.unwrap_or_default().join(" ");
+    let command = match args.as_deref() {
+        Some(["visibility", ..]) => "visibility".to_owned(),
+        _ => args.unwrap_or_default().join(" "),
+    };
     match result {
         Ok(()) => {
             eprintln!("xtask {command}: ok");
+            ExitCode::SUCCESS
+        }
+        Err(error) if command == "visibility" && error.kind() == io::ErrorKind::BrokenPipe => {
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -649,7 +690,13 @@ mod tests {
         let deps: BTreeSet<_> = xtask.into_iter().flat_map(|p| &p.deps).collect();
         assert_eq!(
             deps,
-            BTreeSet::from([&"birka-testkit".into(), &"serde_json".into()])
+            BTreeSet::from([
+                &"birka-testkit".into(),
+                &"proc-macro2".into(),
+                &"serde_json".into(),
+                &"syn".into(),
+                &"tempfile".into(),
+            ])
         );
         Ok(())
     }
@@ -659,6 +706,7 @@ mod tests {
             name: name.into(),
             dir: Path::new("/ws").join(dir),
             deps: deps.iter().map(|&dep| dep.into()).collect(),
+            targets: Vec::new(),
         }
     }
 
