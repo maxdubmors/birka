@@ -9,7 +9,6 @@ field-leak birka_core::import::snapshot::SnapshotIssue::closed_at
 field-leak birka_core::import::snapshot::SnapshotIssue::comments
 field-leak birka_core::import::snapshot::SnapshotIssue::created_at
 field-leak birka_core::import::snapshot::SnapshotIssue::labels
-field-leak birka_core::issue::IssueFields::assignee
 field-leak birka_core::issue::IssueFields::close_reason
 field-leak birka_core::issue::IssueFields::external_refs
 field-leak birka_core::issue::IssueFields::parent
@@ -17,13 +16,10 @@ field-leak birka_core::issue::IssueFields::parent
 # Commands read Label names and blocker membership in the transaction that records their event.
 field-leak birka_core::event::EventWriter::tx
 
-# The Issue read model is under review in https://github.com/maxdubmors/birka/issues/93.
-shallow-module birka_core::issue
-
-# A parent and its child module that call each other; not reviewed yet.
+# A parent and its child module that call each other; under review in https://github.com/maxdubmors/birka/issues/98.
 tangle birka::import::github::Issue,birka::import::github::duplicate::comment
 tangle birka::import::scratch::SourceFile,birka::import::scratch::Tickets,birka::import::scratch::markdown::Document,birka::import::scratch::markdown::blocker,birka::import::scratch::markdown::blockers,birka::import::scratch::markdown::parse
 tangle birka_core::config::Config,birka_core::config::parse::Input,birka_core::config::parse::merge
 
-# The flat module list of the core; not reviewed yet.
+# The flat module list of the core; under review in https://github.com/maxdubmors/birka/issues/98.
 wide-directory crates/birka-core/src/

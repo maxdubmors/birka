@@ -10,8 +10,8 @@ use uuid::Uuid;
 use super::{ActorView, FilterOptions, IssueLink};
 use crate::{
     LabelFilter, ListFilters, Result,
-    issue::{bind, json_column},
     label::find_label,
+    sql::{bind, json_column},
 };
 
 #[derive(Debug, Clone, Copy)]

@@ -8,7 +8,7 @@ use super::{
     list::{ChildCount, GroupKind, tree_rows},
     markdown::Markdown,
 };
-use crate::{ExternalRef, ListFilters, ListState, Result, issue::IssueKey};
+use crate::{ExternalRef, ListFilters, ListState, Result, issue::find_numbered};
 
 #[cfg(test)]
 mod tests;
@@ -95,7 +95,7 @@ impl IssuePanel {
         let Some(project) = project else {
             return Ok(Self { issue: None });
         };
-        let Some(fields) = IssueKey::Number(number).find(tx, project)? else {
+        let Some(fields) = find_numbered(tx, project, number)?.map(|issue| issue.fields) else {
             return Ok(Self { issue: None });
         };
         let assignee = fields.assignee_name().map(ActorView::from);

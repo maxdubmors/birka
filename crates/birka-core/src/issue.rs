@@ -2,7 +2,6 @@ use std::{path::Path, str::FromStr};
 
 use rusqlite::{
     Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior, params,
-    types::Value,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -23,31 +22,14 @@ pub use claim::{AssigneeChange, ClaimTarget};
 pub use list::{AssigneeFilter, LabelFilter, ListFilters, ListQuery, ListState, ListedIssue};
 pub use relations::{MoveTo, ParentChange, RelationEdit};
 
+use crate::sql::json_column;
+
 const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number,
     (SELECT json_group_array(l.name ORDER BY l.name_key) FROM issue_labels il
      JOIN labels l USING (project_id, name_key) WHERE il.issue_id = i.id) AS labels,
     (SELECT json_group_array(json_object('system', system, 'key', key, 'url', url) ORDER BY system, key)
      FROM external_refs WHERE issue_id = i.id) AS external_refs
     FROM issues i LEFT JOIN issues p ON p.id = i.parent_id WHERE i.project_id = ?1";
-
-pub(crate) fn bind(values: &mut Vec<Value>, value: Value) -> String {
-    values.push(value);
-    format!("?{}", values.len())
-}
-
-pub(crate) fn json_column<T: serde::de::DeserializeOwned>(
-    row: &Row<'_>,
-    name: &str,
-) -> rusqlite::Result<T> {
-    let text: String = row.get(name)?;
-    serde_json::from_str(&text).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(
-            row.as_ref().column_index(name).unwrap_or_default(),
-            rusqlite::types::Type::Text,
-            e.into(),
-        )
-    })
-}
 
 fn issue_state(open: bool) -> &'static str {
     if open { "open" } else { "closed" }
@@ -239,13 +221,15 @@ impl IssueFields {
         Ok(Issue {
             children: relations::children(conn, self.id)?,
             comments: comments(conn, self.id)?,
-            fields: self.with_blockers(conn)?,
+            fields: self,
         })
     }
 
-    fn with_blockers(mut self, conn: &Connection) -> rusqlite::Result<Self> {
-        (self.blocked_by, self.open_blockers) = relations::blockers(conn, self.id)?;
-        Ok(self)
+    /// Reads a row of `PROJECT_ISSUES` with its blockers.
+    fn read(conn: &Connection, row: &Row<'_>) -> rusqlite::Result<Self> {
+        let mut fields = Self::from_row(row)?;
+        (fields.blocked_by, fields.open_blockers) = relations::blockers(conn, fields.id)?;
+        Ok(fields)
     }
 
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
@@ -281,7 +265,7 @@ impl IssueFields {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum IssueKey {
+enum IssueKey {
     Id(Uuid),
     Number(i64),
 }
@@ -294,6 +278,7 @@ pub struct IssueSelector {
 }
 
 /// An Issue reference scoped to a particular Project, even if its binding changes.
+#[derive(Clone)]
 pub struct IssueTarget {
     pub(crate) project: Uuid,
     key: IssueKey,
@@ -315,12 +300,13 @@ impl IssueTarget {
         })
     }
 
-    fn lookup(&self, conn: &Connection) -> Result<Issue> {
-        Ok(self.key.lookup(conn, self.project)?.with_details(conn)?)
-    }
-
-    pub(crate) fn id(&self, conn: &Connection) -> Result<Uuid> {
-        Ok(self.key.lookup(conn, self.project)?.id)
+    /// Reads the complete Issue in the snapshot of `conn`.
+    pub(crate) fn read(&self, conn: &Connection) -> Result<Issue> {
+        let fields = self
+            .key
+            .find(conn, self.project)?
+            .ok_or_else(Error::not_found)?;
+        Ok(fields.with_details(conn)?)
     }
 }
 
@@ -359,23 +345,29 @@ impl FromStr for IssueSelector {
     }
 }
 
-impl IssueKey {
-    fn lookup(&self, conn: &Connection, project: Uuid) -> Result<IssueFields> {
-        self.find(conn, project)?.ok_or_else(Error::not_found)
-    }
+/// Reads the Issue with this number for the web panel, or None if the Project has none.
+pub(crate) fn find_numbered(
+    conn: &Connection,
+    project: Uuid,
+    number: i64,
+) -> Result<Option<Issue>> {
+    Ok(IssueKey::Number(number)
+        .find(conn, project)?
+        .map(|fields| fields.with_details(conn))
+        .transpose()?)
+}
 
-    pub(crate) fn find(
-        &self,
-        conn: &Connection,
-        project: Uuid,
-    ) -> rusqlite::Result<Option<IssueFields>> {
+impl IssueKey {
+    fn find(&self, conn: &Connection, project: Uuid) -> rusqlite::Result<Option<IssueFields>> {
         let (column, value): (_, &dyn ToSql) = match self {
             Self::Id(id) => ("id", id),
             Self::Number(number) => ("number", number),
         };
         let sql = format!("{PROJECT_ISSUES} AND i.{column} = ?2");
-        conn.query_row(&sql, params![project, value], IssueFields::from_row)
-            .optional()
+        conn.query_row(&sql, params![project, value], |row| {
+            IssueFields::read(conn, row)
+        })
+        .optional()
     }
 }
 
@@ -520,13 +512,14 @@ impl Store {
     ///
     /// # Errors
     /// Returns an error if the projection cannot be read.
+    #[cfg(test)]
     pub fn issues(&self, project: Uuid) -> Result<Vec<Issue>> {
         let mut select = self
             .conn
             .prepare(&format!("{PROJECT_ISSUES} ORDER BY i.number"))?;
         Ok(select
             .query_map([project], |row| {
-                IssueFields::from_row(row)?.with_details(&self.conn)
+                IssueFields::read(&self.conn, row)?.with_details(&self.conn)
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
@@ -562,19 +555,21 @@ impl Store {
     ) -> Result<Issue> {
         let actor = actor.into();
         validate_title(&title)?;
-        let tx = self.transaction(TransactionBehavior::Immediate)?;
-        let number = next_issue_number(max_issue_number(&tx, project)?)?;
-        let id = Uuid::now_v7();
-        IssueRef { id, number }.record_creation(
-            EventWriter::live(&tx, project, actor),
-            title,
-            body,
-            labels,
-        )?;
-        relations.record(&tx, project, actor, id, None)?;
-        let issue = IssueKey::Id(id).lookup(&tx, project)?.with_details(&tx)?;
-        tx.commit()?;
-        Ok(issue)
+        self.write_issue(|tx| {
+            let number = next_issue_number(max_issue_number(tx, project)?)?;
+            let id = Uuid::now_v7();
+            IssueRef { id, number }.record_creation(
+                EventWriter::live(tx, project, actor),
+                title,
+                body,
+                labels,
+            )?;
+            relations.record(tx, project, actor, id, None)?;
+            Ok(IssueTarget {
+                project,
+                key: IssueKey::Id(id),
+            })
+        })
     }
 
     /// Reads an Issue. A Project-qualified number selects its own Project.
@@ -605,7 +600,7 @@ impl Store {
     /// Returns an error if the Issue is missing or the Store cannot be read.
     pub fn read_issue(&self, target: &IssueTarget) -> Result<Issue> {
         let tx = self.transaction(TransactionBehavior::Deferred)?;
-        target.lookup(&tx)
+        target.read(&tx)
     }
 
     /// Applies a change and returns the resulting Issue under the same write lock.
@@ -619,11 +614,23 @@ impl Store {
         actor: impl Into<ActorName<'a>>,
         change: IssueChange,
     ) -> Result<Issue> {
+        self.write_issue(|tx| {
+            let issue = target.read(tx)?;
+            change.record(tx, target.project, &issue, actor.into())?;
+            Ok(target.clone())
+        })
+    }
+
+    /// Runs `write` under the write lock and returns the Issue it names, read
+    /// after its events in the same transaction. `write` must not commit: an
+    /// error from it or from the read rolls the whole operation back.
+    fn write_issue(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<IssueTarget>,
+    ) -> Result<Issue> {
         let tx = self.transaction(TransactionBehavior::Immediate)?;
-        let issue = target.key.lookup(&tx, target.project)?;
-        change.record(&tx, target.project, &issue, actor.into())?;
-        let result = target.lookup(&tx)?;
+        let issue = write(&tx)?.read(&tx)?;
         tx.commit()?;
-        Ok(result)
+        Ok(issue)
     }
 }

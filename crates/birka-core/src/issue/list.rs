@@ -139,7 +139,7 @@ impl Store {
 impl ListFilters {
     /// Appends ` AND …` predicates on the Issue aliased as `i`, binding their values after `values`.
     pub(crate) fn conditions(&self, values: &mut Vec<Value>) -> String {
-        let mut bind = |value| super::bind(values, value);
+        let mut bind = |value| crate::sql::bind(values, value);
         let mut filters = vec![self.state.condition().to_owned()];
         match &self.labels {
             LabelFilter::Unlabeled => filters
@@ -200,7 +200,7 @@ impl ListQuery {
         }
         let mut values = vec![Value::from(project)];
         let mut filters = vec![self.filters.conditions(&mut values)];
-        let mut bind = |value| super::bind(&mut values, value);
+        let mut bind = |value| crate::sql::bind(&mut values, value);
         if let Some(blocked) = self.blocked {
             filters.push(format!(
                 " AND {}EXISTS (SELECT 1 FROM blocker_states b WHERE b.issue_id = i.id AND b.is_open)",
@@ -225,7 +225,7 @@ impl ListQuery {
         let mut select = tx.prepare(&sql)?;
         Ok(select
             .query_map(params_from_iter(values), |row| {
-                let fields = IssueFields::from_row(row)?.with_blockers(tx)?;
+                let fields = IssueFields::read(tx, row)?;
                 Ok(ListedIssue {
                     comments: self.comments.then(|| comments(tx, fields.id)).transpose()?,
                     fields,

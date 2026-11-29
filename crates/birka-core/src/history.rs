@@ -285,7 +285,7 @@ impl Store {
         match query {
             HistoryQuery::Issue(reference) => {
                 let target = IssueTarget::resolve(&tx, cwd, project, reference, &self.root_rules)?;
-                issue_history(&tx, target.id(&tx)?)
+                issue_history(&tx, target.read(&tx)?.id)
             }
             HistoryQuery::ProjectSince(seq) => {
                 let selected = ProjectOverride::select(project, None);
