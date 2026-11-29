@@ -2,6 +2,10 @@
 name = "birka-core"
 version.workspace = true
 edition.workspace = true
+description = "Store and Issue model for the birka local tracker"
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
 
 [dependencies]
 ammonia.workspace = true

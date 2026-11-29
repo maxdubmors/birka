@@ -1,0 +1,22 @@
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.33.0"
+hosting = ["github"]
+ci = ["github"]
+# release.yml tests the actual archives before granting any publisher a write token.
+allow-dirty = ["ci"]
+targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+unix-archive = ".tar.xz"
+source-tarball = false
+precise-builds = true
+installers = ["shell", "homebrew"]
+install-path = ["$BIRKA_INSTALL_DIR/", "~/.local/bin"]
+tap = "maxdubmors/homebrew-tap"
+publish-jobs = ["homebrew"]
+
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
+x86_64-unknown-linux-musl = "ubuntu-24.04"
+aarch64-unknown-linux-musl = "ubuntu-24.04-arm"

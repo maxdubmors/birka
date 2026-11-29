@@ -5,6 +5,18 @@
 # Reads GH_REPO, GITHUB_SERVER_URL, GITHUB_RUN_ID, GITHUB_SHA and the optional FAILED_SEED.
 set -euo pipefail
 
+# Use the Issues API directly so a newly opened blocker does not wait for search indexing.
+issues=$(gh api --paginate 'repos/{owner}/{repo}/issues?state=open&per_page=100' \
+    --jq '.[] | select(.title == "nightly red" and (.pull_request | not)) | .number')
+issue=${issues%%$'\n'*}
+if [[ ${1:-} == --check ]]; then
+    if [[ -n $issue ]]; then
+        echo "Release blocked by nightly red #$issue" >&2
+        exit 1
+    fi
+    exit 0
+fi
+
 body=$(mktemp)
 trap 'rm -f "$body"' EXIT
 cat > "$body" <<EOF
@@ -31,10 +43,6 @@ BIRKA_STRESS_SEED=$FAILED_SEED cargo test --locked -p birka --features nightly-t
 \`\`\`
 EOF
 fi
-
-# Search hides pull requests; the filter drops titles that only contain the phrase.
-issue=$(gh issue list --state open --search 'in:title "nightly red"' --json number,title \
-    --jq 'map(select(.title == "nightly red"))[0].number // empty')
 
 if [[ ${NIGHTLY_RED_DRY_RUN:-} == 1 ]]; then
     echo "Dry run: a red night would ${issue:+comment on #$issue}${issue:-open nightly red} with:"

@@ -1,0 +1,20 @@
+pkgname=birka-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Local Issue tracker for parallel agent sessions (release binary)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/maxdubmors/birka'
+license=('MIT OR Apache-2.0')
+provides=("birka=$pkgver")
+conflicts=('birka')
+_release="$url/releases/download/v$pkgver"
+source_x86_64=("birka-$pkgver-x86_64.tar.xz::$_release/birka-x86_64-unknown-linux-musl.tar.xz")
+source_aarch64=("birka-$pkgver-aarch64.tar.xz::$_release/birka-aarch64-unknown-linux-musl.tar.xz")
+sha256sums_x86_64=('@X86_64_SHA256@')
+sha256sums_aarch64=('@AARCH64_SHA256@')
+
+package() {
+    cd "birka-$CARCH-unknown-linux-musl"
+    install -Dm755 birka "$pkgdir/usr/bin/birka"
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE-MIT LICENSE-APACHE
+}

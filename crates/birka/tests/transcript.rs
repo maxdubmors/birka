@@ -185,6 +185,11 @@ fn main() -> ExitCode {
     }
     let trials = vec![
         Trial::test("cli_transcripts", || cli_transcripts().map_err(Into::into)),
+        Trial::test("wayfinder", || {
+            let case = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cmd/wayfinder.md");
+            run_case(&case)?;
+            Ok(())
+        }),
         Trial::test("adapter_example_coverage", || {
             adapter::check_coverage().map_err(Into::into)
         }),

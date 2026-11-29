@@ -1,0 +1,47 @@
+name: Release-plz
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# The release app's token, unlike GITHUB_TOKEN, starts workflows. The release
+# PR then runs the checks that main requires, and the tag starts release.yml.
+jobs:
+  release-pr:
+    runs-on: ubuntu-latest
+    concurrency: release-plz-pr
+    steps:
+      - &token
+        id: token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      - &checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - &rust
+        uses: dtolnay/rust-toolchain@stable
+      - uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+          version: 0.4.3
+        env:
+          GITHUB_TOKEN: ${{ steps.token.outputs.token }}
+
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - *token
+      - *checkout
+      - *rust
+      - uses: release-plz/action@v0.5
+        with:
+          command: release
+          version: 0.4.3
+        env:
+          GITHUB_TOKEN: ${{ steps.token.outputs.token }}

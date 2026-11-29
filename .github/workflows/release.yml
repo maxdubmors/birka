@@ -1,0 +1,230 @@
+name: Release
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'release-test-*']
+  pull_request:
+    paths:
+      - .github/workflows/release*.yml
+      - dist-workspace.toml
+      - release-plz.toml
+      - Cargo.toml
+      - crates/birka/Cargo.toml
+      - crates/birka/build.rs
+      - crates/birka/web-ui.sha256
+      - packaging/**
+      - scripts/*release*.sh
+      - scripts/publish-crates.sh
+      - scripts/publish-homebrew.sh
+      - scripts/nightly-red.sh
+      - scripts/tests/test_release.py
+      - scripts/prepare-aur.sh
+
+permissions:
+  contents: read
+  issues: read
+defaults:
+  run:
+    shell: bash
+concurrency:
+  group: release-${{ startsWith(github.ref, 'refs/tags/v') && 'public-channels' || github.ref }}
+  queue: max
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - &rust
+        uses: dtolnay/rust-toolchain@stable
+      - &dist
+        name: Install dist
+        run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-installer.sh | sh
+      - id: plan
+        run: bash scripts/plan-release.sh >> "$GITHUB_OUTPUT"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - working-directory: web
+        run: bun install --frozen-lockfile && bun run build && git diff --exit-code -- ../crates/birka/web-ui.sha256
+      # Cargo counts the ignored, freshly built web-dist as dirty package input.
+      - run: cargo package --locked --allow-dirty --no-verify -p birka-core -p birka
+      - run: bash scripts/test-release-crate.sh "$VERSION"
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: crates
+          path: target/package/*.crate
+          if-no-files-found: error
+
+  archive:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.package.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.targets[0] }}
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - *checkout
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets[0] }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - *dist
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - &crates
+        uses: actions/download-artifact@v6
+        with:
+          name: crates
+          path: target/candidates
+      - name: Build with the packaged web UI
+        run: |
+          tar -xzf "target/candidates/birka-$VERSION.crate" -C crates/birka --strip-components=1 "birka-$VERSION/web-dist"
+          dist build --artifacts=local --target="$TARGET" -o json > "$RUNNER_TEMP/manifest.json"
+          cp "$RUNNER_TEMP/manifest.json" "target/distrib/$TARGET-dist-manifest.json"
+      - run: bash scripts/test-release-archive.sh "$TARGET" "$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archive-${{ matrix.targets[0] }}
+          path: |
+            target/distrib/*.tar.xz
+            target/distrib/*.sha256
+            target/distrib/*-dist-manifest.json
+          if-no-files-found: error
+
+  installers:
+    needs: [package, archive]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - *checkout
+      - *rust
+      - *dist
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: target/distrib
+      - uses: actions/download-artifact@v6
+        with:
+          name: crates
+          path: target/package
+      - run: bash scripts/build-release-installers.sh "$VERSION"
+      - if: ${{ !cancelled() }}
+        run: bash scripts/prepare-aur.sh "$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: |
+            target/distrib/*.tar.xz
+            target/distrib/*.sha256
+            target/distrib/sha256.sum
+            target/distrib/birka-installer.sh
+            target/distrib/birka.rb
+            target/distrib/dist-manifest.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aur
+          path: target/aur/
+          if-no-files-found: error
+
+  publish:
+    needs: [package, installers]
+    if: needs.package.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      issues: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.package.outputs.version }}
+      BOOTSTRAP: ${{ secrets.CARGO_BOOTSTRAP_TOKEN != '' }}
+    steps:
+      - *checkout
+      - *rust
+      - *crates
+      - uses: actions/download-artifact@v6
+        with:
+          name: release-files
+          path: target/release-files
+      # Each publishing job starts with this gate, so a rerun respects a new
+      # nightly red or a newer release.
+      - &channel
+        id: channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check-release-channel.sh >> "$GITHUB_OUTPUT"
+      - id: auth
+        if: env.BOOTSTRAP != 'true'
+        uses: rust-lang/crates-io-auth-action@v1
+      - run: bash scripts/publish-crates.sh "$VERSION"
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_BOOTSTRAP_TOKEN }}
+      - run: bash scripts/publish-release.sh "$GITHUB_REF_NAME" "$LATEST"
+        env:
+          LATEST: ${{ steps.channel.outputs.latest }}
+
+  homebrew:
+    needs: publish
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *channel
+      - id: token
+        if: steps.channel.outputs.latest == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          repositories: homebrew-tap
+      - if: steps.channel.outputs.latest == 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: maxdubmors/homebrew-tap
+          path: tap
+          token: ${{ steps.token.outputs.token }}
+      - if: steps.channel.outputs.latest == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-homebrew.sh tap
+
+  aur:
+    needs: publish
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [birka, birka-bin]
+    steps:
+      - *checkout
+      - *channel
+      - uses: actions/download-artifact@v6
+        if: steps.channel.outputs.latest == 'true'
+        with:
+          name: aur
+          path: aur
+      - uses: KSXGitHub/github-actions-deploy-aur@084b0d9b15415bf9cdb65d44dad1efe37a354050 # v4.2.0
+        if: steps.channel.outputs.latest == 'true'
+        with:
+          pkgname: ${{ matrix.package }}
+          pkgbuild: aur/${{ matrix.package }}/PKGBUILD
+          commit_username: maxdubmors
+          commit_email: maxdubmors@users.noreply.github.com
+          commit_message: Update to ${{ github.ref_name }}
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
