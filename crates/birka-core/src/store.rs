@@ -9,7 +9,10 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, functions::Function
 use serde::{Serialize, Serializer};
 use unicase::UniCase;
 
-use crate::{Error, ErrorCode, Result, config::RootRule, event::Event, filesystem::Filesystem};
+use crate::{Error, ErrorCode, Result, config::RootRule, event::Event};
+
+mod filesystem;
+use filesystem::Filesystem;
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct StoreInfo {
@@ -100,12 +103,7 @@ impl Store {
     /// # Errors
     /// Returns the same errors as [`Self::open`].
     pub fn open_with_roots(dir: &Path, rules: Vec<RootRule>) -> Result<Self> {
-        Self::open_with(
-            dir,
-            rules,
-            rusqlite::version_number(),
-            crate::filesystem::classify,
-        )
+        Self::open_with(dir, rules, rusqlite::version_number(), filesystem::classify)
     }
 
     fn open_with(
@@ -123,7 +121,7 @@ impl Store {
                 "Run birka version to see the loaded SQLite version and how to update birka.",
             ));
         }
-        let path = crate::filesystem::prepare_store_path(dir, classify_fs)?;
+        let path = filesystem::prepare_store_path(dir, classify_fs)?;
         let mut conn = Connection::open(path)?;
         // SQLite's lower() and NOCASE only fold ASCII. list searches literal Unicode text.
         conn.create_scalar_function(
