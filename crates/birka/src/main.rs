@@ -85,7 +85,7 @@ fn change_issue(
             remove_blocked_by,
         } => {
             let target = resolve(&reference)?;
-            let body = body::read(*body, || Ok(target.read(store)?.fields.body))?;
+            let body = body::read(*body, || Ok(store.read_issue(&target)?.fields.body))?;
             (
                 target,
                 IssueChange::Edit(Box::new(IssueEdit {

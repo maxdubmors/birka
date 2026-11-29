@@ -34,7 +34,7 @@ pub struct RelationEdit {
 
 impl RelationEdit {
     /// Records the changes to existing relations, or attaches them to a new Issue.
-    pub(crate) fn record(
+    pub(super) fn record(
         &self,
         tx: &Transaction<'_>,
         project: Uuid,

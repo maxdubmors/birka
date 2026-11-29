@@ -200,11 +200,11 @@ fn moves_and_reparenting_preserve_sibling_order_across_replay() -> TestResult {
     assert_eq!(child_numbers(&store.view(&cwd, None, "3")?), [5, 2]);
     let detached = store.change_issue(&d, "actor", set_parent(ParentChange::Clear))?;
     assert!(detached.parent.is_none() && detached.position.is_none());
-    assert_eq!(target.read(&store)?.position, Some(1));
+    assert_eq!(store.read_issue(&target)?.position, Some(1));
     assert_eq!(store.rebuild()?, 20);
     assert_eq!(child_numbers(&store.view(&cwd, None, "1")?), [3, 4]);
     assert_eq!(child_numbers(&store.view(&cwd, None, "3")?), [2]);
-    assert_eq!(d.read(&store)?, detached);
+    assert_eq!(store.read_issue(&d)?, detached);
     Ok(())
 }
 
@@ -354,14 +354,14 @@ fn blocker_counts_follow_direct_blockers_through_close_reopen_and_removal() -> T
         )),
         Some((child.id, "Child", "open", 1))
     );
-    let blocked = target.read(&store)?;
+    let blocked = store.read_issue(&target)?;
     assert_eq!(blocked.open_blockers, 1);
     assert_eq!(
         edges(&blocked),
         [(map.id, 1, "closed".into()), (gate.id, 2, "open".into())]
     );
     store.change_issue(&root, "actor", IssueChange::Reopen { comment: None })?;
-    assert_eq!(target.read(&store)?, child);
+    assert_eq!(store.read_issue(&target)?, child);
 
     let remove = edit_relations(RelationEdit {
         remove_blocked_by: vec!["1".into()],
@@ -382,7 +382,7 @@ fn blocker_counts_follow_direct_blockers_through_close_reopen_and_removal() -> T
         Some(ErrorCode::Invalid)
     );
     store.change_issue(&store.issue_target(&cwd, None, "2")?, "actor", close)?;
-    let unblocked = target.read(&store)?;
+    let unblocked = store.read_issue(&target)?;
     assert_eq!(unblocked.open_blockers, 0);
     assert_eq!(edges(&unblocked), [(gate.id, 2, "closed".into())]);
     let add = edit_relations(RelationEdit {
@@ -393,6 +393,6 @@ fn blocker_counts_follow_direct_blockers_through_close_reopen_and_removal() -> T
     assert_eq!(store.change_issue(&target, "actor", add)?, restored);
     assert_eq!(restored.open_blockers, 1);
     assert_eq!(store.rebuild()?, 13);
-    assert_eq!(target.read(&store)?, restored);
+    assert_eq!(store.read_issue(&target)?, restored);
     Ok(())
 }

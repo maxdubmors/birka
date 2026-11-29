@@ -882,7 +882,7 @@ fn rejected_edits_and_retries_preserve_the_last_committed_issue()
             Some(crate::ErrorCode::Invalid)
         );
     }
-    assert_eq!(target.read(&store)?, original);
+    assert_eq!(store.read_issue(&target)?, original);
     let edited = store.change_issue(&target, "writer", edit("Revised", "Final", None))?;
     assert_eq!(edited.revision, 2);
     // Compare the revision even when this caller sends the current text.
@@ -897,7 +897,7 @@ fn rejected_edits_and_retries_preserve_the_last_committed_issue()
         edited
     );
     assert_eq!(store.rebuild()?, 3);
-    assert_eq!(target.read(&store)?, edited);
+    assert_eq!(store.read_issue(&target)?, edited);
     Ok(())
 }
 
@@ -965,7 +965,7 @@ fn a_state_change_records_its_comment_only_when_it_takes_effect()
     assert_eq!(both.comments.len(), 4);
     assert_eq!(store.change_issue(&target, "alice", comment("Done"))?, both);
     assert_eq!(store.rebuild()?, 8);
-    assert_eq!(target.read(&store)?, both);
+    assert_eq!(store.read_issue(&target)?, both);
     Ok(())
 }
 

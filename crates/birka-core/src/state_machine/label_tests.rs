@@ -202,7 +202,7 @@ fn issue_label_edits_are_atomic_and_content_revision_only_tracks_text() -> TestR
             store.change_issue(&target, "writer", rejected),
             ErrorCode::Invalid,
         );
-        assert_eq!(target.read(&store)?, original);
+        assert_eq!(store.read_issue(&target)?, original);
     }
     let revised = store.change_issue(&target, "writer", edit("urgent", "BUG", 1))?;
     assert_eq!(
