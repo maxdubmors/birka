@@ -6,8 +6,8 @@ use std::{collections::BTreeSet, ffi::OsStr, fs, io, path::Path, process::Comman
 
 use crate::{LINUX_TARGET, tool};
 
-/// CI installs the same version: another 0.1.x may word its entries differently.
-const VERSION: &str = "0.1.6";
+/// CI installs the same version: another version may word its entries differently.
+const VERSION: &str = "0.2.0";
 const ALLOW: &str = ".deslop-please.allow";
 /// A run sees one `cfg`. Fixed targets give both CI runners the same list.
 const TARGETS: [&str; 2] = ["aarch64-apple-darwin", LINUX_TARGET];
@@ -69,28 +69,20 @@ fn diagnostics(root: &Path) -> io::Result<BTreeSet<String>> {
     Ok(current)
 }
 
-/// Fails before indexing, with the command that installs what is missing.
+/// Fails before the first run, with the command that installs the pinned version.
 fn require_pinned() -> io::Result<()> {
-    let version = |program: &str| {
-        Command::new(program)
-            .arg("--version")
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    };
+    let found = Command::new("deslop-please")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
     let wanted = format!("deslop-please {VERSION}");
-    let found = version("deslop-please");
     if found.as_deref() != Some(wanted.as_str()) {
         return Err(io::Error::other(format!(
             "{wanted} is required, found {}. Run: bash scripts/install-tools.sh",
             found.as_deref().unwrap_or("none")
         )));
-    }
-    if version("rust-analyzer").is_none() {
-        return Err(io::Error::other(
-            "rust-analyzer is not installed. Run: bash scripts/install-tools.sh",
-        ));
     }
     Ok(())
 }
