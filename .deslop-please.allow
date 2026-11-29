@@ -16,10 +16,9 @@ field-leak birka_core::issue::IssueFields::parent
 # Commands read Label names and blocker membership in the transaction that records their event.
 field-leak birka_core::event::EventWriter::tx
 
-# A parent and its child module that call each other; under review in https://github.com/maxdubmors/birka/issues/98.
-tangle birka::import::github::Issue,birka::import::github::duplicate::comment
-tangle birka::import::scratch::SourceFile,birka::import::scratch::Tickets,birka::import::scratch::markdown::Document,birka::import::scratch::markdown::blocker,birka::import::scratch::markdown::blockers,birka::import::scratch::markdown::parse
+# The parser merges each file into Config and checks root rules against earlier
+# declarations. A separate layer type would duplicate the settings it updates.
 tangle birka_core::config::Config,birka_core::config::parse::Input,birka_core::config::parse::merge
 
-# The flat module list of the core; under review in https://github.com/maxdubmors/birka/issues/98.
+# The flat module list of the core is under review in https://github.com/maxdubmors/birka/issues/100.
 wide-directory crates/birka-core/src/

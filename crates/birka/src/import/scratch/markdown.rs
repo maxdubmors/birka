@@ -1,9 +1,43 @@
-use std::{collections::BTreeSet, ops::Range};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+};
 
 use birka_core::CloseReason;
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
 
-use super::Tickets;
+/// Borrows filenames and snapshot keys from one effort, so Markdown resolves
+/// blockers without the file layout of `scratch` (deslop-please `tangle`).
+#[derive(Default)]
+pub(super) struct TicketIndex<'a> {
+    by_name: HashMap<&'a str, &'a str>,
+    by_number: HashMap<u64, Vec<&'a str>>,
+}
+
+impl<'a> FromIterator<(u64, &'a str, &'a str)> for TicketIndex<'a> {
+    fn from_iter<I: IntoIterator<Item = (u64, &'a str, &'a str)>>(tickets: I) -> Self {
+        let mut index = Self::default();
+        for (number, filename, key) in tickets {
+            index.by_name.insert(filename, key);
+            index.by_number.entry(number).or_default().push(key);
+        }
+        index
+    }
+}
+
+impl<'a> TicketIndex<'a> {
+    fn named(&self, filename: &str) -> Option<&'a str> {
+        self.by_name.get(filename).copied()
+    }
+
+    fn numbered(&self, number: u64) -> Option<&'a str> {
+        // Number references are ambiguous if two files claim the same NN.
+        let [key] = self.by_number.get(&number)?.as_slice() else {
+            return None;
+        };
+        Some(key)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Document {
@@ -79,7 +113,7 @@ fn field(line: &str) -> Option<(&str, &str)> {
     Some((name, value.trim()))
 }
 
-fn blocker<'a, 's>(item: &'s str, tickets: &'a Tickets) -> Option<(&'a str, &'s str)> {
+fn blocker<'a, 's>(item: &'s str, tickets: &TicketIndex<'a>) -> Option<(&'a str, &'s str)> {
     if item.starts_with('[') {
         let (Tag::Link { dest_url, .. }, span) = tags_at(item, 1).next()? else {
             return None;
@@ -115,7 +149,7 @@ fn blocker<'a, 's>(item: &'s str, tickets: &'a Tickets) -> Option<(&'a str, &'s 
     Some((key, separator.map_or("", |(i, _)| &caption[i..])))
 }
 
-fn blockers(value: &str, tickets: &Tickets) -> Option<Vec<String>> {
+fn blockers(value: &str, tickets: &TicketIndex<'_>) -> Option<Vec<String>> {
     match value.trim_end_matches('.').to_ascii_lowercase().as_str() {
         "none" | "none (can start immediately)" | "none — can start immediately" => {
             Some(Vec::new())
@@ -157,7 +191,7 @@ const STATUSES: &[(&str, Option<CloseReason>, bool)] = &[
 ];
 
 impl Document {
-    fn metadata(&mut self, line: &str, tickets: &Tickets) -> Metadata {
+    fn metadata(&mut self, line: &str, tickets: &TicketIndex<'_>) -> Metadata {
         let Some((name, value)) = field(line) else {
             return Metadata::Absent;
         };
@@ -239,7 +273,7 @@ pub(super) fn parse(
     source: &str,
     fallback: &str,
     key: &str,
-    tickets: &Tickets,
+    tickets: &TicketIndex<'_>,
     warnings: &mut Vec<String>,
 ) -> Document {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);

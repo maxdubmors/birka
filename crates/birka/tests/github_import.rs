@@ -271,6 +271,25 @@ fn retries_the_whole_import_when_a_duplicate_target_becomes_visible() -> TestRes
     Ok(())
 }
 
+#[test]
+fn a_duplicate_with_an_original_requires_a_closure_time() -> TestResult {
+    let sandbox = project()?;
+    let mut duplicate = duplicate_issue(
+        7,
+        json!({"url":"https://github.com/Example/Work/issues/2"}),
+        None,
+    )?;
+    *duplicate.get_mut("closedAt").ok_or("missing closedAt")? = Value::Null;
+    repository(
+        &sandbox,
+        &page(&json!([duplicate]), None),
+        &page(&json!([]), None),
+    )?;
+    let error = failure(&run(&sandbox, IMPORT)?, 12, "source_unavailable")?;
+    assert!(text(&error, "hint")?.contains("Missing closure time for duplicate #7."));
+    Ok(())
+}
+
 // Each connection reuses the same cursor names. Paging another Issue or field
 // with one of them must still yield that connection's own nodes.
 fn paginate(

@@ -13,6 +13,7 @@ use walkdir::WalkDir;
 use super::Input;
 
 mod markdown;
+use markdown::TicketIndex;
 
 struct SourceFile {
     path: PathBuf,
@@ -30,7 +31,7 @@ impl SourceFile {
     fn parse(
         &self,
         fallback: &str,
-        tickets: &Tickets,
+        tickets: &TicketIndex<'_>,
         warnings: &mut Vec<String>,
     ) -> Result<markdown::Document> {
         let source = fs::read_to_string(&self.path)
@@ -42,33 +43,11 @@ impl SourceFile {
 }
 
 #[derive(Default)]
-struct Tickets {
-    by_number: BTreeMap<u64, Vec<SourceFile>>,
-}
-
-impl Tickets {
-    fn named(&self, filename: &str) -> Option<&str> {
-        let matches = self.by_number.get(&ticket_number(filename)?)?;
-        let file = matches
-            .iter()
-            .find(|f| f.path.file_name().is_some_and(|name| name == filename))?;
-        Some(&file.key)
-    }
-
-    fn numbered(&self, number: u64) -> Option<&str> {
-        // Number references are ambiguous if two files claim the same NN.
-        let [file] = self.by_number.get(&number)?.as_slice() else {
-            return None;
-        };
-        Some(&file.key)
-    }
-}
-
-#[derive(Default)]
 struct Effort {
     map: Option<SourceFile>,
     spec: Option<SourceFile>,
-    tickets: Tickets,
+    /// Keyed by ticket number, then filename: the order of children under the root.
+    tickets: BTreeMap<(u64, String), SourceFile>,
 }
 
 #[derive(Default)]
@@ -176,7 +155,7 @@ fn discover(dir: &Path, warnings: &mut Vec<String>) -> Result<Layout> {
                 if dir == "issues"
                     && let Some(n) = ticket_number(name) =>
             {
-                effort.tickets.by_number.entry(n).or_default().push(file);
+                effort.tickets.insert((n, name.clone()), file);
             }
             _ => skip_file(warnings, &file),
         }
@@ -195,12 +174,17 @@ struct Converter<'a> {
 impl Converter<'_> {
     fn effort(&mut self, name: &str, effort: &Effort) -> Result<()> {
         let Some(root) = effort.map.as_ref().or(effort.spec.as_ref()) else {
-            for file in effort.tickets.by_number.values().flatten() {
+            for file in effort.tickets.values() {
                 skip_file(&mut self.warnings, file);
             }
             return Ok(());
         };
-        let mut doc = root.parse(name, &effort.tickets, &mut self.warnings)?;
+        let tickets: TicketIndex = effort
+            .tickets
+            .iter()
+            .map(|((number, filename), file)| (*number, filename.as_str(), file.key.as_str()))
+            .collect();
+        let mut doc = root.parse(name, &tickets, &mut self.warnings)?;
         if effort.map.is_some() {
             doc.labels.insert("wayfinder:map".into());
             if let Some(spec) = &effort.spec {
@@ -208,10 +192,10 @@ impl Converter<'_> {
             }
         }
         self.push(&root.key, doc, None);
-        for (index, file) in effort.tickets.by_number.values().flatten().enumerate() {
+        for (index, file) in effort.tickets.values().enumerate() {
             let stem = file.stem();
             let title = stem.split_once('-').map_or(stem, |(_, slug)| slug);
-            let doc = file.parse(title, &effort.tickets, &mut self.warnings)?;
+            let doc = file.parse(title, &tickets, &mut self.warnings)?;
             self.push(&file.key, doc, Some((&root.key, index + 1)));
         }
         Ok(())
@@ -248,7 +232,11 @@ pub(super) fn read(dir: &Path, actor: &str) -> Result<Input> {
         converter.effort(name, effort)?;
     }
     for file in &layout.out_of_scope {
-        let mut doc = file.parse(file.stem(), &Tickets::default(), &mut converter.warnings)?;
+        let mut doc = file.parse(
+            file.stem(),
+            &TicketIndex::default(),
+            &mut converter.warnings,
+        )?;
         doc.labels.insert("out-of-scope".into());
         doc.reason = Some(CloseReason::NotPlanned);
         converter.push(&file.key, doc, None);

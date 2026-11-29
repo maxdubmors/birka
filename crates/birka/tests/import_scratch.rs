@@ -272,6 +272,30 @@ fn blockers_resolve_within_an_effort_including_forward_and_previously_imported_t
 }
 
 #[test]
+fn tickets_with_the_same_number_can_only_be_referenced_by_filename() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    call(&sandbox, &["init", "Demo"])?;
+    file(&sandbox, ".scratch/a/map.md", "# Plan\nBlocked by: #1")?;
+    file(&sandbox, ".scratch/a/issues/01-first.md", "# First")?;
+    file(
+        &sandbox,
+        ".scratch/a/issues/1-second.md",
+        "# Second\nBlocked by: [First](./issues/01-first.md)",
+    )?;
+    let plan = call(&sandbox, &["import", "--from", "scratch", ".scratch"])?;
+    assert_eq!(
+        plan.get("warnings"),
+        Some(&json!([".scratch/a/map.md: unrecognized Blocked by: #1"]))
+    );
+    let map = call(&sandbox, &["view", "1"])?;
+    assert_eq!(text(&map, "body")?, "Blocked by: #1");
+    assert_eq!(map.get("blocked_by"), Some(&json!([])));
+    let second = call(&sandbox, &["view", "3"])?;
+    assert_eq!(second.pointer("/blocked_by/0/number"), Some(&json!(2)));
+    Ok(())
+}
+
+#[test]
 fn answers_and_comment_items_keep_markdown_and_import_once_in_source_order() -> TestResult {
     let sandbox = Sandbox::new()?;
     call(&sandbox, &["init", "Demo"])?;

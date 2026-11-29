@@ -7,10 +7,11 @@ use birka_core::{CloseReason, Error, ErrorCode, ExternalRef, Label, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-mod graphql;
-use graphql::{Connection, Page, query, unavailable};
 mod duplicate;
-use duplicate::{ClosedEvents, Link};
+mod graphql;
+
+use duplicate::Duplicate;
+use graphql::{Connection, Page, query, unavailable};
 
 const REPO_LABELS: Connection =
     Connection::new("Repository", "labels", 100, "name color description");
@@ -52,8 +53,8 @@ struct Issue {
     comments: Page<Comment>,
     sub_issues: Page<RelatedIssue>,
     blocked_by: Page<RelatedIssue>,
-    duplicate_of: Option<Link>,
-    timeline_items: ClosedEvents,
+    #[serde(flatten)]
+    duplicate: Duplicate,
 }
 
 #[derive(Deserialize)]
@@ -82,16 +83,16 @@ fn actor(author: Option<&Author>) -> String {
 }
 
 #[derive(Deserialize)]
-struct LabelName {
-    name: String,
-}
-
-#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Comment {
     author: Option<Author>,
     created_at: String,
     body: String,
+}
+
+#[derive(Deserialize)]
+struct LabelName {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -149,14 +150,16 @@ impl Issue {
     }
 
     fn into_snapshot(mut self, repo: &str, parent: Option<(String, usize)>) -> Result<Value> {
+        let reason = self.close_reason();
         if matches!(
             (&self.state, &self.state_reason),
             (State::Closed, Some(StateReason::Duplicate))
         ) {
-            let note = duplicate::comment(&mut self)?;
+            let note = self
+                .duplicate
+                .into_comment(self.number, self.closed_at.as_deref())?;
             self.comments.nodes.push(note);
         }
-        let reason = self.close_reason();
         let (parent, position) = parent.unzip();
         let source = external_ref(repo, self.number, self.url);
         let key = source.key.clone();
