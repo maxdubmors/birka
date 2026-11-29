@@ -1,7 +1,7 @@
 use birka_core::Result;
 use serde::Deserialize;
 
-use super::{Author, Comment, Issue, graphql::unavailable};
+use super::{Author, Comment, graphql::unavailable};
 
 /// Selected with every Issue, so a duplicate costs no request of its own.
 pub(super) const FIELDS: &str = "duplicateOf { url }
@@ -13,7 +13,14 @@ pub(super) const FIELDS: &str = "duplicateOf { url }
     }";
 
 #[derive(Deserialize)]
-pub(super) struct ClosedEvents {
+#[serde(rename_all = "camelCase")]
+pub(super) struct Duplicate {
+    duplicate_of: Option<Link>,
+    timeline_items: ClosedEvents,
+}
+
+#[derive(Deserialize)]
+struct ClosedEvents {
     nodes: Vec<ClosedEvent>,
 }
 
@@ -25,33 +32,24 @@ struct ClosedEvent {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Link {
+struct Link {
     url: String,
 }
 
-/// The snapshot has no duplicate reason, so the link to the original becomes a comment.
-pub(super) fn comment(issue: &mut Issue) -> Result<Comment> {
-    let close = issue.timeline_items.nodes.pop().unwrap_or_default();
-    // Issue.duplicateOf points to an Issue. The closing event can also point to a PR.
-    let target = issue
-        .duplicate_of
-        .take()
-        .or(close.duplicate_of)
-        .ok_or_else(|| {
-            unavailable(format!(
-                "Cannot read the original for duplicate #{}.",
-                issue.number
-            ))
+impl Duplicate {
+    /// The snapshot has no duplicate reason, so the link to the original becomes a comment.
+    pub(super) fn into_comment(mut self, number: i64, closed_at: Option<&str>) -> Result<Comment> {
+        let close = self.timeline_items.nodes.pop().unwrap_or_default();
+        // Issue.duplicateOf points to an Issue. The closing event can also point to a PR.
+        let target = self.duplicate_of.or(close.duplicate_of).ok_or_else(|| {
+            unavailable(format!("Cannot read the original for duplicate #{number}."))
         })?;
-    let created_at = issue.closed_at.clone().ok_or_else(|| {
-        unavailable(format!(
-            "Missing closure time for duplicate #{}.",
-            issue.number
-        ))
-    })?;
-    Ok(Comment {
-        author: close.actor,
-        created_at,
-        body: format!("Duplicate of {}", target.url),
-    })
+        let created_at = closed_at
+            .ok_or_else(|| unavailable(format!("Missing closure time for duplicate #{number}.")))?;
+        Ok(Comment {
+            author: close.actor,
+            created_at: created_at.to_owned(),
+            body: format!("Duplicate of {}", target.url),
+        })
+    }
 }
