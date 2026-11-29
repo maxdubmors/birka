@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-rustup component add clippy rustfmt rust-analyzer rust-src
+rustup component add clippy rustfmt
 # The crates CI installs with taiki-e/install-action, as `name@version`.
 for crate in $(sed -n 's/^ *tool: //p' .github/workflows/ci.yml | tr ',' ' '); do
     cargo install --locked "$crate"

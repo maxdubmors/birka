@@ -5,21 +5,12 @@
 
 # Data types: they exist to carry values across a boundary (the `--json`
 # contract, the import snapshot, a serde query), so their fields are the interface.
-field-leak birka::import::github::Issue::sub_issues
-field-leak birka::serve::live::ListQuery::project
-field-leak birka_core::binding::Binding::repo_key
 field-leak birka_core::import::snapshot::SnapshotIssue::closed_at
 field-leak birka_core::import::snapshot::SnapshotIssue::comments
 field-leak birka_core::import::snapshot::SnapshotIssue::created_at
 field-leak birka_core::import::snapshot::SnapshotIssue::labels
-field-leak birka_core::import::snapshot::SnapshotIssue::reference
-field-leak birka_core::import::snapshot::SnapshotIssue::refs
 field-leak birka_core::issue::IssueFields::assignee
-field-leak birka_core::issue::IssueFields::blocked_by
-field-leak birka_core::issue::IssueFields::body
 field-leak birka_core::issue::IssueFields::close_reason
-field-leak birka_core::issue::IssueFields::external_refs
-field-leak birka_core::issue::IssueFields::labels
 field-leak birka_core::issue::IssueFields::parent
 
 # Debt in the core: the event log knows the projections it replays into.

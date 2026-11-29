@@ -6,8 +6,8 @@ use std::{collections::BTreeSet, ffi::OsStr, fs, io, path::Path, process::Comman
 
 use crate::{LINUX_TARGET, tool};
 
-/// CI installs the same version: another 0.1.x may word its entries differently.
-const VERSION: &str = "0.1.6";
+/// CI installs the same version: another version may word its entries differently.
+const VERSION: &str = "0.2.0";
 const ALLOW: &str = ".deslop-please.allow";
 /// A run sees one `cfg`. Fixed targets give both CI runners the same list.
 const TARGETS: [&str; 2] = ["aarch64-apple-darwin", LINUX_TARGET];
@@ -20,7 +20,8 @@ pub fn check(root: &Path) -> io::Result<()> {
         Err(report) => {
             eprintln!(
                 "{report}\n\
-                 `deslop-please --target <triple>` shows each diagnostic. Fix its cause, or record it with \
+                 `deslop-please --target <triple>` in the root and `deslop-please` in web/ show each \
+                 diagnostic. Fix its cause, or record it with \
                  `cargo xtask deslop --update` (see CODING_STANDARDS.md)."
             );
             Err(io::Error::other(format!(
@@ -44,53 +45,51 @@ fn committed(root: &Path) -> io::Result<String> {
     }
 }
 
-/// The entries that deslop-please writes for every target, merged.
+/// The entries that deslop-please writes for every Rust target and for `web/`,
+/// merged.
 fn diagnostics(root: &Path) -> io::Result<BTreeSet<String>> {
     require_pinned()?;
     let dir = root.join("target/deslop");
     fs::create_dir_all(&dir)?;
     let mut current = BTreeSet::new();
     for target in TARGETS {
-        // `--update-allow` replaces the file, so a past run leaves nothing in it.
         let file = dir.join(format!("{target}.allow"));
-        eprintln!("{}: deslop-please --target {target}", root.display());
-        tool(
-            root,
-            "deslop-please",
-            [
-                OsStr::new("--target"),
-                OsStr::new(target),
-                OsStr::new("--update-allow"),
-                file.as_os_str(),
-            ],
-        )?;
-        current.extend(entries(&fs::read_to_string(&file)?).map(str::to_owned));
+        current.extend(run(root, &["--target", target], &file)?);
     }
+    // deslop-please looks for a TypeScript manifest only in the directory it
+    // runs in, and the workspace root has none. Its entries name the package
+    // `birka-web`, so they share the allow file with the Rust ones.
+    current.extend(run(&root.join("web"), &[], &dir.join("web.allow"))?);
     Ok(current)
 }
 
-/// Fails before indexing, with the command that installs what is missing.
+/// The entries of one deslop-please run in `dir`, written through `file`.
+fn run(dir: &Path, args: &[&str], file: &Path) -> io::Result<Vec<String>> {
+    // `--update-allow` replaces the file, so a past run leaves nothing in it.
+    let command = [&["deslop-please"], args].concat().join(" ");
+    eprintln!("{}: {command}", dir.display());
+    let args = args.iter().map(OsStr::new);
+    let output = [OsStr::new("--update-allow"), file.as_os_str()];
+    tool(dir, "deslop-please", args.chain(output))?;
+    Ok(entries(&fs::read_to_string(file)?)
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Fails before the first run, with the command that installs the pinned version.
 fn require_pinned() -> io::Result<()> {
-    let version = |program: &str| {
-        Command::new(program)
-            .arg("--version")
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    };
+    let found = Command::new("deslop-please")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
     let wanted = format!("deslop-please {VERSION}");
-    let found = version("deslop-please");
     if found.as_deref() != Some(wanted.as_str()) {
         return Err(io::Error::other(format!(
             "{wanted} is required, found {}. Run: bash scripts/install-tools.sh",
             found.as_deref().unwrap_or("none")
         )));
-    }
-    if version("rust-analyzer").is_none() {
-        return Err(io::Error::other(
-            "rust-analyzer is not installed. Run: bash scripts/install-tools.sh",
-        ));
     }
     Ok(())
 }
