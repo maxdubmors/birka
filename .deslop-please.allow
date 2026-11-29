@@ -20,5 +20,7 @@ field-leak birka_core::event::EventWriter::tx
 # declarations. A separate layer type would duplicate the settings it updates.
 tangle birka_core::config::Config,birka_core::config::parse::Input,birka_core::config::parse::merge
 
-# The flat module list of the core is under review in https://github.com/maxdubmors/birka/issues/100.
+# The core root lists its modules flat: each is a domain concept or a part that
+# several modules or the `birka` crate use. Fifteen entries fit only with
+# layer groups named outside GLOSSARY.md (#100, CODING_STANDARDS.md).
 wide-directory crates/birka-core/src/

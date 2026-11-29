@@ -27,7 +27,6 @@ pub mod config;
 mod context;
 mod error;
 mod event;
-mod filesystem;
 mod history;
 mod import;
 mod issue;
