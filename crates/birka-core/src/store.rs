@@ -18,12 +18,6 @@ use crate::{
     issue::{IssueFields, IssueKey, IssueTarget, PROJECT_ISSUES, RelationEdit, validate_title},
 };
 
-#[derive(Debug, PartialEq, Serialize, schemars::JsonSchema)]
-pub struct Project {
-    pub id: Uuid,
-    pub name: String,
-}
-
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct StoreInfo {
     /// JSON uses a string for UTF-8 paths and an array of bytes for other Unix paths.
@@ -220,24 +214,6 @@ impl Store {
         tx.commit()
             .map_err(|e| Error::from(e).context("Cannot commit the rebuilt Store."))?;
         Ok(replayed)
-    }
-
-    /// Reads all projected Projects in name order.
-    ///
-    /// # Errors
-    /// Returns an error if the projection cannot be read.
-    pub fn projects(&self) -> Result<Vec<Project>> {
-        let mut select = self
-            .conn
-            .prepare("SELECT id, name FROM projects ORDER BY name")?;
-        Ok(select
-            .query_map([], |row| {
-                Ok(Project {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Reads all projected Issues in a Project in number order.

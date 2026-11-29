@@ -1,19 +1,11 @@
 use std::{collections::BTreeSet, fmt, str::FromStr};
 
-use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
     Error, ErrorCode, Result,
-    event::{Event, EventWriter},
+    event::{Event, EventWriter, ExternalRef},
 };
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct ExternalRef {
-    pub system: String,
-    pub key: String,
-    pub url: Option<String>,
-}
 
 impl ExternalRef {
     pub(crate) fn identity(&self) -> (&str, &str) {

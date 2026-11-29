@@ -5,12 +5,24 @@ use serde_json::json;
 use super::StoredEvent;
 
 #[test]
-fn issue_edits_round_trip_the_stored_payload_with_and_without_labels() -> serde_json::Result<()> {
+fn stored_labels_edits_references_and_close_reasons_round_trip() -> serde_json::Result<()> {
     let id = "013d0180-7ac1-7000-8000-000000000001";
     for payload in [
+        json!({"kind": "label_created",
+               "label": {"name": "Bug", "color": "red", "description": "A defect"}}),
+        json!({"kind": "label_edited", "old_name": "Bug",
+               "label": {"name": "Fixed", "color": null, "description": null}}),
         json!({"kind": "issue_edited", "id": id, "title": "Revised", "body": null}),
         json!({"kind": "issue_edited", "id": id, "title": null, "body": null,
                "labels": {"add": ["Bug"], "remove": []}}),
+        json!({"kind": "issue_edited", "id": id, "title": null, "body": null,
+               "labels": {"add": [], "remove": ["Bug"]}}),
+        json!({"kind": "external_ref_added", "id": id, "related_only": true,
+               "reference": {"system": "github", "key": "org/repo#7", "url": "https://github.com/org/repo/issues/7"}}),
+        json!({"kind": "external_ref_removed", "id": id,
+               "reference": {"system": "tracker", "key": "T-7", "url": null}}),
+        json!({"kind": "issue_closed", "id": id, "reason": "completed"}),
+        json!({"kind": "issue_closed", "id": id, "reason": "not_planned"}),
     ] {
         let stored: StoredEvent = serde_json::from_value(payload.clone())?;
         assert_eq!(serde_json::to_value(stored)?, payload);

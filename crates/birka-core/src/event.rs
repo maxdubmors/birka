@@ -3,10 +3,10 @@ use rusqlite::{Connection, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{ActorName, ExternalRef, Label, Result};
+use crate::{ActorName, Result};
 
 mod payload;
-pub use payload::CloseReason;
+pub use payload::{CloseReason, ExternalRef, Label, LabelChanges};
 pub(crate) use payload::{IssueEdited, name_key};
 pub(crate) use projection::last_position;
 

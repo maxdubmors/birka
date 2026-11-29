@@ -11,6 +11,7 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: `gh issue close <number> --comment "..."`
+- **Take over part of another issue**: when the work does what another open issue lists, edit that issue's body before the commit (`gh issue edit <number> --body-file -`), so its plan names the files and items that are still left.
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 

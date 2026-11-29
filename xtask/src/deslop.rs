@@ -2,7 +2,13 @@
 //! diagnostic that the workspace has today, so a new one fails the step and so
 //! does a line whose diagnostic is gone.
 
-use std::{collections::BTreeSet, ffi::OsStr, fs, io, path::Path, process::Command};
+use std::{
+    collections::BTreeSet,
+    ffi::OsStr,
+    fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use crate::{LINUX_TARGET, tool};
 
@@ -15,13 +21,14 @@ const TARGETS: [&str; 2] = ["aarch64-apple-darwin", LINUX_TARGET];
 /// Fails when the diagnostics differ from the committed allow file.
 pub fn check(root: &Path) -> io::Result<()> {
     let current = diagnostics(root)?;
-    match verdict(&committed(root)?, &current) {
+    let committed = committed(root)?;
+    match verdict(&committed, &current) {
         Ok(()) => Ok(()),
         Err(report) => {
+            eprintln!("{report}");
+            explain(root, &entries(&committed).collect())?;
             eprintln!(
-                "{report}\n\
-                 `deslop-please --target <triple>` in the root and `deslop-please` in web/ show each \
-                 diagnostic. Fix its cause, or record it with \
+                "Fix the cause of a new diagnostic, or record it with \
                  `cargo xtask deslop --update` (see CODING_STANDARDS.md)."
             );
             Err(io::Error::other(format!(
@@ -45,35 +52,82 @@ fn committed(root: &Path) -> io::Result<String> {
     }
 }
 
+/// One deslop-please run: one `cfg` of the Rust code, or the TypeScript in `web/`.
+struct Run {
+    dir: PathBuf,
+    args: Vec<&'static str>,
+    /// The entries of the last run, written by `--update-allow`.
+    file: PathBuf,
+}
+
+fn runs(root: &Path) -> Vec<Run> {
+    let out = root.join("target/deslop");
+    let mut runs: Vec<Run> = TARGETS
+        .iter()
+        .map(|&target| Run {
+            dir: root.to_owned(),
+            args: vec!["--target", target],
+            file: out.join(format!("{target}.allow")),
+        })
+        .collect();
+    // deslop-please looks for a TypeScript manifest only in the directory it
+    // runs in, and the workspace root has none. Its entries name the package
+    // `birka-web`, so they share the allow file with the Rust ones.
+    runs.push(Run {
+        dir: root.join("web"),
+        args: Vec::new(),
+        file: out.join("web.allow"),
+    });
+    runs
+}
+
 /// The entries that deslop-please writes for every Rust target and for `web/`,
 /// merged.
 fn diagnostics(root: &Path) -> io::Result<BTreeSet<String>> {
     require_pinned()?;
-    let dir = root.join("target/deslop");
-    fs::create_dir_all(&dir)?;
+    fs::create_dir_all(root.join("target/deslop"))?;
     let mut current = BTreeSet::new();
-    for target in TARGETS {
-        let file = dir.join(format!("{target}.allow"));
-        current.extend(run(root, &["--target", target], &file)?);
+    for run in runs(root) {
+        // `--update-allow` replaces the file, so a past run leaves nothing in it.
+        let command = [&["deslop-please"], run.args.as_slice()].concat().join(" ");
+        eprintln!("{}: {command}", run.dir.display());
+        let output = [OsStr::new("--update-allow"), run.file.as_os_str()];
+        tool(
+            &run.dir,
+            "deslop-please",
+            run.args.iter().map(OsStr::new).chain(output),
+        )?;
+        current.extend(entries(&fs::read_to_string(&run.file)?).map(str::to_owned));
     }
-    // deslop-please looks for a TypeScript manifest only in the directory it
-    // runs in, and the workspace root has none. Its entries name the package
-    // `birka-web`, so they share the allow file with the Rust ones.
-    current.extend(run(&root.join("web"), &[], &dir.join("web.allow"))?);
     Ok(current)
 }
 
-/// The entries of one deslop-please run in `dir`, written through `file`.
-fn run(dir: &Path, args: &[&str], file: &Path) -> io::Result<Vec<String>> {
-    // `--update-allow` replaces the file, so a past run leaves nothing in it.
-    let command = [&["deslop-please"], args].concat().join(" ");
-    eprintln!("{}: {command}", dir.display());
-    let args = args.iter().map(OsStr::new);
-    let output = [OsStr::new("--update-allow"), file.as_os_str()];
-    tool(dir, "deslop-please", args.chain(output))?;
-    Ok(entries(&fs::read_to_string(file)?)
-        .map(str::to_owned)
-        .collect())
+/// Prints each new diagnostic once and in full, with the file and line of every
+/// edge: the entry alone does not say which `use` closes a cycle.
+fn explain(root: &Path, listed: &BTreeSet<&str>) -> io::Result<()> {
+    let mut shown = BTreeSet::new();
+    for run in runs(root) {
+        let found = fs::read_to_string(&run.file)?;
+        let (known, new): (Vec<&str>, Vec<&str>) =
+            entries(&found).partition(|entry| listed.contains(entry) || shown.contains(*entry));
+        if new.is_empty() {
+            continue;
+        }
+        // The run gets only its own known entries. Given the whole allow file, it
+        // reports the entries of other runs as fixed and suggests rewriting the file.
+        let allow = run.file.with_extension("known");
+        fs::write(&allow, known.join("\n"))?;
+        // deslop-please fails on the diagnostics it prints, so the status says nothing new.
+        Command::new("deslop-please")
+            .args(&run.args)
+            .arg("--allow")
+            .arg(&allow)
+            .current_dir(&run.dir)
+            .stdout(io::stderr())
+            .status()?;
+        shown.extend(new.into_iter().map(str::to_owned));
+    }
+    Ok(())
 }
 
 /// Fails before the first run, with the command that installs the pinned version.

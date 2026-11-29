@@ -3,8 +3,8 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
-use super::{Event, name_key};
-use crate::{ActorName, CloseReason, Error, ErrorCode, ExternalRef, Label, Result};
+use super::{CloseReason, Event, ExternalRef, Label, name_key};
+use crate::{ActorName, Error, ErrorCode, Result};
 
 #[cfg(test)]
 mod tests;
