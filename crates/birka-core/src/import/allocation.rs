@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::{ImportRun, SnapshotIssue, invalid};
 use crate::{
     Error, ErrorCode, IssueRef, Result,
-    store::{max_issue_number, next_issue_number},
+    issue::{max_issue_number, next_issue_number},
 };
 
 pub(super) struct Entry<'a> {

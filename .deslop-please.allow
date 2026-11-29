@@ -17,10 +17,7 @@ field-leak birka_core::issue::IssueFields::parent
 # Commands read Label names and blocker membership in the transaction that records their event.
 field-leak birka_core::event::EventWriter::tx
 
-# Issue commands use Store, and Store resolves IssueTarget.
-# https://github.com/maxdubmors/birka/issues/85
-module-cycle birka_core::issue,birka_core::store
-tangle birka_core::issue::IssueTarget,birka_core::store::Store
+# The Issue read model is under review in https://github.com/maxdubmors/birka/issues/93.
 shallow-module birka_core::issue
 
 # A parent and its child module that call each other; not reviewed yet.

@@ -8,15 +8,8 @@ use std::{
 use rusqlite::{Connection, Transaction, TransactionBehavior, functions::FunctionFlags};
 use serde::{Serialize, Serializer};
 use unicase::UniCase;
-use uuid::Uuid;
 
-use crate::{
-    ActorName, Error, ErrorCode, Issue, IssueRef, Result,
-    config::RootRule,
-    event::{Event, EventWriter},
-    filesystem::Filesystem,
-    issue::{IssueFields, IssueKey, IssueTarget, PROJECT_ISSUES, RelationEdit, validate_title},
-};
+use crate::{Error, ErrorCode, Result, config::RootRule, event::Event, filesystem::Filesystem};
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct StoreInfo {
@@ -51,21 +44,6 @@ pub(crate) fn serialize_path<S: Serializer>(
 pub struct Store {
     pub(crate) conn: Connection,
     pub(crate) root_rules: Vec<RootRule>,
-}
-
-pub(crate) fn max_issue_number(conn: &Connection, project: Uuid) -> rusqlite::Result<i64> {
-    conn.query_row(
-        "SELECT COALESCE(MAX(number), 0) FROM issues WHERE project_id = ?1",
-        [project],
-        |r| r.get(0),
-    )
-}
-
-pub(crate) fn next_issue_number(max: i64) -> Result<i64> {
-    max.checked_add(1).ok_or_else(|| {
-        Error::new(ErrorCode::Invalid, "No higher Issue number is available.")
-            .with_hint("Select a Project with space for new Issue numbers using --project.")
-    })
 }
 
 /// ADR 0014: until v0.1.0, `schema.sql` changes in place and this number stays.
@@ -215,76 +193,6 @@ impl Store {
             .map_err(|e| Error::from(e).context("Cannot commit the rebuilt Store."))?;
         Ok(replayed)
     }
-
-    /// Reads all projected Issues in a Project in number order.
-    ///
-    /// # Errors
-    /// Returns an error if the projection cannot be read.
-    pub fn issues(&self, project: Uuid) -> Result<Vec<Issue>> {
-        let mut select = self
-            .conn
-            .prepare(&format!("{PROJECT_ISSUES} ORDER BY i.number"))?;
-        Ok(select
-            .query_map([project], |row| {
-                IssueFields::from_row(row)?.with_details(&self.conn)
-            })?
-            .collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Allocates the next number in this Project and records the Issue.
-    ///
-    /// # Errors
-    /// Returns an error for an empty title, a title with control characters or if the Store cannot commit.
-    pub fn create(
-        &mut self,
-        project: Uuid,
-        actor: &str,
-        title: String,
-        body: String,
-    ) -> Result<Issue> {
-        self.create_with(project, actor, title, body, &[], &RelationEdit::default())
-    }
-
-    /// Creates an Issue with Labels and relations from the same Project in one
-    /// transaction. Removing blockers from a new Issue has no effect.
-    ///
-    /// # Errors
-    /// Returns an error for an invalid Issue, an unknown Label, an invalid
-    /// relation or a Store failure.
-    pub fn create_with<'a>(
-        &mut self,
-        project: Uuid,
-        actor: impl Into<ActorName<'a>>,
-        title: String,
-        body: String,
-        labels: &[String],
-        relations: &RelationEdit,
-    ) -> Result<Issue> {
-        let actor = actor.into();
-        validate_title(&title)?;
-        let tx = self.transaction(TransactionBehavior::Immediate)?;
-        let number = next_issue_number(max_issue_number(&tx, project)?)?;
-        let id = Uuid::now_v7();
-        IssueRef { id, number }.record_creation(
-            EventWriter::live(&tx, project, actor),
-            title,
-            body,
-            labels,
-        )?;
-        relations.record(&tx, project, actor, id, None)?;
-        let issue = IssueKey::Id(id).lookup(&tx, project)?.with_details(&tx)?;
-        tx.commit()?;
-        Ok(issue)
-    }
-
-    /// Reads an Issue. A Project-qualified number selects its own Project.
-    ///
-    /// # Errors
-    /// Returns an error for malformed references, an unknown Project or a missing Issue.
-    pub fn view(&self, cwd: &Path, project: Option<&str>, reference: &str) -> Result<Issue> {
-        let tx = self.transaction(TransactionBehavior::Deferred)?;
-        IssueTarget::resolve(&tx, cwd, project, reference, &self.root_rules)?.lookup(&tx)
-    }
 }
 
 fn supported_schema_version(conn: &Connection) -> Result<u32> {
@@ -350,6 +258,7 @@ mod tests {
         let mut store = Store::open(&dir)?;
         let project = store.init(root.path(), Some("Test"), "actor")?;
         store.create(project.id, "actor", "First".into(), String::new())?;
+        let target = store.issue_target(root.path(), None, "1")?;
         let newer = rusqlite::Connection::open(dir.join("birka.db"))?;
         newer.pragma_update(None, "user_version", 999)?;
 
@@ -359,6 +268,7 @@ mod tests {
                 .err(),
             store.init(&dir, Some("Late"), "actor").err(),
             store.view(root.path(), None, "1").err(),
+            store.read_issue(&target).err(),
             store.project(root.path(), None).err(),
             store.rebuild().err(),
         ] {

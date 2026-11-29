@@ -90,7 +90,7 @@ fn external_ref_edits_and_lookup_use_the_pair_within_each_issue() -> TestResult 
             .eq(["First", "Second"])
     );
     let target = store.issue_target(&cwd, None, "1")?;
-    let original = target.read(&store)?;
+    let original = store.read_issue(&target)?;
     assert_eq!(
         serde_json::to_value(&original.external_refs)?,
         json!([{"system":"pr","key":"9","url":"original"}])
@@ -138,7 +138,7 @@ fn external_ref_edits_and_lookup_use_the_pair_within_each_issue() -> TestResult 
     }
     assert_eq!(detached.updated_at, removed.at);
     store.rebuild()?;
-    assert_eq!(target.read(&store)?, detached);
+    assert_eq!(store.read_issue(&target)?, detached);
     assert!(
         store
             .list(&cwd, None, &query)?
@@ -177,6 +177,6 @@ fn invalid_structured_keys_are_rejected_even_on_removal() -> TestResult {
             Some(ErrorCode::Invalid)
         );
     }
-    assert_eq!(target.read(&store)?, original);
+    assert_eq!(store.read_issue(&target)?, original);
     Ok(())
 }

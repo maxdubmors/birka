@@ -23,7 +23,7 @@ pub use claim::{AssigneeChange, ClaimTarget};
 pub use list::{AssigneeFilter, LabelFilter, ListFilters, ListQuery, ListState, ListedIssue};
 pub use relations::{MoveTo, ParentChange, RelationEdit};
 
-pub(crate) const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number,
+const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number,
     (SELECT json_group_array(l.name ORDER BY l.name_key) FROM issue_labels il
      JOIN labels l USING (project_id, name_key) WHERE il.issue_id = i.id) AS labels,
     (SELECT json_group_array(json_object('system', system, 'key', key, 'url', url) ORDER BY system, key)
@@ -51,6 +51,21 @@ pub(crate) fn json_column<T: serde::de::DeserializeOwned>(
 
 fn issue_state(open: bool) -> &'static str {
     if open { "open" } else { "closed" }
+}
+
+pub(crate) fn max_issue_number(conn: &Connection, project: Uuid) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(number), 0) FROM issues WHERE project_id = ?1",
+        [project],
+        |r| r.get(0),
+    )
+}
+
+pub(crate) fn next_issue_number(max: i64) -> Result<i64> {
+    max.checked_add(1).ok_or_else(|| {
+        Error::new(ErrorCode::Invalid, "No higher Issue number is available.")
+            .with_hint("Select a Project with space for new Issue numbers using --project.")
+    })
 }
 
 pub(crate) fn validate_title(title: &str) -> Result<()> {
@@ -220,7 +235,7 @@ impl IssueFields {
         })
     }
 
-    pub(crate) fn with_details(self, conn: &Connection) -> rusqlite::Result<Issue> {
+    fn with_details(self, conn: &Connection) -> rusqlite::Result<Issue> {
         Ok(Issue {
             children: relations::children(conn, self.id)?,
             comments: comments(conn, self.id)?,
@@ -233,7 +248,7 @@ impl IssueFields {
         Ok(self)
     }
 
-    pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         let close_reason: Option<String> = row.get("close_reason")?;
         let parent = match row.get("parent_id")? {
             Some(id) => Some(IssueRef {
@@ -300,19 +315,12 @@ impl IssueTarget {
         })
     }
 
-    pub(crate) fn lookup(&self, conn: &Connection) -> Result<Issue> {
+    fn lookup(&self, conn: &Connection) -> Result<Issue> {
         Ok(self.key.lookup(conn, self.project)?.with_details(conn)?)
     }
 
     pub(crate) fn id(&self, conn: &Connection) -> Result<Uuid> {
         Ok(self.key.lookup(conn, self.project)?.id)
-    }
-
-    /// # Errors
-    /// Returns an error if the Issue or its Store cannot be read.
-    pub fn read(&self, store: &Store) -> Result<Issue> {
-        let tx = store.transaction(TransactionBehavior::Deferred)?;
-        self.lookup(&tx)
     }
 }
 
@@ -352,7 +360,7 @@ impl FromStr for IssueSelector {
 }
 
 impl IssueKey {
-    pub(crate) fn lookup(&self, conn: &Connection, project: Uuid) -> Result<IssueFields> {
+    fn lookup(&self, conn: &Connection, project: Uuid) -> Result<IssueFields> {
         self.find(conn, project)?.ok_or_else(Error::not_found)
     }
 
@@ -508,6 +516,75 @@ impl IssueChange {
 }
 
 impl Store {
+    /// Reads all projected Issues in a Project in number order.
+    ///
+    /// # Errors
+    /// Returns an error if the projection cannot be read.
+    pub fn issues(&self, project: Uuid) -> Result<Vec<Issue>> {
+        let mut select = self
+            .conn
+            .prepare(&format!("{PROJECT_ISSUES} ORDER BY i.number"))?;
+        Ok(select
+            .query_map([project], |row| {
+                IssueFields::from_row(row)?.with_details(&self.conn)
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Allocates the next number in this Project and records the Issue.
+    ///
+    /// # Errors
+    /// Returns an error for an empty title, a title with control characters or if the Store cannot commit.
+    pub fn create(
+        &mut self,
+        project: Uuid,
+        actor: &str,
+        title: String,
+        body: String,
+    ) -> Result<Issue> {
+        self.create_with(project, actor, title, body, &[], &RelationEdit::default())
+    }
+
+    /// Creates an Issue with Labels and relations from the same Project in one
+    /// transaction. Removing blockers from a new Issue has no effect.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid Issue, an unknown Label, an invalid
+    /// relation or a Store failure.
+    pub fn create_with<'a>(
+        &mut self,
+        project: Uuid,
+        actor: impl Into<ActorName<'a>>,
+        title: String,
+        body: String,
+        labels: &[String],
+        relations: &RelationEdit,
+    ) -> Result<Issue> {
+        let actor = actor.into();
+        validate_title(&title)?;
+        let tx = self.transaction(TransactionBehavior::Immediate)?;
+        let number = next_issue_number(max_issue_number(&tx, project)?)?;
+        let id = Uuid::now_v7();
+        IssueRef { id, number }.record_creation(
+            EventWriter::live(&tx, project, actor),
+            title,
+            body,
+            labels,
+        )?;
+        relations.record(&tx, project, actor, id, None)?;
+        let issue = IssueKey::Id(id).lookup(&tx, project)?.with_details(&tx)?;
+        tx.commit()?;
+        Ok(issue)
+    }
+
+    /// Reads an Issue. A Project-qualified number selects its own Project.
+    ///
+    /// # Errors
+    /// Returns an error for malformed references, an unknown Project or a missing Issue.
+    pub fn view(&self, cwd: &Path, project: Option<&str>, reference: &str) -> Result<Issue> {
+        self.read_issue(&self.issue_target(cwd, project, reference)?)
+    }
+
     /// Resolves the Project before reading external input such as an editor buffer.
     ///
     /// # Errors
@@ -520,6 +597,15 @@ impl Store {
     ) -> Result<IssueTarget> {
         let tx = self.transaction(TransactionBehavior::Deferred)?;
         IssueTarget::resolve(&tx, cwd, project, reference, &self.root_rules)
+    }
+
+    /// Reads the Issue in the Project selected by the target.
+    ///
+    /// # Errors
+    /// Returns an error if the Issue is missing or the Store cannot be read.
+    pub fn read_issue(&self, target: &IssueTarget) -> Result<Issue> {
+        let tx = self.transaction(TransactionBehavior::Deferred)?;
+        target.lookup(&tx)
     }
 
     /// Applies a change and returns the resulting Issue under the same write lock.

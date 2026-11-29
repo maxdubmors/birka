@@ -138,7 +138,7 @@ fn assignments_replay_with_the_recorded_time_and_actor() -> TestResult {
         json!({"state":"open", "assignee":actor.full, "claimed_at":at})
     );
     assert_eq!(store.rebuild()?, 3);
-    assert_eq!(target.read(&store)?, claimed);
+    assert_eq!(store.read_issue(&target)?, claimed);
 
     for invalid in ["", "bad\nname"] {
         let error = store
@@ -207,7 +207,7 @@ fn assignments_replay_with_the_recorded_time_and_actor() -> TestResult {
         json!({"kind":"assignee_changed", "issue":reference, "assignee":null})
     );
     assert_eq!(store.rebuild()?, 6);
-    assert_eq!(target.read(&store)?, closed);
+    assert_eq!(store.read_issue(&target)?, closed);
     Ok(())
 }
 
