@@ -4,13 +4,13 @@ use rusqlite::{
     Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior, params,
     types::Value,
 };
-use serde::{Deserialize, Serialize, de::IntoDeserializer};
+use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
     ActorName, Error, ErrorCode, LabelChanges, ProjectOverride, Result, Store,
     config::RootRule,
-    event::{Event, EventWriter},
+    event::{CloseReason, Event, EventWriter, IssueEdited},
     label::resolve_names,
     project::resolve_project,
 };
@@ -52,10 +52,6 @@ pub(crate) fn json_column<T: serde::de::DeserializeOwned>(
 
 fn issue_state(open: bool) -> &'static str {
     if open { "open" } else { "closed" }
-}
-
-fn not_found() -> Error {
-    Error::new(ErrorCode::NotFound, "Issue not found.")
 }
 
 pub(crate) fn validate_title(title: &str) -> Result<()> {
@@ -358,7 +354,7 @@ impl FromStr for IssueSelector {
 
 impl IssueKey {
     pub(crate) fn lookup(&self, conn: &Connection, project: Uuid) -> Result<IssueFields> {
-        self.find(conn, project)?.ok_or_else(not_found)
+        self.find(conn, project)?.ok_or_else(Error::not_found)
     }
 
     pub(crate) fn find(
@@ -376,31 +372,6 @@ impl IssueKey {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CloseReason {
-    Completed,
-    NotPlanned,
-}
-
-impl CloseReason {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Completed => "completed",
-            Self::NotPlanned => "not_planned",
-        }
-    }
-}
-
-impl FromStr for CloseReason {
-    type Err = serde::de::value::Error;
-
-    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
-        Self::deserialize(value.into_deserializer())
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct IssueEdit {
     pub title: Option<String>,
@@ -412,10 +383,6 @@ pub struct IssueEdit {
 }
 
 impl IssueEdit {
-    pub(crate) fn changes_revision(title: Option<&str>, body: Option<&str>) -> bool {
-        title.is_some() || body.is_some()
-    }
-
     fn record(
         self,
         tx: &Transaction<'_>,
@@ -441,14 +408,13 @@ impl IssueEdit {
         let title = self.title.filter(|t| t != &issue.title);
         let body = self.body.filter(|b| b != &issue.body);
         let labels = self.labels.resolve(tx, project, &issue.labels)?;
-        if Self::changes_revision(title.as_deref(), body.as_deref()) || !labels.is_empty() {
-            Event::IssueEdited {
-                id: issue.id,
-                title,
-                body,
-                labels,
-            }
-            .record(tx, project, actor)?;
+        let edit = IssueEdited {
+            title,
+            body,
+            labels,
+        };
+        if edit.changes_revision() || !edit.labels.is_empty() {
+            Event::IssueEdited { id: issue.id, edit }.record(tx, project, actor)?;
         }
         self.assignee.record(tx, project, actor, issue)?;
         self.relations

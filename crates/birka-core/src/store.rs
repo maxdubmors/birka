@@ -216,18 +216,7 @@ impl Store {
     /// Returns an error and rolls back if any event or restored reference is invalid.
     pub fn rebuild(&mut self) -> Result<u64> {
         let tx = self.transaction(TransactionBehavior::Immediate)?;
-        // Bindings keep their foreign keys while their target Projects are recreated.
-        tx.execute_batch(
-            "PRAGMA defer_foreign_keys = ON;
-             DELETE FROM issue_labels;
-             DELETE FROM labels;
-             DELETE FROM comments;
-             DELETE FROM issue_blockers;
-             DELETE FROM external_refs;
-             DELETE FROM issues;
-             DELETE FROM projects;",
-        )?;
-        let replayed = Event::replay(&tx)?;
+        let replayed = Event::rebuild(&tx)?;
         tx.commit()
             .map_err(|e| Error::from(e).context("Cannot commit the rebuilt Store."))?;
         Ok(replayed)

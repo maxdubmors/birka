@@ -10,9 +10,7 @@ use super::{
     relations::related_id,
 };
 use crate::{
-    ProjectOverride, Result, Store,
-    label::{name_key, resolve_names},
-    project::resolve_project,
+    ProjectOverride, Result, Store, event::name_key, label::resolve_names, project::resolve_project,
 };
 
 #[cfg(test)]

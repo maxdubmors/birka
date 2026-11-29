@@ -1,12 +1,11 @@
 use std::{collections::BTreeSet, fmt, str::FromStr};
 
-use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
     Error, ErrorCode, Result,
-    event::{Event, EventWriter, touch_issue},
+    event::{Event, EventWriter},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -34,39 +33,6 @@ impl ExternalRef {
             return Err(invalid_ref());
         }
         Ok(())
-    }
-
-    pub(crate) fn attach(
-        &self,
-        tx: &Transaction<'_>,
-        project: Uuid,
-        id: Uuid,
-        at: &str,
-        related_only: bool,
-    ) -> rusqlite::Result<()> {
-        touch_issue(tx, project, id, at)?;
-        let (system, key) = self.identity();
-        tx.execute(
-            "INSERT INTO external_refs (issue_id, system, key, url, related_only) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, system, key, self.url, related_only],
-        )?;
-        Ok(())
-    }
-
-    pub(crate) fn detach(
-        &self,
-        tx: &Transaction<'_>,
-        project: Uuid,
-        id: Uuid,
-        at: &str,
-    ) -> rusqlite::Result<()> {
-        touch_issue(tx, project, id, at)?;
-        let (system, key) = self.identity();
-        tx.query_row(
-            "DELETE FROM external_refs WHERE issue_id = ?1 AND system = ?2 AND key = ?3 RETURNING issue_id",
-            params![id, system, key],
-            |_| Ok(()),
-        )
     }
 }
 

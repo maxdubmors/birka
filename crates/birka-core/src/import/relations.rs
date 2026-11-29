@@ -2,8 +2,7 @@ use std::collections::BTreeMap;
 
 use super::{Entry, ImportRun, invalid};
 use crate::{
-    ParentChange, RelationEdit, Result,
-    issue::relations::{last_position, record_position},
+    ParentChange, RelationEdit, Result, event::last_position, issue::relations::record_position,
 };
 
 impl ImportRun<'_> {

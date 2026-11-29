@@ -16,37 +16,25 @@ use uuid::Uuid;
 use super::Event;
 use crate::{ErrorCode, Store};
 
-// Exercise the event applier against the actual persisted log; leave local
-// bindings in place while their Project foreign keys are being reconstructed.
 fn replay(store: &mut Store, model: &Model) -> Result<(), Box<dyn Error>> {
-    let tx = store.conn.transaction()?;
-    tx.execute_batch("PRAGMA defer_foreign_keys = ON; DELETE FROM issues; DELETE FROM projects;")?;
+    store.rebuild()?;
     let mut kinds = Vec::new();
     let mut renames = Vec::new();
-    {
-        let mut stmt =
-            tx.prepare("SELECT project_id, actor, at, payload FROM events ORDER BY seq")?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let event: Event = serde_json::from_str(row.get_ref(3)?.as_str()?)?;
-            event.apply(
-                &tx,
-                row.get(0)?,
-                row.get_ref(1)?.as_str()?.into(),
-                row.get_ref(2)?.as_str()?,
-            )?;
-            match event {
-                Event::ProjectCreated { .. } => kinds.push("init"),
-                Event::IssueCreated { .. } => kinds.push("create"),
-                Event::ProjectRenamed { old_name, name } => {
-                    assert_eq!(row.get_ref(1)?.as_str()?, "renamer");
-                    renames.push((old_name, name));
-                }
-                _ => return Err("Project operation changed an Issue".into()),
+    let mut stmt = store
+        .conn
+        .prepare("SELECT actor, payload FROM events ORDER BY seq")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        match serde_json::from_str(row.get_ref("payload")?.as_str()?)? {
+            Event::ProjectCreated { .. } => kinds.push("init"),
+            Event::IssueCreated { .. } => kinds.push("create"),
+            Event::ProjectRenamed { old_name, name } => {
+                assert_eq!(row.get_ref("actor")?.as_str()?, "renamer");
+                renames.push((old_name, name));
             }
+            _ => return Err("Project operation changed an Issue".into()),
         }
     }
-    tx.commit()?;
     assert_eq!(kinds, ["init", "create"]);
     assert!(
         renames

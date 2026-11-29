@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
 
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use unicase::UniCase;
 use uuid::Uuid;
 
-use crate::{Error, ErrorCode, Result, Store, event::Event};
+use crate::{
+    Error, ErrorCode, Result, Store,
+    event::{Event, name_key},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Label {
@@ -61,12 +63,6 @@ impl LabelChanges {
     }
 }
 
-// SQLite's built-in NOCASE only folds ASCII. Surrounding spaces would let two
-// Labels look identical. Keep the display spelling separately.
-pub(crate) fn name_key(name: &str) -> String {
-    UniCase::new(name.trim()).to_folded_case()
-}
-
 impl Label {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
@@ -74,57 +70,6 @@ impl Label {
             color: row.get("color")?,
             description: row.get("description")?,
         })
-    }
-
-    pub(crate) fn insert(&self, tx: &Transaction<'_>, project: Uuid) -> Result<()> {
-        tx.execute(
-            "INSERT INTO labels (project_id, name_key, name, color, description)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                project,
-                name_key(&self.name),
-                self.name,
-                self.color,
-                self.description
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub(crate) fn update(
-        &self,
-        tx: &Transaction<'_>,
-        project: Uuid,
-        old_name: &str,
-        at: &str,
-    ) -> Result<()> {
-        let key = name_key(old_name);
-        touch_labeled_issues(tx, project, &key, Some(&self.name), at)?;
-        tx.query_row(
-            "UPDATE labels SET name_key = ?3, name = ?4, color = ?5, description = ?6
-             WHERE project_id = ?1 AND name_key = ?2 RETURNING name",
-            params![
-                project,
-                key,
-                name_key(&self.name),
-                self.name,
-                self.color,
-                self.description
-            ],
-            |_| Ok(()),
-        )?;
-        Ok(())
-    }
-
-    pub(crate) fn delete(tx: &Transaction<'_>, project: Uuid, name: &str, at: &str) -> Result<()> {
-        let key = name_key(name);
-        touch_labeled_issues(tx, project, &key, None, at)?;
-        tx.query_row(
-            "DELETE FROM labels WHERE project_id = ?1 AND name_key = ?2 RETURNING name",
-            params![project, key],
-            |_| Ok(()),
-        )?;
-        Ok(())
     }
 
     pub(crate) fn validated(mut self) -> Result<Self> {
@@ -184,45 +129,6 @@ pub(crate) fn resolve_names(
             None => Err(unknown_label(conn, project, name)?),
         })
         .collect()
-}
-
-pub(crate) fn update_issue_labels(
-    tx: &Transaction<'_>,
-    project: Uuid,
-    id: Uuid,
-    add: &[String],
-    remove: &[String],
-) -> Result<()> {
-    for name in add {
-        tx.prepare_cached(
-            "INSERT INTO issue_labels (project_id, issue_id, name_key) VALUES (?1, ?2, ?3)",
-        )?
-        .execute(params![project, id, name_key(name)])?;
-    }
-    for name in remove {
-        tx.prepare_cached("DELETE FROM issue_labels WHERE project_id = ?1 AND issue_id = ?2 AND name_key = ?3 RETURNING issue_id")?
-            .query_row(params![project, id, name_key(name)], |_| Ok(()))?;
-    }
-    Ok(())
-}
-
-/// Bumps `updated_at` on Issues whose visible Labels change: all of them on
-/// delete (`new_name` is `None`), none on a metadata-only edit.
-fn touch_labeled_issues(
-    tx: &Transaction<'_>,
-    project: Uuid,
-    key: &str,
-    new_name: Option<&str>,
-    at: &str,
-) -> Result<()> {
-    tx.execute(
-        "UPDATE issues SET updated_at = ?4 WHERE id IN (
-            SELECT i.issue_id FROM issue_labels i JOIN labels l USING (project_id, name_key)
-            WHERE i.project_id = ?1 AND i.name_key = ?2 AND l.name IS NOT ?3
-         )",
-        params![project, key, new_name, at],
-    )?;
-    Ok(())
 }
 
 fn occupied(name: &str) -> Error {

@@ -53,6 +53,20 @@ impl Error {
         }
     }
 
+    pub(crate) fn not_found() -> Self {
+        Self::new(ErrorCode::NotFound, "Issue not found.")
+    }
+
+    pub(crate) fn other_project() -> Self {
+        Self::new(
+            ErrorCode::Invalid,
+            "Related Issues must belong to the same Project.",
+        )
+        .with_hint(
+            "Check the selected Project with birka project current and pass an Issue from it.",
+        )
+    }
+
     #[must_use]
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());

@@ -15,7 +15,8 @@ use uuid::Uuid;
 use crate::{
     AssigneeChange, ClaimTarget, CloseReason, ErrorCode, ExternalRef, Issue, IssueChange,
     IssueEdit, Label, LabelChanges, LabelEdit, ListQuery, MoveTo, ParentChange, Project,
-    RelationEdit, Store, event::Event,
+    RelationEdit, Store,
+    event::{Event, IssueEdited},
 };
 
 mod claims;
@@ -261,9 +262,11 @@ fn issue_changes(model: &Model) -> BoxedStrategy<Event> {
         (prop::option::of("[AB]"), prop::option::of("[xy]?"), labels).prop_map(
             move |(title, body, labels)| Event::IssueEdited {
                 id,
-                title,
-                body,
-                labels
+                edit: IssueEdited {
+                    title,
+                    body,
+                    labels
+                }
             }
         ),
         prop_oneof![Just(CloseReason::Completed), Just(CloseReason::NotPlanned)]
@@ -419,12 +422,13 @@ impl ReferenceStateMachine for Model {
             Event::ProjectRenamed { old_name, name } => {
                 model.project.as_ref() == Some(old_name) && name != old_name
             }
-            Event::IssueEdited { labels, .. } => {
+            Event::IssueEdited { edit, .. } => {
                 model.issues.contains_key(&step.number)
-                    && labels
+                    && edit
+                        .labels
                         .add
                         .iter()
-                        .chain(&labels.remove)
+                        .chain(&edit.labels.remove)
                         .all(|name| model.labels.contains_key(name))
             }
             Event::IssueClaimed { .. }
@@ -511,9 +515,12 @@ impl ReferenceStateMachine for Model {
             }
             (
                 Event::IssueEdited {
-                    title,
-                    body,
-                    labels,
+                    edit:
+                        IssueEdited {
+                            title,
+                            body,
+                            labels,
+                        },
                     ..
                 },
                 Some(issue),
@@ -728,16 +735,11 @@ fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate:
                 )
                 .map(drop);
         }
-        Event::IssueEdited {
-            title,
-            body,
-            labels,
-            ..
-        } => IssueChange::Edit(Box::new(IssueEdit {
-            title: title.clone(),
-            body: body.clone(),
+        Event::IssueEdited { edit, .. } => IssueChange::Edit(Box::new(IssueEdit {
+            title: edit.title.clone(),
+            body: edit.body.clone(),
             if_revision: model.issues.get(&step.number).map(|i| i.revision),
-            labels: labels.clone(),
+            labels: edit.labels.clone(),
             ..IssueEdit::default()
         })),
         Event::IssueClaimed { .. } => {

@@ -454,7 +454,14 @@ fn mutants(root: &Path, base: &str) -> io::Result<()> {
             // Skip mutants that the previous local run caught. CI starts clean.
             "--iterate",
         ]],
-    )
+    )?;
+    // The cargo-mutants summary counts only this iteration, so agents used to
+    // reconcile `target/mutants.out` by hand to see whether the whole diff passed.
+    eprintln!(
+        "Every mutant in the birka-core diff since {base} is caught or unviable, \
+         including those skipped as caught by an earlier run."
+    );
+    Ok(())
 }
 
 /// Names the artifacts that a build reported as compiled rather than fresh.

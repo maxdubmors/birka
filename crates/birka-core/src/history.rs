@@ -30,6 +30,9 @@ pub struct HistoryEvent {
     pub actor: String,
     #[serde(skip)]
     actor_prefix_len: Option<usize>,
+    /// Lets the activity view count revisions using the stored event's rule.
+    #[serde(skip)]
+    pub(crate) changes_revision: bool,
     /// The Project UUID stays the same across renames.
     pub project: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -185,16 +188,11 @@ impl HistoryKind {
                 body,
                 labels,
             },
-            Event::IssueEdited {
-                id,
-                title,
-                body,
-                labels,
-            } => Self::IssueEdited {
+            Event::IssueEdited { id, edit } => Self::IssueEdited {
                 issue: issue(id)?,
-                title,
-                body,
-                labels,
+                title: edit.title,
+                body: edit.body,
+                labels: edit.labels,
             },
             Event::ParentChanged { id, parent } => Self::ParentChanged {
                 issue: issue(id)?,
@@ -261,12 +259,15 @@ fn read_events(
     while let Some(row) = rows.next()? {
         let StoredEvent { import, event } =
             serde_json::from_str(&row.get::<_, String>("payload")?)?;
+        let changes_revision =
+            matches!(&event, Event::IssueEdited { edit, .. } if edit.changes_revision());
         let kind = HistoryKind::new(event, |id| Ok(numbers.query_row([id], |r| r.get(0))?))?;
         events.push(HistoryEvent {
             seq: row.get("seq")?,
             at: row.get("at")?,
             actor: row.get("actor")?,
             actor_prefix_len: row.get("actor_prefix_len")?,
+            changes_revision,
             project: row.get("project_id")?,
             import,
             kind,

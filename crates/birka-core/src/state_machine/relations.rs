@@ -7,7 +7,8 @@ use uuid::Uuid;
 use super::edit_relations;
 use crate::{
     CloseReason, ErrorCode, Issue, IssueChange, IssueEdit, LabelChanges, MoveTo, ParentChange,
-    RelationEdit, Store, event::Event,
+    RelationEdit, Store,
+    event::{Event, IssueEdited},
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -130,9 +131,11 @@ fn invalid_relation_events_roll_back_rebuild() -> TestResult {
             "2026-01-02T00:00:00.000Z",
             &Event::IssueEdited {
                 id: root,
-                title: Some("Partial rebuild".into()),
-                body: None,
-                labels: LabelChanges::default(),
+                edit: IssueEdited {
+                    title: Some("Partial rebuild".into()),
+                    body: None,
+                    labels: LabelChanges::default(),
+                },
             },
         )?;
         append_event(&store, project, "2026-01-03T00:00:00.000Z", &event)?;
