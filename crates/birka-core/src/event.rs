@@ -1,5 +1,5 @@
 use chrono::{DateTime, SecondsFormat, Utc};
-use rusqlite::{Connection, Row, Transaction, params};
+use rusqlite::{Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -9,12 +9,14 @@ mod payload;
 pub use payload::{CloseReason, ExternalRef, Label, LabelChanges};
 pub(crate) use payload::{IssueEdited, name_key};
 pub(crate) use projection::last_position;
+pub(crate) use read::{EventFilter, latest, read};
 
 #[cfg(test)]
 mod payload_tests;
 #[cfg(test)]
 mod project_tests;
 mod projection;
+mod read;
 
 /// The only spelling of an event time: RFC 3339 UTC with milliseconds, so the web UI
 /// gets UTC (ADR 0013) and text order is time order. `schema.sql` checks the shape.
@@ -39,11 +41,11 @@ impl From<DateTime<Utc>> for StoreTime {
 
 /// Optional metadata shares the payload with the event so existing Store logs replay as-is.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct StoredEvent {
+struct StoredEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub import: Option<Uuid>,
+    import: Option<Uuid>,
     #[serde(flatten)]
-    pub event: Event,
+    event: Event,
 }
 
 /// Writes events on behalf of one Actor in the caller's Project transaction.
@@ -212,21 +214,6 @@ impl Event {
             | Self::IssueReopened { id }
             | Self::CommentAdded { issue_id: id, .. } => Some(*id),
         }
-    }
-
-    /// The name a Project had before its latest rename, if it was ever renamed.
-    pub(crate) fn previous_name(conn: &Connection, project: Uuid) -> Result<Option<String>> {
-        let mut select =
-            conn.prepare("SELECT payload FROM events WHERE project_id = ?1 ORDER BY seq DESC")?;
-        let mut rows = select.query([project])?;
-        while let Some(row) = rows.next()? {
-            if let Self::ProjectRenamed { old_name, .. } =
-                serde_json::from_str(&row.get::<_, String>(0)?)?
-            {
-                return Ok(Some(old_name));
-            }
-        }
-        Ok(None)
     }
 
     pub(crate) fn rebuild(tx: &Transaction<'_>) -> Result<u64> {

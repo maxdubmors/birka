@@ -7,7 +7,7 @@ use crate::{
     Binding, CurrentProject, Error, ErrorCode, Project, ProjectOverride, ProjectWithBindings,
     Result, Store,
     binding::{canonical_directory, unbind_directory},
-    event::Event,
+    event::{self, Event},
     project::{named_project, normalize_name, project_by_name, resolve_project, unknown_project},
 };
 
@@ -187,11 +187,17 @@ impl Store {
         let Some(project) = named_project(&tx, old)? else {
             // A retry after a committed rename must not accidentally succeed for
             // an unrelated Project which happens to have the requested new name.
+            let previous_name = |event| match event {
+                Event::ProjectRenamed { old_name, .. } => Some(old_name),
+                _ => None,
+            };
             let retried = match named_project(&tx, &name)? {
-                Some(project) if project.name == name => Event::previous_name(&tx, project.id)?
-                    // SQLite's NOCASE folds only ASCII, like the comparison here.
-                    .is_some_and(|previous| previous.eq_ignore_ascii_case(&normalize_name(old)))
-                    .then_some(project),
+                Some(project) if project.name == name => {
+                    event::latest(&tx, project.id, previous_name)?
+                        // SQLite's NOCASE folds only ASCII, like the comparison here.
+                        .is_some_and(|previous| previous.eq_ignore_ascii_case(&normalize_name(old)))
+                        .then_some(project)
+                }
                 _ => None,
             };
             return retried.ok_or_else(|| unknown_project(old));
