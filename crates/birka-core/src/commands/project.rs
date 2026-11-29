@@ -53,6 +53,14 @@ fn bind_to(tx: &Transaction<'_>, binding: &Binding, project: Uuid) -> Result<()>
     }
 }
 
+/// Selects the name a rename left behind.
+fn previous_name(event: Event) -> Option<String> {
+    match event {
+        Event::ProjectRenamed { old_name, .. } => Some(old_name),
+        _ => None,
+    }
+}
+
 impl Store {
     /// Reads all projected Projects in name order.
     ///
@@ -187,10 +195,6 @@ impl Store {
         let Some(project) = named_project(&tx, old)? else {
             // A retry after a committed rename must not accidentally succeed for
             // an unrelated Project which happens to have the requested new name.
-            let previous_name = |event| match event {
-                Event::ProjectRenamed { old_name, .. } => Some(old_name),
-                _ => None,
-            };
             let retried = match named_project(&tx, &name)? {
                 Some(project) if project.name == name => {
                     event::latest(&tx, project.id, previous_name)?

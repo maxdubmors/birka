@@ -244,6 +244,7 @@ impl HistoryKind {
     }
 }
 
+/// Reads the events matching `filter` in sequence order.
 fn read_events(conn: &Connection, filter: EventFilter) -> Result<Vec<HistoryEvent>> {
     let mut numbers = conn.prepare("SELECT number FROM issues WHERE id = ?1")?;
     event::read(conn, filter, |row| {

@@ -2,6 +2,7 @@ mod contract;
 mod deslop;
 mod exports;
 mod github;
+mod payload;
 
 use std::{
     collections::BTreeSet,
@@ -142,13 +143,14 @@ fn affected(root: &Path, packages: &[Package], changed: &[PathBuf]) -> Option<BT
     }
 }
 
-/// Formatting and the export check are cheap, so they always cover the workspace.
+/// Formatting and the source checks are cheap, so they always cover the workspace.
 fn check(root: &Path) -> io::Result<()> {
     let selection = changed_paths(root)
         .zip(packages(root))
         .and_then(|(changed, packages)| affected(root, &packages, &changed));
     test_hygiene(root)?;
     exports::check(root)?;
+    payload::check(root)?;
     run(root, &[FMT])?;
     check_steps(selection).iter().try_for_each(|step| {
         let step: Vec<&str> = step.iter().map(String::as_str).collect();
@@ -539,6 +541,7 @@ fn main() -> ExitCode {
             .and_then(|()| lint_ci(&root))
             .and_then(|()| contract::check_ci(&root))
             .and_then(|()| exports::check(&root))
+            .and_then(|()| payload::check(&root))
             .and_then(|()| deslop::check(&root))
             .and_then(|()| run(&root, &[FMT, CLIPPY, TEST, DOCTEST]))
             .and_then(|()| fresh_rebuild(&root))

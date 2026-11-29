@@ -22,6 +22,8 @@ pub(crate) fn latest<T>(
     Ok(None)
 }
 
+/// The selections `history` reads in sequence order.
+// Copy lets `read` take the filter by value under clippy::needless_pass_by_value.
 #[derive(Clone, Copy)]
 pub(crate) enum EventFilter {
     Issue(Uuid),
