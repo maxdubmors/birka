@@ -54,6 +54,19 @@ fn bind_to(tx: &Transaction<'_>, binding: &Binding, project: Uuid) -> Result<()>
 }
 
 impl Store {
+    /// Reads all projected Projects in name order.
+    ///
+    /// # Errors
+    /// Returns an error if the projection cannot be read.
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        let mut select = self
+            .conn
+            .prepare("SELECT id, name FROM projects ORDER BY name")?;
+        Ok(select
+            .query_map([], Project::from_row)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Lists all Projects, including those without any local bindings.
     ///
     /// # Errors

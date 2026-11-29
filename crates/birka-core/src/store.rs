@@ -11,7 +11,7 @@ use unicase::UniCase;
 use uuid::Uuid;
 
 use crate::{
-    ActorName, Error, ErrorCode, Issue, IssueRef, Project, Result,
+    ActorName, Error, ErrorCode, Issue, IssueRef, Result,
     config::RootRule,
     event::{Event, EventWriter},
     filesystem::Filesystem,
@@ -214,24 +214,6 @@ impl Store {
         tx.commit()
             .map_err(|e| Error::from(e).context("Cannot commit the rebuilt Store."))?;
         Ok(replayed)
-    }
-
-    /// Reads all projected Projects in name order.
-    ///
-    /// # Errors
-    /// Returns an error if the projection cannot be read.
-    pub fn projects(&self) -> Result<Vec<Project>> {
-        let mut select = self
-            .conn
-            .prepare("SELECT id, name FROM projects ORDER BY name")?;
-        Ok(select
-            .query_map([], |row| {
-                Ok(Project {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Reads all projected Issues in a Project in number order.

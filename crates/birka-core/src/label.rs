@@ -39,7 +39,7 @@ impl LabelChanges {
 }
 
 impl Label {
-    pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             name: row.get("name")?,
             color: row.get("color")?,
@@ -70,6 +70,16 @@ impl Label {
         self.description = self.description.filter(|s| !s.is_empty());
         Ok(self)
     }
+}
+
+/// The Project's Labels in case-insensitive name order.
+pub(crate) fn project_labels(conn: &Connection, project: Uuid) -> Result<Vec<Label>> {
+    Ok(conn
+        .prepare(
+            "SELECT name, color, description FROM labels WHERE project_id = ?1 ORDER BY name_key",
+        )?
+        .query_map([project], Label::from_row)?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 pub(crate) fn find_label(conn: &Connection, project: Uuid, name: &str) -> Result<Option<Label>> {

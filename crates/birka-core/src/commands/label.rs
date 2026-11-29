@@ -4,7 +4,7 @@ use uuid::Uuid;
 use crate::{
     Error, ErrorCode, Label, Result, Store,
     event::{Event, name_key},
-    label::{find_label, unknown_label},
+    label::{find_label, project_labels, unknown_label},
 };
 
 #[derive(Debug, Default)]
@@ -67,9 +67,7 @@ impl Store {
     /// Returns an error if the Store cannot be read.
     pub fn labels(&self, project: Uuid) -> Result<Vec<Label>> {
         let tx = self.transaction(TransactionBehavior::Deferred)?;
-        Ok(tx.prepare(
-            "SELECT name, color, description FROM labels WHERE project_id = ?1 ORDER BY name_key",
-        )?.query_map([project], Label::from_row)?.collect::<rusqlite::Result<_>>()?)
+        project_labels(&tx, project)
     }
 
     /// Creates a Label in the Project's vocabulary.
