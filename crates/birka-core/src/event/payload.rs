@@ -1,7 +1,9 @@
-use serde::{Deserialize, Serialize};
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize, de::IntoDeserializer};
 use unicase::UniCase;
 
-use crate::{CloseReason, LabelChanges};
+use crate::LabelChanges;
 
 // SQLite's built-in NOCASE only folds ASCII. Surrounding spaces would let two
 // Labels look identical. Keep the display spelling separately.
@@ -21,6 +23,22 @@ pub(crate) struct IssueEdited {
 impl IssueEdited {
     pub(crate) fn changes_revision(&self) -> bool {
         self.title.is_some() || self.body.is_some()
+    }
+}
+
+// `as_str` is the spelling in the payload and in `issues.close_reason`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseReason {
+    Completed,
+    NotPlanned,
+}
+
+impl FromStr for CloseReason {
+    type Err = serde::de::value::Error;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        Self::deserialize(value.into_deserializer())
     }
 }
 

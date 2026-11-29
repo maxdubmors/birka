@@ -14,7 +14,7 @@ field-leak birka_core::issue::IssueFields::close_reason
 field-leak birka_core::issue::IssueFields::external_refs
 field-leak birka_core::issue::IssueFields::parent
 
-# Commands check blocker membership in the same transaction that records the event.
+# Commands read Label names and blocker membership in the transaction that records their event.
 field-leak birka_core::event::EventWriter::tx
 
 # The stored payload shares types with issue and label. Issue commands also live on Store.

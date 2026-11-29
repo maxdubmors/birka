@@ -46,9 +46,7 @@ impl Event {
                 )?;
             }
             Self::LabelCreated { label } => insert_label(tx, project, label)?,
-            Self::LabelEdited { old_name, label } => {
-                update_label(tx, project, old_name, label, at)?;
-            }
+            Self::LabelEdited { old_name, label } => update_label(tx, project, old_name, label, at)?,
             Self::LabelDeleted { name } => delete_label(tx, project, name, at)?,
             Self::IssueCreated {
                 id,
@@ -80,25 +78,16 @@ impl Event {
                 id,
                 parent,
                 position,
-            } => {
-                apply_move(tx, project, *id, *parent, *position)?;
-            }
-            Self::BlockerAdded { id, blocker } => {
-                apply_blocker(tx, project, *id, *blocker)?;
-            }
-            Self::BlockerRemoved { id, blocker } => {
-                tx.query_row(
-                    "DELETE FROM issue_blockers WHERE issue_id = ?1 AND blocker_id = ?2 RETURNING issue_id",
-                    params![id, blocker],
-                    |_| Ok(()),
-                )?;
-            }
+            } => apply_move(tx, project, *id, *parent, *position)?,
+            Self::BlockerAdded { id, blocker } => apply_blocker(tx, project, *id, *blocker)?,
+            Self::BlockerRemoved { id, blocker } => tx.query_row(
+                "DELETE FROM issue_blockers WHERE issue_id = ?1 AND blocker_id = ?2 RETURNING issue_id",
+                params![id, blocker],
+                |_| Ok(()),
+            )?,
             Self::IssueClaimed { id } => set_assignee(tx, project, *id, Some(actor), at)?,
             Self::AssigneeChanged { id, assignee } => {
-                let assignee = assignee.as_deref().map(|full| ActorName {
-                    full,
-                    prefix_len: None,
-                });
+                let assignee = assignee.as_deref().map(ActorName::from);
                 set_assignee(tx, project, *id, assignee, at)?;
             }
             Self::ExternalRefAdded {
@@ -202,7 +191,7 @@ fn touch_issue(tx: &Transaction<'_>, project: Uuid, id: Uuid, at: &str) -> rusql
     .query_row(params![project, id, at], |_| Ok(()))
 }
 
-fn insert_label(tx: &Transaction<'_>, project: Uuid, label: &Label) -> Result<()> {
+fn insert_label(tx: &Transaction<'_>, project: Uuid, label: &Label) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO labels (project_id, name_key, name, color, description)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -223,7 +212,7 @@ fn update_label(
     old_name: &str,
     label: &Label,
     at: &str,
-) -> Result<()> {
+) -> rusqlite::Result<()> {
     let key = name_key(old_name);
     touch_labeled_issues(tx, project, &key, Some(&label.name), at)?;
     tx.query_row(
@@ -238,19 +227,17 @@ fn update_label(
             label.description
         ],
         |_| Ok(()),
-    )?;
-    Ok(())
+    )
 }
 
-fn delete_label(tx: &Transaction<'_>, project: Uuid, name: &str, at: &str) -> Result<()> {
+fn delete_label(tx: &Transaction<'_>, project: Uuid, name: &str, at: &str) -> rusqlite::Result<()> {
     let key = name_key(name);
     touch_labeled_issues(tx, project, &key, None, at)?;
     tx.query_row(
         "DELETE FROM labels WHERE project_id = ?1 AND name_key = ?2 RETURNING name",
         params![project, key],
         |_| Ok(()),
-    )?;
-    Ok(())
+    )
 }
 
 fn update_issue_labels(
@@ -259,7 +246,7 @@ fn update_issue_labels(
     id: Uuid,
     add: &[String],
     remove: &[String],
-) -> Result<()> {
+) -> rusqlite::Result<()> {
     for name in add {
         tx.prepare_cached(
             "INSERT INTO issue_labels (project_id, issue_id, name_key) VALUES (?1, ?2, ?3)",
@@ -281,15 +268,15 @@ fn touch_labeled_issues(
     key: &str,
     new_name: Option<&str>,
     at: &str,
-) -> Result<()> {
+) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE issues SET updated_at = ?4 WHERE id IN (
             SELECT i.issue_id FROM issue_labels i JOIN labels l USING (project_id, name_key)
             WHERE i.project_id = ?1 AND i.name_key = ?2 AND l.name IS NOT ?3
          )",
         params![project, key, new_name, at],
-    )?;
-    Ok(())
+    )
+    .map(drop)
 }
 
 pub(crate) fn last_position(conn: &Connection, parent: Uuid) -> rusqlite::Result<i64> {

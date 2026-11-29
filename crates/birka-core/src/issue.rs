@@ -4,13 +4,13 @@ use rusqlite::{
     Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior, params,
     types::Value,
 };
-use serde::{Deserialize, Serialize, de::IntoDeserializer};
+use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
     ActorName, Error, ErrorCode, LabelChanges, ProjectOverride, Result, Store,
     config::RootRule,
-    event::{Event, EventWriter, IssueEdited},
+    event::{CloseReason, Event, EventWriter, IssueEdited},
     label::resolve_names,
     project::resolve_project,
 };
@@ -369,21 +369,6 @@ impl IssueKey {
         let sql = format!("{PROJECT_ISSUES} AND i.{column} = ?2");
         conn.query_row(&sql, params![project, value], IssueFields::from_row)
             .optional()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CloseReason {
-    Completed,
-    NotPlanned,
-}
-
-impl FromStr for CloseReason {
-    type Err = serde::de::value::Error;
-
-    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
-        Self::deserialize(value.into_deserializer())
     }
 }
 
