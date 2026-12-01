@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import icon from "../../assets/icon.svg";
 import type { Sidebar } from "./list";
 import { loosePath, projectPath, selectIssue, treePath } from "./routes";
 import { strings } from "./strings";
@@ -10,7 +9,12 @@ defineProps<{ view?: Sidebar }>();
 <template>
   <aside>
     <div class="brand">
-      <img :src="icon" alt="" width="24" height="24" />{{ strings.brand }}
+      <!-- The mark of assets/icon.svg in the text color, so it suits both themes. -->
+      <svg class="mark" aria-hidden="true" viewBox="0 0 64 64">
+        <rect width="64" height="64" rx="14" />
+        <text x="32" y="32" dy="0.35em" text-anchor="middle">B</text>
+      </svg>
+      {{ strings.brand }}
     </div>
     <template v-if="view">
       <nav :aria-label="strings.projects">
@@ -70,60 +74,72 @@ defineProps<{ view?: Sidebar }>();
 <style scoped>
 aside {
   position: sticky;
-  top: 0;
-  height: 100dvh;
+  top: var(--frame);
+  height: calc(100dvh - 2 * var(--frame));
   overflow: auto;
-  padding: 0 0.85rem 1.5rem;
-  background: var(--page);
-  border-right: 1px solid var(--line);
+  padding: 0 4px 16px;
 }
 .brand {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
-  height: 4.25rem;
-  padding-inline: 0.65rem;
-  font-size: 1.35rem;
-  font-weight: 700;
-  letter-spacing: -0.04em;
+  gap: 10px;
+  height: 52px;
+  padding-inline: 10px;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+.mark {
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+.mark rect {
+  fill: currentColor;
+}
+.mark text {
+  fill: var(--surface);
+  font-size: 32px;
+  font-weight: 600;
 }
 nav {
-  margin-top: 1.25rem;
+  margin-top: 20px;
 }
 h2 {
-  margin: 0 0 0.3rem;
-  padding: 0 0.65rem;
+  margin: 0 0 4px;
+  padding: 0 10px;
   color: var(--muted);
-  font-size: 0.85rem;
+  font-size: 12px;
   font-weight: 600;
 }
 a {
   display: block;
-  padding: 0.38rem 0.65rem;
-  border-radius: 5px;
+  padding: 6px 10px;
+  border-radius: 8px;
   overflow-wrap: anywhere;
+  transition: background 0.12s;
 }
 a:hover {
-  background: var(--hover);
+  background: var(--chrome-hover);
 }
 a:not(.project, .working).router-link-exact-active,
 .selected {
-  background: var(--selected);
-  color: var(--accent);
+  background: var(--surface);
+  box-shadow: var(--shadow);
 }
 .project {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: 8px;
 }
 .project.current {
   font-weight: 650;
 }
 .project-mark {
-  width: 0.65rem;
-  height: 0.65rem;
+  width: 8px;
+  height: 8px;
   border: 1px solid var(--muted);
-  border-radius: 3px;
+  border-radius: 999px;
   flex: none;
 }
 .current .project-mark {
@@ -133,28 +149,27 @@ a:not(.project, .working).router-link-exact-active,
 .working small {
   display: block;
   color: var(--muted);
+  font-size: 12px;
 }
 @media (max-width: 640px) {
   aside {
     position: static;
     height: auto;
     max-height: 38dvh;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-    padding-block: 0.5rem;
+    padding-block: 4px;
   }
   .brand {
-    height: 2.5rem;
+    height: 36px;
   }
   nav {
     display: flex;
     align-items: baseline;
     flex-wrap: wrap;
-    margin-top: 0.3rem;
+    margin-top: 4px;
   }
   .working small {
     display: inline;
-    margin-left: 0.4rem;
+    margin-left: 6px;
   }
 }
 </style>

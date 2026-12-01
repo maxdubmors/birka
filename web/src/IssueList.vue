@@ -124,24 +124,24 @@ defineExpose({ focus, move, openIssue, active });
 summary {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
-  padding: 0.55rem var(--inset);
-  background: var(--page);
-  border-bottom: 1px solid var(--line);
-  cursor: pointer;
+  gap: 8px;
+  padding: 16px var(--inset) 6px;
+  font-size: var(--text-meta);
   font-weight: 600;
+  cursor: pointer;
 }
 summary::-webkit-details-marker {
   display: none;
 }
 summary::after {
   content: "";
-  width: 0.4rem;
-  height: 0.4rem;
+  width: 6px;
+  height: 6px;
   margin-inline-start: auto;
   border: solid var(--muted);
   border-width: 0 1px 1px 0;
   transform: rotate(-45deg);
+  transition: transform 0.15s;
 }
 details[open] > summary::after {
   transform: rotate(45deg);
@@ -154,6 +154,6 @@ details[open] > summary::after {
 ul {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 0 var(--rail);
 }
 </style>

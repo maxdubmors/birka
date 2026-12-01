@@ -275,10 +275,13 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+/* The sidebar lies on the canvas; the list and the panel are surfaces a --frame apart and from the edges. */
 .workspace {
   display: grid;
   grid-template-columns: clamp(15rem, 18vw, 20rem) minmax(0, 1fr);
+  gap: var(--frame);
   min-height: 100dvh;
+  padding: var(--frame);
 }
 @media (min-width: 921px) {
   .workspace.with-panel {
@@ -290,39 +293,45 @@ onUnmounted(() => {
   }
 }
 main {
-  --inset: clamp(1rem, 2.5vw, 2.5rem);
-  background: var(--surface);
+  /* Text column of the header and the rows; the rows' fills reach --rail from the edge. */
+  --inset: 22px;
+  --rail: 8px;
   min-width: 0;
+  min-height: calc(100dvh - 2 * var(--frame));
+  padding-bottom: 8px;
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: clip;
 }
 .breadcrumb {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.65rem;
-  padding: 1.4rem var(--inset);
-  border-bottom: 1px solid var(--line);
+  align-items: center;
+  gap: 8px;
+  padding: 20px var(--inset) 6px;
   overflow-wrap: anywhere;
 }
 .breadcrumb a,
 .breadcrumb span {
   color: var(--muted);
+  transition: color 0.12s;
 }
 .breadcrumb a:hover {
   color: var(--accent);
 }
 h1 {
   margin: 0;
-  font-size: 1.15rem;
-  font-weight: 650;
+  font: 600 22px/1.2 var(--font-serif);
+  letter-spacing: -0.015em;
 }
 .message {
-  padding: 1.2rem var(--inset);
+  padding: 16px var(--inset);
   margin: 0;
   color: var(--muted);
 }
 .expand-search {
   display: inline-block;
-  margin: 0.8rem var(--inset);
+  margin: 12px var(--inset);
   color: var(--accent);
 }
 .expand-search:hover {
@@ -330,13 +339,23 @@ h1 {
 }
 .notice {
   margin: 0;
-  padding: 0.65rem var(--inset);
+  padding: 10px var(--inset);
   background: light-dark(#fff4d7, #39301e);
   color: light-dark(#6e4a09, #f7d48e);
 }
 @media (max-width: 640px) {
   .workspace {
-    display: block;
+    display: flex;
+    flex-direction: column;
+  }
+  main {
+    min-height: auto;
+  }
+}
+@media (max-width: 560px) {
+  main {
+    --inset: 12px;
+    --rail: 4px;
   }
 }
 </style>
