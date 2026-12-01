@@ -30,12 +30,12 @@ defineProps<{ kind: GroupKind }>();
   color: var(--muted);
 }
 .in_progress {
-  color: light-dark(#996808, #e2ba67);
+  color: var(--tone-preparing);
 }
 .blocked {
-  color: light-dark(#ab503d, #e69883);
+  color: var(--tone-blocked);
 }
 .closed {
-  color: var(--accent);
+  color: var(--tone-ok);
 }
 </style>

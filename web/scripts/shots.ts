@@ -1,6 +1,6 @@
 // Screenshots of UI states for a human or an agent to look at.
 //
-//   bun scripts/shots.ts [--width 1400] [--height 800] [--out dir]
+//   bun scripts/shots.ts [--width 1400] [--height 800] [--dark] [--out dir]
 //     [--cli '["create","--title","Child","--parent","2"]'] step...
 //
 // A step starting with "/" opens that path and query on the demo server.
@@ -20,6 +20,7 @@ const { values, positionals: steps } = parseArgs({
     width: { type: "string", default: "1400" },
     height: { type: "string", default: "800" },
     out: { type: "string" },
+    dark: { type: "boolean", default: false },
     cli: { type: "string", multiple: true, default: [] },
   },
 });
@@ -32,6 +33,7 @@ const browser = await chromium.launch();
 try {
   const page = await browser.newPage({
     viewport: { width: Number(values.width), height: Number(values.height) },
+    colorScheme: values.dark ? "dark" : "light",
   });
   // The live update stream never finishes. Every other request settles the page.
   const pending = new Map<Request, Promise<void>>();

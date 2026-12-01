@@ -6,13 +6,12 @@
     "ci": "bun scripts/ci.ts",
     "fmt": "bun fmt",
     "dev": "cargo build --locked -p birka && bun scripts/dev.ts",
-    "build": "bun --bun vite build && cat node_modules/@fontsource-variable/inter/LICENSE >> ../crates/birka/web-dist/licenses.md && cd ../crates/birka/web-dist && shasum -a 256 index.html licenses.md assets/* > ../web-ui.sha256",
+    "build": "bun --bun vite build && cd ../crates/birka/web-dist && shasum -a 256 index.html licenses.md assets/* > ../web-ui.sha256",
     "lint": "bun --bun eslint . --max-warnings 0",
     "typecheck": "bun --bun vue-tsc --noEmit",
     "e2e": "bunx --bun playwright test"
   },
   "dependencies": {
-    "@fontsource-variable/inter": "^5",
     "reka-ui": "^2.12.0",
     "vue": "^3.5",
     "vue-router": "^5"

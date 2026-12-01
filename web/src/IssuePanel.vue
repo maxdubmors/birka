@@ -52,7 +52,9 @@ const relations = [
         <template v-if="issue.labels.length">
           <dt>{{ strings.labels }}</dt>
           <dd class="labels">
-            <span v-for="label in issue.labels" :key="label">{{ label }}</span>
+            <span v-for="label in issue.labels" :key="label" class="pill">{{
+              label
+            }}</span>
           </dd>
         </template>
         <dt>{{ strings.author }}</dt>
@@ -86,7 +88,7 @@ const relations = [
             </RouterLink>
             <span
               v-if="child.progress.total"
-              class="count"
+              class="pill count"
               :title="
                 strings.children(
                   child.title,
@@ -97,7 +99,7 @@ const relations = [
             >
               {{ child.progress.closed }}/{{ child.progress.total }}
             </span>
-            <span v-if="child.frontier" class="frontier">{{
+            <span v-if="child.frontier" class="pill">{{
               strings.frontier
             }}</span>
           </li>
@@ -167,13 +169,13 @@ const relations = [
 <style scoped>
 .panel {
   position: sticky;
-  top: 0;
-  height: 100dvh;
+  top: var(--frame);
+  height: calc(100dvh - 2 * var(--frame));
   overflow: auto;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
-  padding: 1rem clamp(1.15rem, 2vw, 2rem) 2rem;
-  border-inline-start: 1px solid var(--line);
+  padding: 18px 24px 32px;
+  border-radius: 10px;
   background: var(--surface);
 }
 header,
@@ -182,7 +184,7 @@ header,
 li {
   display: flex;
   align-items: baseline;
-  gap: 0.55rem;
+  gap: 8px;
 }
 header {
   align-items: center;
@@ -191,29 +193,39 @@ header {
   margin-inline-start: auto;
   display: grid;
   place-items: center;
-  font-size: 1.5rem;
-  height: 2rem;
-  width: 2rem;
-  border-radius: 4px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--chrome);
+  font-size: 20px;
+  transition:
+    background 0.12s,
+    color 0.12s;
 }
 .close:hover {
-  background: var(--hover);
+  background: var(--chrome-hover);
+  color: var(--ink);
 }
 h2 {
-  font-size: 1.45rem;
-  line-height: 1.3;
-  margin: 0.4rem 0 1.25rem;
+  margin: 8px 0 18px;
+  font: 600 22px/1.25 var(--font-serif);
+  letter-spacing: -0.015em;
 }
 h3 {
-  font-size: 1rem;
-  margin: 0 0 0.55rem;
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
 }
 dl {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   align-items: baseline;
-  gap: 0.4rem 1.25rem;
+  gap: 8px 20px;
   margin: 0;
+  font-size: 13px;
+}
+dt {
+  font-size: var(--text-meta);
 }
 dd {
   margin: 0;
@@ -226,11 +238,11 @@ time,
 .close {
   color: var(--muted);
 }
-.number,
-.count {
-  font-variant-numeric: tabular-nums;
+.number {
+  font: var(--text-meta) var(--font-mono);
 }
 .count {
+  font-variant-numeric: tabular-nums;
   font-weight: 450;
 }
 .labels,
@@ -238,21 +250,19 @@ li,
 .byline {
   flex-wrap: wrap;
 }
-.labels span,
-.frontier {
-  border: 1px solid var(--line);
-  border-radius: 1rem;
-  padding: 0 0.5rem;
-  font-size: 0.85rem;
-}
-.frontier {
-  color: var(--accent);
+.labels {
+  align-items: center;
+  gap: 6px;
 }
 section,
 .body {
-  margin-top: 1.3rem;
-  border-top: 1px solid var(--line);
-  padding-top: 1rem;
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--hair);
+}
+.body {
+  font-size: 15px;
+  line-height: 1.6;
 }
 ul,
 ol {
@@ -261,7 +271,7 @@ ol {
   margin: 0;
 }
 li + li {
-  margin-top: 0.35rem;
+  margin-top: 6px;
 }
 section a:hover {
   color: var(--accent);
@@ -273,25 +283,30 @@ section a:hover {
 }
 .event {
   display: block;
-  padding: 0.5rem 0;
+  padding: 10px 0;
 }
 .event + .event {
-  border-top: 1px solid var(--line);
+  margin-top: 0;
+  border-top: 1px solid var(--hair);
 }
 .byline time {
   margin-inline-start: auto;
-  font-size: 0.85rem;
+  font-size: 12px;
+}
+.change {
+  font-size: 13px;
 }
 .comment {
-  margin-top: 0.45rem;
+  margin-top: 6px;
 }
 @media (max-width: 920px) {
   .panel {
     position: fixed;
-    inset: 0 0 0 auto;
-    width: min(36rem, 100%);
+    inset: var(--frame) var(--frame) var(--frame) auto;
     z-index: 1;
-    box-shadow: -4px 0 16px #0001;
+    width: min(36rem, calc(100% - 2 * var(--frame)));
+    height: auto;
+    box-shadow: var(--shadow-overlay);
   }
 }
 </style>
