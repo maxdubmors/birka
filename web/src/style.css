@@ -70,22 +70,10 @@ a {
   --tone-bg: var(--tone-blocked-bg);
 }
 
-/* Blink and WebKit draw 6px thumbs on a clear track; Firefox only knows "thin". */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track,
-::-webkit-scrollbar-corner {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  border-radius: 3px;
-  background: var(--scrollbar);
-}
-@supports not selector(::-webkit-scrollbar) {
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: var(--scrollbar) transparent;
-  }
+/* Thin thumbs on a clear track. Every supported browser knows the standard
+   properties, so they stand alone without ::-webkit-scrollbar, and macOS keeps
+   its overlay scrollbars that show only while scrolling. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar) transparent;
 }
