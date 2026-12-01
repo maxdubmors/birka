@@ -227,6 +227,67 @@ test("help stays modal when history restores the panel behind it", async ({
   });
 });
 
+test("help holds the page still under the wheel", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(
+    browserName === "webkit",
+    "WebKit lets a dialog without overflow pass the scroll on",
+  );
+  await page.setViewportSize({ width: 1000, height: 320 });
+  await withDemo(async (demo) => {
+    // Enough rows for the page to scroll.
+    for (let n = 1; n <= 12; n++)
+      demo.cli("create", "--title", `Filler ${String(n)}`);
+    await page.goto(demo.url);
+    await expect(page.getByRole("listbox")).toBeVisible();
+    // A wheel scrolls the page within the next frames, so read after two.
+    const scrollY = () =>
+      page.evaluate(async () => {
+        for (let frame = 0; frame < 2; frame++)
+          await new Promise(requestAnimationFrame);
+        return window.scrollY;
+      });
+    await page.keyboard.press("Shift+Slash");
+    const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    await expect(help).toBeVisible();
+    const box = await help.boundingBox();
+    if (!box) throw new Error("help has no box");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, 100);
+    // The dialog is centred, so the top-left corner lies on the backdrop.
+    await page.mouse.move(4, 4);
+    await page.mouse.wheel(0, 100);
+    expect(await scrollY()).toBe(0);
+
+    await page.keyboard.press("Escape");
+    await expect(help).toBeHidden();
+    // The same wheel over the list scrolls the page once the help is gone.
+    await page.mouse.move(500, 200);
+    await page.mouse.wheel(0, 100);
+    await expect.poll(scrollY).toBe(100);
+  });
+});
+
+test("a click on the backdrop closes help", async ({ page }) => {
+  await withDemo(async (demo) => {
+    await page.goto(demo.url + "?issue=2");
+    await expect(page.getByRole("listbox")).toBeVisible();
+    await page.keyboard.press("Shift+Slash");
+    const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    await expect(help).toBeVisible();
+    await help.getByRole("heading").click();
+    await expect(help).toBeVisible();
+    // The dialog is centred, so the top-left corner lies on the backdrop.
+    await page.mouse.click(4, 4);
+    await expect(help).toBeHidden();
+    // Escape now reaches the panel: the page knows the help has closed.
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(demo.url);
+  });
+});
+
 test("search is visible when invoked from a full-width panel", async ({
   page,
 }) => {
