@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { basic, type Seed } from "./fixtures";
 
 export function binaryPath(): string {
   if (process.env.BIRKA_BIN) return process.env.BIRKA_BIN;
@@ -71,6 +72,7 @@ interface Demo {
 export async function withDemo(
   use: (demo: Demo) => Promise<void>,
   actorEnv: Record<string, string> = { BIRKA_ACTOR: "demo" },
+  seed: Seed = basic,
 ) {
   const binary = binaryPath();
   const deadline = Date.now() + 30_000;
@@ -92,10 +94,7 @@ export async function withDemo(
       encoding: "utf8",
     });
   try {
-    cli("init", "Demo");
-    cli("create", "--title", "Review the release notes");
-    cli("create", "--title", "Publish the first build");
-    cli("close", "1");
+    seed(cli, cwd);
     let server = await serve(binary, cwd, env, "0", remaining());
     try {
       await use({

@@ -10,10 +10,6 @@ export default defineConfig({
     emptyOutDir: true,
     assetsInlineLimit: 0,
   },
-  server: {
-    host: "127.0.0.1",
-    proxy: {
-      "/api": { target: process.env.BIRKA_SERVE_URL, changeOrigin: true },
-    },
-  },
+  // scripts/dev.ts routes /api to the Store of the chosen fixture.
+  server: { host: "127.0.0.1" },
 });

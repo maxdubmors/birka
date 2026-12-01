@@ -58,6 +58,7 @@ export const strings = {
   children: (title: string, closed: number, total: number) =>
     `Children of ${title}: ${String(closed)}/${String(total)} closed`,
   blockedBy: (number: string) => `Blocked by #${number}`,
+  showPath: "Show full path",
 };
 
 export function activityText(event: ActivityDetail): string {

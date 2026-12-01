@@ -145,6 +145,21 @@ function keydown(event: KeyboardEvent) {
   });
 }
 
+// A deep tree shows the Project, "…" and the parent until "…" is pressed.
+const pathExpanded = ref(false);
+watch(
+  () => route.path,
+  () => {
+    pathExpanded.value = false;
+  },
+);
+const crumbs = computed(() => {
+  const ancestors = list.value?.breadcrumbs.slice(0, -1) ?? [];
+  if (pathExpanded.value || ancestors.length <= 2)
+    return { hidden: false, shown: ancestors };
+  return { hidden: true, shown: ancestors.slice(-1) };
+});
+
 const heading = computed(
   () =>
     context.value?.title ??
@@ -210,26 +225,40 @@ onUnmounted(() => {
         {{ strings.noProject }}
       </p>
       <template v-else-if="list?.project">
-        <nav class="breadcrumb" :aria-label="strings.breadcrumb">
-          <RouterLink :to="projectPath(list.project)">{{
-            list.project
-          }}</RouterLink>
-          <template
-            v-for="crumb in list.breadcrumbs.slice(0, -1)"
-            :key="crumb.number"
-          >
-            <span aria-hidden="true">/</span>
-            <RouterLink :to="treePath(list.project, crumb.number)">{{
-              crumb.title
-            }}</RouterLink>
-          </template>
-          <span aria-hidden="true">/</span>
-          <h1 aria-current="page">{{ heading }}</h1>
+        <header class="heading">
+          <nav class="breadcrumb" :aria-label="strings.breadcrumb">
+            <span class="crumb">
+              <RouterLink :to="projectPath(list.project)">{{
+                list.project
+              }}</RouterLink>
+            </span>
+            <span v-if="crumbs.hidden" class="crumb">
+              <button
+                type="button"
+                class="more"
+                :aria-label="strings.showPath"
+                :title="strings.showPath"
+                @click="pathExpanded = true"
+              >
+                …
+              </button>
+            </span>
+            <span
+              v-for="crumb in crumbs.shown"
+              :key="crumb.number"
+              class="crumb"
+            >
+              <RouterLink :to="treePath(list.project, crumb.number)">
+                <bdi>{{ crumb.title }}</bdi>
+              </RouterLink>
+            </span>
+            <h1 aria-current="page" dir="auto">{{ heading }}</h1>
+          </nav>
           <ShortcutHelp
             ref="help"
             @toggle="keyboard.setActive('help', $event)"
           />
-        </nav>
+        </header>
         <IssueFilters
           ref="issueFilters"
           v-model:hide-closed="hideClosed"
@@ -303,21 +332,46 @@ main {
   background: var(--surface);
   overflow: clip;
 }
-.breadcrumb {
+/* The help button keeps its corner however the path wraps. */
+.heading {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   padding: 20px var(--inset) 6px;
+}
+.breadcrumb {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 0;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
-.breadcrumb a,
-.breadcrumb span {
+/* The separator follows the crumb's last character without a space, so it
+   never starts a line of its own. */
+.crumb {
+  min-width: 0;
   color: var(--muted);
+}
+.crumb::after {
+  content: "/" / "";
+  margin-inline: 8px;
+}
+.breadcrumb a {
   transition: color 0.12s;
 }
-.breadcrumb a:hover {
+.breadcrumb a:hover,
+.more:hover {
   color: var(--accent);
+}
+.more {
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }
 h1 {
   margin: 0;
