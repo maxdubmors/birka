@@ -4,7 +4,7 @@ status: accepted
 
 # Пользовательский конфиг строгий: любая ошибка останавливает команду, имя человека задаётся через `actor.fallback`
 
-Конфиг birka — это каталог с `config.toml` и `config.d/*.toml`. Каталог ищется так: `BIRKA_CONFIG_DIR` > `$XDG_CONFIG_HOME/birka` > `~/.config/birka`, на macOS тоже. Конфиг описывает только машину. В MVP у него четыре секции: правила корня `[[root]]`, записи `[[actor.session]]`, `[serve] port` и `[actor] fallback`. Любая ошибка в любом файле, включая неизвестный ключ, останавливает команду с кодом `config_invalid`. Пропущенный файл с `actor.session` молча отдал бы агентам общий Actor, и строгий Claim перестал бы различать сессии. Подробности в [решении](https://github.com/maxdubmors/birka/issues/22).
+Конфиг birka — это каталог с `config.toml` и `config.d/*.toml`. Каталог ищется так: `BIRKA_CONFIG_DIR` > `$XDG_CONFIG_HOME/birka` > `~/.config/birka`, на macOS тоже. Конфиг описывает только машину. В MVP у него четыре секции: правила корня `[[root]]`, записи `[[actor.session]]`, `[serve] port` и `[actor] fallback`. Любая ошибка в любом файле, включая неизвестный ключ, останавливает команду с кодом `config_invalid`. Пропущенный файл с `actor.session` молча отдал бы агентам общий Actor, и строгий Claim перестал бы различать сессии. Подробности в решении (birka#22).
 
 ## Considered Options
 

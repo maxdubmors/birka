@@ -4,7 +4,7 @@ status: accepted
 
 # Минимальная модель Issue: два статуса, строгий claim, CAS по ревизии
 
-У Issue только два статуса: `open` и `closed`. «В работе» означает, что у открытого Issue есть assignee, а «заблокирован» вычисляется по открытым `blocked_by`. Claim атомарно назначает Issue на текущего Actor, только если Issue открыт и у него нет assignee, и отказывает, даже если assignee — тот же Actor. Правки title/body защищены ревизией содержимого (`edit --if-revision N`), а не операцией «дописать в секцию». Удалять Issue и переносить его в другой Project нельзя. Подробности в [решении](https://github.com/maxdubmors/birka/issues/7).
+У Issue только два статуса: `open` и `closed`. «В работе» означает, что у открытого Issue есть assignee, а «заблокирован» вычисляется по открытым `blocked_by`. Claim атомарно назначает Issue на текущего Actor, только если Issue открыт и у него нет assignee, и отказывает, даже если assignee — тот же Actor. Правки title/body защищены ревизией содержимого (`edit --if-revision N`), а не операцией «дописать в секцию». Удалять Issue и переносить его в другой Project нельзя. Подробности в решении (birka#7).
 
 ## Considered Options
 

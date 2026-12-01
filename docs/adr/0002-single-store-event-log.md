@@ -4,7 +4,7 @@ status: accepted
 
 # Один Store в SQLite WAL, журнал событий как источник истины
 
-Все Project пользователя лежат в одном файле SQLite (WAL, `synchronous = FULL`) в `$XDG_DATA_HOME/birka` (по умолчанию `~/.local/share/birka`, на macOS тоже), вне любых рабочих копий. Истина — append-only таблица `events`: таблицы состояния считаются её проекцией, пишутся в той же транзакции и восстанавливаются из событий заново. Так в MVP получаются атомарность и CAS силами SQLite, а будущая синхронизация между машинами строится журналом операций в духе git-bug, без LWW по wall-clock. Подробности в [исследовании](https://github.com/maxdubmors/birka/issues/4) и [решении](https://github.com/maxdubmors/birka/issues/9).
+Все Project пользователя лежат в одном файле SQLite (WAL, `synchronous = FULL`) в `$XDG_DATA_HOME/birka` (по умолчанию `~/.local/share/birka`, на macOS тоже), вне любых рабочих копий. Истина — append-only таблица `events`: таблицы состояния считаются её проекцией, пишутся в той же транзакции и восстанавливаются из событий заново. Так в MVP получаются атомарность и CAS силами SQLite, а будущая синхронизация между машинами строится журналом операций в духе git-bug, без LWW по wall-clock. Подробности в исследовании (birka#4) и решении (birka#9).
 
 ## Considered Options
 

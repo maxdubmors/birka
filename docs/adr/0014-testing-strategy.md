@@ -13,7 +13,7 @@ status: accepted
 5. `birka serve` по HTTP и SSE против записи отдельным процессом CLI;
 6. Playwright против настоящего serve и `bun test`.
 
-Детерминированной симуляции нет, вместо неё воспроизводимость по сиду. Порога покрытия нет, вместо него `cargo mutants --in-diff`. Подробности в [решении](https://github.com/maxdubmors/birka/issues/25), исходные данные в [исследовании](https://github.com/maxdubmors/birka/issues/21).
+Детерминированной симуляции нет, вместо неё воспроизводимость по сиду. Порога покрытия нет, вместо него `cargo mutants --in-diff`. Подробности в решении (birka#25), исходные данные в исследовании (birka#21).
 
 ## Considered Options
 

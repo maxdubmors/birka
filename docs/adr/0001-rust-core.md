@@ -4,7 +4,7 @@ status: accepted
 
 # Ядро и CLI на Rust с вкомпилированной SQLite
 
-Ядро и CLI birka пишем на Rust. В пользу Rust два аргумента: эталонная C SQLite, вкомпилированная в бинарь (`rusqlite[bundled]`), и единственный зрелый путь встроить ядро in-process в будущие нативные приложения: в Swift через `uniffi`, в GTK под Linux как обычный crate (`gtk4-rs`). Go по критериям почти равноценен, но из Swift он доступен только через ручной C ABI, а его SQLite-драйверы либо заново реализуют файловые блокировки (pure-Go), либо лишают Go простой кросс-сборки (cgo). Подробности в [исследовании](https://github.com/maxdubmors/birka/issues/5) и [решении](https://github.com/maxdubmors/birka/issues/8).
+Ядро и CLI birka пишем на Rust. В пользу Rust два аргумента: эталонная C SQLite, вкомпилированная в бинарь (`rusqlite[bundled]`), и единственный зрелый путь встроить ядро in-process в будущие нативные приложения: в Swift через `uniffi`, в GTK под Linux как обычный crate (`gtk4-rs`). Go по критериям почти равноценен, но из Swift он доступен только через ручной C ABI, а его SQLite-драйверы либо заново реализуют файловые блокировки (pure-Go), либо лишают Go простой кросс-сборки (cgo). Подробности в исследовании (birka#5) и решении (birka#8).
 
 ## Considered Options
 

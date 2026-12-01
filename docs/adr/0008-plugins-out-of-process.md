@@ -4,7 +4,7 @@ status: accepted
 
 # Plugin — отдельный процесс поверх CLI, без хуков; изменения он читает из `history --since`
 
-Plugin — отдельная программа на любом языке, которая работает с birka так же, как агент, через CLI с `--json`. Отдельного API для Plugin нет. `birka <name>` запускает `birka-<name>` из `PATH`, если встроенной команды с таким именем нет, и передаёт ему уже вычисленные `BIRKA_PROJECT`, `BIRKA_ACTOR`, `BIRKA_DATA_DIR` и `BIRKA_BIN`. Хуков нет совсем, ни синхронных, ни асинхронных, и отклонить операцию Plugin не может. Об изменениях он узнаёт из ленты `history --since <seq> [--all-projects] --json`, а курсор хранит сам. В Store от Plugin остаются только внешние ссылки `{system, key, url}` и обычные события, записанные от его Actor. Подробности в [решении](https://github.com/maxdubmors/birka/issues/12).
+Plugin — отдельная программа на любом языке, которая работает с birka так же, как агент, через CLI с `--json`. Отдельного API для Plugin нет. `birka <name>` запускает `birka-<name>` из `PATH`, если встроенной команды с таким именем нет, и передаёт ему уже вычисленные `BIRKA_PROJECT`, `BIRKA_ACTOR`, `BIRKA_DATA_DIR` и `BIRKA_BIN`. Хуков нет совсем, ни синхронных, ни асинхронных, и отклонить операцию Plugin не может. Об изменениях он узнаёт из ленты `history --since <seq> [--all-projects] --json`, а курсор хранит сам. В Store от Plugin остаются только внешние ссылки `{system, key, url}` и обычные события, записанные от его Actor. Подробности в решении (birka#12).
 
 ## Considered Options
 

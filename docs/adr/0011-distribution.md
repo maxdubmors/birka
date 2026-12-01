@@ -4,7 +4,7 @@ status: accepted
 
 # Дистрибуция: готовые бинари на SQLite из сборки, отказ на старой SQLite, без сети и самообновления
 
-birka поставляется готовыми бинарями из GitHub Releases, которые собирает `dist`. Бинари выходят только для `aarch64-apple-darwin` и для Linux `x86_64`/`aarch64` в варианте `-musl`. Через те же архивы работают `curl | sh`, свой Homebrew tap, `cargo binstall` и AUR-пакет `birka-bin`. Отдельной feature `system-sqlite` нет. Если SQLite в процессе старше 3.51.3, ядро отказывается открывать Store. Только так можно поймать сборку упаковщика на системной SQLite с WAL-reset bug ([ADR 0001](0001-rust-core.md)). Подробности в [исследовании](https://github.com/maxdubmors/birka/issues/19) и [решении](https://github.com/maxdubmors/birka/issues/23).
+birka поставляется готовыми бинарями из GitHub Releases, которые собирает `dist`. Бинари выходят только для `aarch64-apple-darwin` и для Linux `x86_64`/`aarch64` в варианте `-musl`. Через те же архивы работают `curl | sh`, свой Homebrew tap, `cargo binstall` и AUR-пакет `birka-bin`. Отдельной feature `system-sqlite` нет. Если SQLite в процессе старше 3.51.3, ядро отказывается открывать Store. Только так можно поймать сборку упаковщика на системной SQLite с WAL-reset bug ([ADR 0001](0001-rust-core.md)). Подробности в исследовании (birka#19) и решении (birka#23).
 
 ## Considered Options
 
