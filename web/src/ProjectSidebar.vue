@@ -4,6 +4,13 @@ import { loosePath, projectPath, selectIssue, treePath } from "./routes";
 import { strings } from "./strings";
 
 defineProps<{ view?: Sidebar }>();
+
+/** Splits off the end, which tells apart Actors sharing a long prefix such as agent:…-session-. */
+function headAndTail(name: string) {
+  const chars = Array.from(name);
+  const cut = chars.length > 16 ? chars.length - 8 : chars.length;
+  return [chars.slice(0, cut).join(""), chars.slice(cut).join("")];
+}
 </script>
 
 <template>
@@ -30,14 +37,15 @@ defineProps<{ view?: Sidebar }>();
         </RouterLink>
       </nav>
       <template v-if="view.project">
-        <nav :aria-label="strings.trees">
+        <nav v-if="view.trees.length" :aria-label="strings.trees">
           <h2>{{ strings.trees }}</h2>
           <RouterLink
             v-for="tree in view.trees"
             :key="tree.number"
             :to="treePath(view.project, tree.number)"
+            :title="tree.title"
           >
-            {{ tree.title }}
+            <span class="clamp" dir="auto">{{ tree.title }}</span>
           </RouterLink>
         </nav>
         <nav :aria-label="strings.views">
@@ -48,7 +56,7 @@ defineProps<{ view?: Sidebar }>();
             strings.loose
           }}</RouterLink>
         </nav>
-        <nav :aria-label="strings.working">
+        <nav v-if="view.working.length" :aria-label="strings.working">
           <h2>{{ strings.working }}</h2>
           <RouterLink
             v-for="issue in view.working"
@@ -60,10 +68,17 @@ defineProps<{ view?: Sidebar }>();
             class="working"
             :class="{ selected: $route.query.issue === issue.number }"
           >
-            <span>{{ issue.title }}</span>
-            <small :title="issue.assignee.full">{{
-              issue.assignee.short
-            }}</small>
+            <span class="clamp" dir="auto" :title="issue.title">{{
+              issue.title
+            }}</span>
+            <small :title="issue.assignee.full">
+              <span
+                v-for="(part, index) in headAndTail(issue.assignee.short)"
+                :key="index"
+                :class="{ head: !index }"
+                v-text="part"
+              />
+            </small>
           </RouterLink>
         </nav>
       </template>
@@ -146,17 +161,37 @@ a:not(.project, .working).router-link-exact-active,
   background: var(--accent);
   border-color: var(--accent);
 }
+/* Long titles keep the sidebar scannable; the title attribute holds the rest. */
+.clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+/* One line, cut in the middle: the end of an Actor tells sessions apart. */
 .working small {
-  display: block;
+  display: flex;
   color: var(--muted);
   font-size: 12px;
+  white-space: nowrap;
+}
+.working small > span {
+  flex: none;
+}
+.working small > .head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 @media (max-width: 640px) {
   aside {
     position: static;
     height: auto;
     max-height: 38dvh;
-    padding-block: 4px;
+    padding-block: 4px 24px;
+    /* The fade shows there is more to scroll; the bottom padding lifts the last row above it. */
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
   }
   .brand {
     height: 36px;
@@ -167,9 +202,16 @@ a:not(.project, .working).router-link-exact-active,
     flex-wrap: wrap;
     margin-top: 4px;
   }
+  /* A link may shrink below its unbroken Actor name, which then truncates. */
+  nav a {
+    min-width: 0;
+    max-width: 100%;
+  }
   .working small {
-    display: inline;
+    display: inline-flex;
+    max-width: 100%;
     margin-left: 6px;
+    vertical-align: bottom;
   }
 }
 </style>

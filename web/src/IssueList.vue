@@ -21,6 +21,16 @@ const visible = computed(() =>
     collapsed.value.has(group.kind) ? [] : group.issues,
   ),
 );
+// Numbers are monospaced: "#" plus the longest number's digits.
+const numberWidth = computed(() => {
+  const digits = Math.max(
+    2,
+    ...props.groups.flatMap((group) =>
+      group.issues.map((issue) => issue.number.length),
+    ),
+  );
+  return String(digits + 1) + "ch";
+});
 const cursor = ref<string>();
 watch(
   () => route.query.issue,
@@ -82,6 +92,7 @@ defineExpose({ focus, move, openIssue, active });
     :aria-label="strings.issues"
     tabindex="0"
     :aria-activedescendant="active && optionId(active.number)"
+    :style="{ '--number-width': numberWidth }"
   >
     <details
       v-for="group in groups"

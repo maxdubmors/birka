@@ -15,6 +15,14 @@ const props = defineProps<{
 }>();
 const issue = computed(() => props.view?.issue);
 const route = useRoute();
+// Open children come first; the closed ones of a large tree fold away.
+const childParts = computed(() => {
+  const all = issue.value?.children ?? [];
+  return [
+    { folded: false, children: all.filter((c) => c.state === "open") },
+    { folded: true, children: all.filter((c) => c.state === "closed") },
+  ].filter((part) => part.children.length);
+});
 const relations = [
   { field: "blocked_by", heading: strings.blockedByHeading },
   { field: "blocks", heading: strings.blocks },
@@ -35,7 +43,7 @@ const relations = [
       </RouterLink>
     </header>
     <template v-if="issue">
-      <h2>{{ issue.title }}</h2>
+      <h2 dir="auto">{{ issue.title }}</h2>
       <dl>
         <dt>{{ strings.status }}</dt>
         <dd>
@@ -78,32 +86,44 @@ const relations = [
             {{ issue.progress.closed }}/{{ issue.progress.total }}
           </span>
         </h3>
-        <ul>
-          <li v-for="child in issue.children" :key="child.number">
-            <RouterLink
-              :to="selectIssue(route, child.number)"
-              :class="{ closed: child.state === 'closed' }"
-            >
-              <span class="number">#{{ child.number }}</span> {{ child.title }}
-            </RouterLink>
-            <span
-              v-if="child.progress.total"
-              class="pill count"
-              :title="
-                strings.children(
-                  child.title,
-                  child.progress.closed,
-                  child.progress.total,
-                )
-              "
-            >
-              {{ child.progress.closed }}/{{ child.progress.total }}
-            </span>
-            <span v-if="child.frontier" class="pill">{{
-              strings.frontier
-            }}</span>
-          </li>
-        </ul>
+        <component
+          :is="part.folded ? 'details' : 'div'"
+          v-for="part in childParts"
+          :key="String(part.folded)"
+          :class="{ 'closed-children': part.folded }"
+        >
+          <summary v-if="part.folded">
+            {{ strings.closed }}
+            <span class="count">{{ part.children.length }}</span>
+          </summary>
+          <ul>
+            <li v-for="child in part.children" :key="child.number">
+              <RouterLink
+                :to="selectIssue(route, child.number)"
+                :class="{ closed: child.state === 'closed' }"
+              >
+                <span class="number">#{{ child.number }}</span>
+                <bdi>{{ child.title }}</bdi>
+              </RouterLink>
+              <span
+                v-if="child.progress.total"
+                class="pill count"
+                :title="
+                  strings.children(
+                    child.title,
+                    child.progress.closed,
+                    child.progress.total,
+                  )
+                "
+              >
+                {{ child.progress.closed }}/{{ child.progress.total }}
+              </span>
+              <span v-if="child.frontier" class="pill">{{
+                strings.frontier
+              }}</span>
+            </li>
+          </ul>
+        </component>
       </section>
       <template v-for="{ field, heading } in relations" :key="field">
         <section v-if="issue[field].length" :aria-label="heading">
@@ -115,7 +135,7 @@ const relations = [
                 :class="{ closed: related.state === 'closed' }"
               >
                 <span class="number">#{{ related.number }}</span>
-                {{ related.title }}
+                <bdi>{{ related.title }}</bdi>
               </RouterLink>
             </li>
           </ul>
@@ -241,6 +261,10 @@ time,
 .number {
   font: var(--text-meta) var(--font-mono);
 }
+/* Separates a related Issue's number from its isolated title. */
+section a .number {
+  margin-inline-end: 0.4em;
+}
 .count {
   font-variant-numeric: tabular-nums;
   font-weight: 450;
@@ -297,6 +321,17 @@ section a:hover {
   font-size: 13px;
 }
 .comment {
+  margin-top: 6px;
+}
+.closed-children {
+  margin-top: 6px;
+}
+.closed-children summary {
+  color: var(--muted);
+  font-size: var(--text-meta);
+  cursor: pointer;
+}
+.closed-children > ul {
   margin-top: 6px;
 }
 @media (max-width: 920px) {

@@ -13,6 +13,18 @@ watchEffect(() => {
   if (!element) return;
   // Both bodies and comments arrive as comrak output sanitized by ammonia.
   element.innerHTML = props.html;
+  // A missing image leaves its alt text instead of the broken-image icon.
+  for (const image of element.querySelectorAll("img")) {
+    const replace = () => {
+      const alt = document.createElement("span");
+      alt.className = "missing-image";
+      alt.textContent = image.alt;
+      if (image.alt) image.replaceWith(alt);
+      else image.remove();
+    };
+    if (image.complete && !image.naturalWidth) replace();
+    else image.addEventListener("error", replace, { once: true });
+  }
   for (const link of element.querySelectorAll<HTMLAnchorElement>("a[href]")) {
     const href = link.getAttribute("href") ?? "";
     const number = /^\?issue=(\d+)$/.exec(href)?.[1];
@@ -95,10 +107,20 @@ function follow(event: MouseEvent) {
   overflow-x: auto;
   border-collapse: collapse;
 }
+/* Cells break between words, never inside one: the table scrolls instead. */
 .markdown :deep(th),
 .markdown :deep(td) {
   border: 1px solid var(--line);
   padding: 4px 10px;
+  overflow-wrap: normal;
+}
+.markdown :deep(.missing-image) {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: var(--text-meta);
 }
 .markdown :deep(blockquote) {
   margin-inline: 0;

@@ -51,9 +51,12 @@ a {
   outline-offset: -2px;
 }
 
-/* A pill takes its colors from --tone and --tone-bg, neutral by default. */
+/* A pill takes its colors from --tone and --tone-bg, neutral by default.
+   It stays on one line beside its neighbours and wraps only when it is wider
+   than its container, such as a long Label on a phone. */
 .pill {
   display: inline-flex;
+  max-width: 100%;
   align-items: center;
   gap: 0.25em;
   padding: 1px 8px;
@@ -63,7 +66,7 @@ a {
   font-size: 12px;
   font-weight: 500;
   line-height: 18px;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .pill.blocked {
   --tone: var(--tone-blocked);
