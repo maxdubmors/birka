@@ -6,3 +6,4 @@
 /crates/birka/.bundle-smoke-*/
 /web/node_modules/
 /web/test-results/
+__pycache__/
