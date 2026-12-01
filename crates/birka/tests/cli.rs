@@ -368,7 +368,7 @@ fn a_store_schema_of_another_version_is_refused_without_changing_the_database() 
     let sandbox = Sandbox::new()?;
     success(&sandbox.run(sandbox.command(&*BIRKA).args(["init", "--json"]))?)?;
     let path = sandbox.root().join("data/birka.db");
-    // ADR 0014: before v0.1.0 an earlier development Store is recreated, not migrated.
+    // ADR 0016: a Store older than schema version 3 is recreated, not migrated.
     for (version, hint) in [(999, "birka version"), (1, "birka init")] {
         for mode in ["delete", "wal"] {
             let other = rusqlite::Connection::open(&path)?;

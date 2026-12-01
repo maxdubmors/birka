@@ -207,7 +207,7 @@ fn supported_schema_version(conn: &Connection) -> Result<u32> {
             ErrorCode::Invalid,
             format!("Store schema version {version} comes from an earlier development build."),
         )
-        .with_hint("birka migrates Stores only from v0.1.0 on. Move the data directory (BIRKA_DATA_DIR) aside and run birka init again."));
+        .with_hint("birka migrates Stores only from schema version 3 on. Move the data directory (BIRKA_DATA_DIR) aside and run birka init again."));
     }
     Ok(version)
 }

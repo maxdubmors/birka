@@ -26,7 +26,7 @@ WEB = re.compile(
     r"(?P<wait>\b(?:waitForTimeout|sleep|sleepSync|setTimeout|setInterval)\s*\()",
     re.DOTALL,
 )
-QUARANTINE = re.compile(r"\bquarantine: #[1-9][0-9]*\b")
+QUARANTINE = re.compile(r"\bquarantine: birka#[1-9][0-9]*\b")
 SHELL_SLEEP = re.compile(r"""\bsleep[ \t]+(?=[.\d'"$])""")
 WAIT_MESSAGE = "wait for an event instead of a fixed delay"
 
@@ -35,9 +35,9 @@ def violations(path: Path, source: str):
     r"""
     >>> def lines(path, source):
     ...     return [line for line, _ in violations(Path(path), source)]
-    >>> lines("src/lib.rs", '#[ignore]\n#[ignore = "later"]\n#[ignore = "quarantine: #23"]')
-    [1, 2]
-    >>> lines("src/lib.rs", '#[cfg_attr(target_os = "linux", ignore)]\n#[ignore = "quarantine: #0"]')
+    >>> lines("src/lib.rs", '#[ignore]\n#[ignore = "later"]\n#[ignore = "quarantine: birka#23"]\n#[ignore = "quarantine: #23"]')
+    [1, 2, 4]
+    >>> lines("src/lib.rs", '#[cfg_attr(target_os = "linux", ignore)]\n#[ignore = "quarantine: birka#0"]')
     [1, 2]
     >>> lines("tests/a.rs", 'thread::sleep(Duration::ZERO);\ntokio::time::sleep_until(end).await;')
     [1, 2]
@@ -73,7 +73,7 @@ def violations(path: Path, source: str):
         if match["wait"]:
             yield source.count("\n", 0, match.start()) + 1, WAIT_MESSAGE
         elif pattern is RUST and match["ignore"] and not QUARANTINE.search(match["reason"] or ""):
-            yield source.count("\n", 0, match.start()) + 1, 'use #[ignore = "quarantine: #N"]'
+            yield source.count("\n", 0, match.start()) + 1, 'use #[ignore = "quarantine: birka#N"]'
 
 
 def diagnostics(directory):
