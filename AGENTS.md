@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Issues live in the local birka Project `birka`. Run `birka adapter` and follow its instructions. Outside birka (commits, PRs, docs, code) refer to an Issue as `birka#N`: a bare `#N` on GitHub links to a PR. GitHub Issues only receive reports from other people and CI (`nightly red`); move one into birka with an external reference `github:maxdubmors/birka#N` before you work on it. See [ADR 0016](docs/adr/0016-birka-tracks-itself.md).
+Issues live in the local birka Project `birka`. Read an Issue with `birka view N --json`; for any other tracker operation, run `birka adapter` and follow its instructions. Outside birka (commits, PRs, docs, code) refer to an Issue as `birka#N`: a bare `#N` on GitHub links to a PR. GitHub Issues only receive reports from other people and CI (`nightly red`); move one into birka with an external reference `github:maxdubmors/birka#N` before you work on it. See [ADR 0016](docs/adr/0016-birka-tracks-itself.md).
 
 ### Triage labels
 

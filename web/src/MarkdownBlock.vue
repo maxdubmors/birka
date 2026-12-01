@@ -63,19 +63,28 @@ function follow(event: MouseEvent) {
 .markdown :deep(a) {
   color: var(--accent);
   text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
   text-underline-offset: 0.14em;
 }
 .markdown :deep(pre),
 .markdown :deep(code) {
-  background: var(--page);
-  border-radius: 4px;
+  background: var(--chrome);
+  border-radius: 6px;
+  font-family: var(--font-mono);
 }
 .markdown :deep(code) {
-  padding: 0.1em 0.25em;
+  padding: 0.1em 0.3em;
+  font-size: 0.87em;
 }
 .markdown :deep(pre) {
   overflow-x: auto;
-  padding: 0.75rem;
+  padding: 12px;
+  border-radius: 8px;
+}
+.markdown :deep(pre code) {
+  padding: 0;
+  background: none;
+  font-size: 0.87em;
 }
 .markdown :deep(img) {
   max-width: 100%;
@@ -89,11 +98,11 @@ function follow(event: MouseEvent) {
 .markdown :deep(th),
 .markdown :deep(td) {
   border: 1px solid var(--line);
-  padding: 0.3rem 0.65rem;
+  padding: 4px 10px;
 }
 .markdown :deep(blockquote) {
   margin-inline: 0;
   border-inline-start: 3px solid var(--line);
-  padding-inline-start: 0.8rem;
+  padding-inline-start: 12px;
 }
 </style>

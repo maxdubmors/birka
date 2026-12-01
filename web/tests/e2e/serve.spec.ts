@@ -220,14 +220,19 @@ test("the root resolves the serve directory or the last updated Project on each 
   });
 });
 
-test("the UI renders in the embedded Inter Variable", async ({ page }) => {
+test("the UI renders in the system font without bundled faces", async ({
+  page,
+}) => {
   await withDemo(async (demo) => {
     await page.goto(demo.url);
-    const font = await page.evaluate(async () => ({
+    await expect(
+      page.getByRole("heading", { name: "All issues" }),
+    ).toBeVisible();
+    const font = await page.evaluate(() => ({
       family: getComputedStyle(document.body).fontFamily,
-      loaded: (await document.fonts.load('13px "Inter Variable"')).length,
+      faces: document.fonts.size,
     }));
-    expect(font.family).toMatch(/^(?:"Inter Variable"|Inter Variable),/);
-    expect(font.loaded).toBeGreaterThan(0);
+    expect(font.family).toMatch(/^ui-sans-serif, -apple-system,/);
+    expect(font.faces).toBe(0);
   });
 });

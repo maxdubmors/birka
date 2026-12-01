@@ -12,7 +12,8 @@ const expected = readFileSync(checksums, "utf8");
 await $`bun run build`;
 if (readFileSync(checksums, "utf8") !== expected)
   throw new Error(
-    "The web bundle changed. Include the updated crates/birka/web-ui.sha256.",
+    "The web bundle changed. Include the updated crates/birka/web-ui.sha256. " +
+      "A local build made before your last edit also trips this check: run bun run ci again.",
   );
 await $`cargo build --locked -p birka`;
 

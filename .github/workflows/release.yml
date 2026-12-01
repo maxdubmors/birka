@@ -46,7 +46,14 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - &dist
         name: Install dist
-        run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-installer.sh | sh
+        # GitHub release downloads now and then answer HTTP 618; the installer fetches a second asset itself.
+        run: |
+          for attempt in 1 2 3; do
+            curl --proto '=https' --tlsv1.2 -LsSf --retry 3 --retry-all-errors \
+              https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-installer.sh | sh && exit 0
+            sleep $((attempt * 10))
+          done
+          exit 1
       - id: plan
         run: bash scripts/plan-release.sh >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@v2

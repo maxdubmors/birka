@@ -178,48 +178,71 @@ defineExpose({
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.55rem;
-  padding: 0.75rem var(--inset);
-  border-bottom: 1px solid var(--line);
+  gap: 8px;
+  padding: 10px var(--inset) 12px;
 }
 input[type="search"],
 .control,
 .label-menu {
   font: inherit;
   color: var(--ink);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 0.35rem 0.65rem;
 }
 input[type="search"] {
   flex: 1 1 12rem;
   min-width: 0;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 13px;
 }
 .control {
-  cursor: pointer;
+  height: 28px;
   max-width: min(18rem, 100%);
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--chrome);
+  font-size: var(--text-meta);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.control:hover:enabled {
+  background: var(--chrome-hover);
+}
+.control:disabled {
+  color: var(--muted);
+  cursor: default;
 }
 .hide-closed {
   display: inline-flex;
   align-items: center;
-  gap: 0.3rem;
+  gap: 6px;
   color: var(--muted);
+  font-size: var(--text-meta);
   cursor: pointer;
+  accent-color: var(--accent);
 }
 .label-menu {
   z-index: 2;
   max-height: min(18rem, var(--reka-dropdown-menu-content-available-height));
   max-width: min(24rem, calc(100vw - 2rem));
   overflow: auto;
-  padding: 0.25rem;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
 }
 .label-option {
   display: flex;
   align-items: baseline;
-  gap: 0.45rem;
-  padding: 0.3rem 0.55rem;
-  border-radius: 3px;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13px;
   cursor: pointer;
   overflow-wrap: anywhere;
 }

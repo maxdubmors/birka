@@ -32,7 +32,7 @@ const route = useRoute();
     <RouterLink
       v-if="issue.children.total"
       :to="treePath(project, issue.number)"
-      class="chip children"
+      class="pill children"
       :title="shortcutTitle('openChildren')"
       :tabindex="active ? 0 : -1"
       :aria-label="
@@ -52,14 +52,14 @@ const route = useRoute();
       :key="n"
       :to="selectIssue(route, n)"
       :aria-current-value="route.query.issue === n ? 'true' : 'false'"
-      class="chip blocker"
+      class="pill blocked"
       :tabindex="active ? 0 : -1"
       :aria-label="strings.blockedBy(n)"
       :title="strings.blockedBy(n)"
     >
       #{{ n }}
     </RouterLink>
-    <span v-for="label in issue.labels" :key="label" class="chip label">{{
+    <span v-for="label in issue.labels" :key="label" class="pill">{{
       label
     }}</span>
     <span v-if="issue.assignee" class="assignee" :title="issue.assignee.full">{{
@@ -74,12 +74,16 @@ const route = useRoute();
 <style scoped>
 li {
   display: flex;
-  align-items: baseline;
-  gap: 0.55rem;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
-  padding: 0.45rem var(--inset);
-  border-bottom: 1px solid var(--line);
+  min-height: 40px;
+  padding: 9px calc(var(--inset) - var(--rail));
+  border-radius: 8px;
   overflow-wrap: anywhere;
+}
+li + li {
+  margin-top: 2px;
 }
 li:hover {
   background: var(--hover);
@@ -87,10 +91,14 @@ li:hover {
 li[aria-selected="true"] {
   background: var(--selected);
 }
+/* Neutral pills share their fill with the selected row. */
+li[aria-selected="true"] .pill:not(.blocked) {
+  --tone-bg: var(--surface);
+}
 .issue-link {
   display: flex;
   flex: 1 1 12rem;
-  gap: 0.8rem;
+  gap: 12px;
   align-items: baseline;
   min-width: 0;
   font-weight: 500;
@@ -99,30 +107,15 @@ li[aria-selected="true"] {
   flex: none;
   min-width: 3ch;
   color: var(--muted);
-  font:
-    0.87rem ui-monospace,
-    monospace;
-}
-.chip {
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 0 0.38rem;
-  font-size: 0.85rem;
+  font: var(--text-meta) var(--font-mono);
 }
 .children {
   font-variant-numeric: tabular-nums;
 }
-.blocker {
-  color: light-dark(#944c3b, #e69883);
-}
-.label {
-  border-radius: 1rem;
-  background: var(--page);
-}
 .assignee,
 time {
   color: var(--muted);
-  font-size: 0.89rem;
+  font-size: var(--text-meta);
 }
 time {
   flex: none;

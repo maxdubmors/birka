@@ -58,27 +58,36 @@ defineExpose({ show, close });
 
 <style scoped>
 button {
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: var(--surface);
+  min-width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--chrome);
   color: var(--muted);
   font: inherit;
   cursor: pointer;
-  min-width: 2rem;
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+button:hover {
+  color: var(--ink);
+  background: var(--chrome-hover);
 }
 .help {
   margin-inline-start: auto;
 }
 dialog {
   width: min(24rem, 92vw);
-  padding: 1.2rem;
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  padding: 20px 22px;
+  border: 0;
+  border-radius: 16px;
   background: var(--surface);
   color: var(--ink);
+  box-shadow: var(--shadow-overlay);
 }
 dialog::backdrop {
-  background: #0005;
+  background: rgb(20 18 14 / 32%);
 }
 header {
   display: flex;
@@ -87,16 +96,24 @@ header {
 }
 h2 {
   margin: 0;
-  font-size: 1.1rem;
+  font-size: 16px;
+  font-weight: 600;
 }
 dl {
   display: grid;
   grid-template-columns: 1fr auto;
-  gap: 0.5rem 1rem;
-  margin-bottom: 0;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 16px 0 0;
 }
 dd {
   margin: 0;
   text-align: end;
+}
+kbd {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--chrome);
+  font: 12px var(--font-mono);
 }
 </style>
