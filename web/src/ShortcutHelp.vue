@@ -16,6 +16,20 @@ function close() {
   dialog.value?.close();
   emit("toggle", false);
 }
+// closedby="any" turns a backdrop click into a cancel; Safari lacks it, so
+// there a click that lands on the dialog itself outside its box closes it.
+const nativeLightDismiss = "closedBy" in HTMLDialogElement.prototype;
+function dismiss(event: MouseEvent) {
+  const element = dialog.value;
+  if (nativeLightDismiss || !element || event.target !== element) return;
+  const box = element.getBoundingClientRect();
+  const inside =
+    box.left <= event.clientX &&
+    event.clientX <= box.right &&
+    box.top <= event.clientY &&
+    event.clientY <= box.bottom;
+  if (!inside) close();
+}
 defineExpose({ show, close });
 </script>
 
@@ -32,7 +46,9 @@ defineExpose({ show, close });
   <dialog
     ref="dialog"
     aria-labelledby="shortcuts-heading"
+    closedby="any"
     @cancel.prevent="close"
+    @click="dismiss"
   >
     <header>
       <h2 id="shortcuts-heading">{{ strings.showHelp }}</h2>
@@ -86,7 +102,15 @@ dialog {
   color: var(--ink);
   box-shadow: var(--shadow-overlay);
 }
+/* Wheels over the dialog or its backdrop stay off the page. Both need to be
+   scroll containers for overscroll-behavior to apply; Safari still lets a
+   dialog without overflow pass the scroll on. */
+dialog:modal {
+  overscroll-behavior: contain;
+}
 dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
   background: rgb(20 18 14 / 32%);
 }
 header {
