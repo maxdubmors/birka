@@ -218,13 +218,20 @@ header {
   border-radius: 8px;
   background: var(--chrome);
   font-size: 20px;
+  box-shadow: inset 0 0 0 1px var(--edge);
   transition:
     background 0.12s,
-    color 0.12s;
+    color 0.12s,
+    transform 0.12s;
 }
 .close:hover {
   background: var(--chrome-hover);
   color: var(--ink);
+}
+.close:active {
+  background: var(--chrome-press);
+  transform: scale(var(--press-scale));
+  transition-duration: 0s;
 }
 h2 {
   margin: 8px 0 18px;
