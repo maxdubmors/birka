@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, useTemplateRef, watch } from "vue";
 import { useRoute } from "vue-router";
 import MarkdownBlock from "./MarkdownBlock.vue";
 import type { PanelResponse } from "./panel";
@@ -10,10 +10,44 @@ import { absoluteTime, relativeTime } from "./time";
 
 const props = defineProps<{
   view?: PanelResponse;
-  invalid: boolean;
+  /** The panel's API request; another Issue replaces the content, not the panel. */
+  request?: string;
+  /** Closed: the panel plays its exit transition, then emits gone. */
+  leaving: boolean;
   now: number;
 }>();
+const emit = defineEmits<{ gone: [] }>();
+const panel = useTemplateRef("panel");
 const issue = computed(() => props.view?.issue);
+
+watch(
+  () => props.request,
+  () => {
+    panel.value?.scrollTo({ top: 0 });
+  },
+  { flush: "post" },
+);
+// A panel without an exit transition, as in the wide layout, goes at once.
+// Reopening reverses the transition, which cancels the wait.
+watch(
+  () => props.leaving,
+  async (leaving) => {
+    const element = panel.value;
+    if (!leaving || !element) return;
+    try {
+      await Promise.all(
+        element
+          .getAnimations()
+          .filter((running) => running instanceof CSSTransition)
+          .map((running) => running.finished),
+      );
+    } catch {
+      return;
+    }
+    if (props.leaving) emit("gone");
+  },
+  { flush: "post" },
+);
 const route = useRoute();
 // Open children come first; the closed ones of a large tree fold away.
 const childParts = computed(() => {
@@ -30,159 +64,167 @@ const relations = [
 </script>
 
 <template>
-  <aside :aria-label="strings.panel" class="panel">
-    <header>
-      <span v-if="issue" class="number">#{{ issue.number }}</span>
-      <RouterLink
-        class="close"
-        :to="selectIssue(route)"
-        :aria-label="strings.closePanel"
-        :title="shortcutTitle('closePanel')"
-      >
-        ×
-      </RouterLink>
-    </header>
-    <template v-if="issue">
-      <h2 dir="auto">{{ issue.title }}</h2>
-      <dl>
-        <dt>{{ strings.status }}</dt>
-        <dd>
-          {{
-            issue.close_reason
-              ? strings.closed + " · " + strings[issue.close_reason]
-              : strings[issue.state]
-          }}
-        </dd>
-        <dt>{{ strings.assignee }}</dt>
-        <dd :title="issue.assignee?.full">
-          {{ issue.assignee?.short ?? strings.unassigned }}
-        </dd>
-        <template v-if="issue.labels.length">
-          <dt>{{ strings.labels }}</dt>
-          <dd class="labels">
-            <span v-for="label in issue.labels" :key="label" class="pill">{{
-              label
-            }}</span>
-          </dd>
-        </template>
-        <dt>{{ strings.author }}</dt>
-        <dd>{{ issue.author }}</dd>
-        <dt>{{ strings.revision }}</dt>
-        <dd>{{ issue.revision }}</dd>
-      </dl>
-
-      <MarkdownBlock
-        v-if="issue.body_html"
-        class="body"
-        :html="issue.body_html"
-      />
-      <section
-        v-if="issue.children.length"
-        :aria-label="strings.childrenHeading"
-      >
-        <h3>
-          {{ strings.childrenHeading }}
-          <span class="count">
-            {{ issue.progress.closed }}/{{ issue.progress.total }}
-          </span>
-        </h3>
-        <component
-          :is="part.folded ? 'details' : 'div'"
-          v-for="part in childParts"
-          :key="String(part.folded)"
-          :class="{ 'closed-children': part.folded }"
+  <aside
+    ref="panel"
+    :aria-label="strings.panel"
+    class="panel"
+    :class="{ leaving }"
+    :inert="leaving"
+  >
+    <div :key="request">
+      <header>
+        <span v-if="issue" class="number">#{{ issue.number }}</span>
+        <RouterLink
+          class="close"
+          :to="selectIssue(route)"
+          :aria-label="strings.closePanel"
+          :title="shortcutTitle('closePanel')"
         >
-          <summary v-if="part.folded">
-            {{ strings.closed }}
-            <span class="count">{{ part.children.length }}</span>
-          </summary>
-          <ul>
-            <li v-for="child in part.children" :key="child.number">
-              <RouterLink
-                :to="selectIssue(route, child.number)"
-                :class="{ closed: child.state === 'closed' }"
-              >
-                <span class="number">#{{ child.number }}</span>
-                <bdi>{{ child.title }}</bdi>
-              </RouterLink>
-              <span
-                v-if="child.progress.total"
-                class="pill count"
-                :title="
-                  strings.children(
-                    child.title,
-                    child.progress.closed,
-                    child.progress.total,
-                  )
-                "
-              >
-                {{ child.progress.closed }}/{{ child.progress.total }}
-              </span>
-              <span v-if="child.frontier" class="pill">{{
-                strings.frontier
+          ×
+        </RouterLink>
+      </header>
+      <template v-if="issue">
+        <h2 dir="auto">{{ issue.title }}</h2>
+        <dl>
+          <dt>{{ strings.status }}</dt>
+          <dd>
+            {{
+              issue.close_reason
+                ? strings.closed + " · " + strings[issue.close_reason]
+                : strings[issue.state]
+            }}
+          </dd>
+          <dt>{{ strings.assignee }}</dt>
+          <dd :title="issue.assignee?.full">
+            {{ issue.assignee?.short ?? strings.unassigned }}
+          </dd>
+          <template v-if="issue.labels.length">
+            <dt>{{ strings.labels }}</dt>
+            <dd class="labels">
+              <span v-for="label in issue.labels" :key="label" class="pill">{{
+                label
               }}</span>
-            </li>
-          </ul>
-        </component>
-      </section>
-      <template v-for="{ field, heading } in relations" :key="field">
-        <section v-if="issue[field].length" :aria-label="heading">
-          <h3>{{ heading }}</h3>
+            </dd>
+          </template>
+          <dt>{{ strings.author }}</dt>
+          <dd>{{ issue.author }}</dd>
+          <dt>{{ strings.revision }}</dt>
+          <dd>{{ issue.revision }}</dd>
+        </dl>
+
+        <MarkdownBlock
+          v-if="issue.body_html"
+          class="body"
+          :html="issue.body_html"
+        />
+        <section
+          v-if="issue.children.length"
+          :aria-label="strings.childrenHeading"
+        >
+          <h3>
+            {{ strings.childrenHeading }}
+            <span class="count">
+              {{ issue.progress.closed }}/{{ issue.progress.total }}
+            </span>
+          </h3>
+          <component
+            :is="part.folded ? 'details' : 'div'"
+            v-for="part in childParts"
+            :key="String(part.folded)"
+            :class="{ 'closed-children': part.folded }"
+          >
+            <summary v-if="part.folded">
+              {{ strings.closed }}
+              <span class="count">{{ part.children.length }}</span>
+            </summary>
+            <ul>
+              <li v-for="child in part.children" :key="child.number">
+                <RouterLink
+                  :to="selectIssue(route, child.number)"
+                  :class="{ closed: child.state === 'closed' }"
+                >
+                  <span class="number">#{{ child.number }}</span>
+                  <bdi>{{ child.title }}</bdi>
+                </RouterLink>
+                <span
+                  v-if="child.progress.total"
+                  class="pill count"
+                  :title="
+                    strings.children(
+                      child.title,
+                      child.progress.closed,
+                      child.progress.total,
+                    )
+                  "
+                >
+                  {{ child.progress.closed }}/{{ child.progress.total }}
+                </span>
+                <span v-if="child.frontier" class="pill">{{
+                  strings.frontier
+                }}</span>
+              </li>
+            </ul>
+          </component>
+        </section>
+        <template v-for="{ field, heading } in relations" :key="field">
+          <section v-if="issue[field].length" :aria-label="heading">
+            <h3>{{ heading }}</h3>
+            <ul>
+              <li v-for="related in issue[field]" :key="related.number">
+                <RouterLink
+                  :to="selectIssue(route, related.number)"
+                  :class="{ closed: related.state === 'closed' }"
+                >
+                  <span class="number">#{{ related.number }}</span>
+                  <bdi>{{ related.title }}</bdi>
+                </RouterLink>
+              </li>
+            </ul>
+          </section>
+        </template>
+        <section
+          v-if="issue.external_refs.length"
+          :aria-label="strings.externalRefs"
+        >
+          <h3>{{ strings.externalRefs }}</h3>
           <ul>
-            <li v-for="related in issue[field]" :key="related.number">
-              <RouterLink
-                :to="selectIssue(route, related.number)"
-                :class="{ closed: related.state === 'closed' }"
+            <li v-for="reference in issue.external_refs" :key="reference.label">
+              <a
+                v-if="reference.href"
+                :href="reference.href"
+                :title="reference.href"
+                rel="noreferrer"
               >
-                <span class="number">#{{ related.number }}</span>
-                <bdi>{{ related.title }}</bdi>
-              </RouterLink>
+                {{ reference.label }}
+              </a>
+              <span v-else>{{ reference.label }}</span>
             </li>
           </ul>
         </section>
+        <section :aria-label="strings.activity">
+          <h3>{{ strings.activity }}</h3>
+          <ol>
+            <li v-for="event in issue.activity" :key="event.seq" class="event">
+              <div class="byline">
+                <b :title="event.actor.full">{{ event.actor.short }}</b>
+                <time :datetime="event.at" :title="absoluteTime(event.at)">{{
+                  relativeTime(event.at, now)
+                }}</time>
+              </div>
+              <div class="change">{{ activityText(event) }}</div>
+              <MarkdownBlock
+                v-if="event.kind === 'comment'"
+                class="comment"
+                :html="event.html"
+              />
+            </li>
+          </ol>
+        </section>
       </template>
-      <section
-        v-if="issue.external_refs.length"
-        :aria-label="strings.externalRefs"
-      >
-        <h3>{{ strings.externalRefs }}</h3>
-        <ul>
-          <li v-for="reference in issue.external_refs" :key="reference.label">
-            <a
-              v-if="reference.href"
-              :href="reference.href"
-              :title="reference.href"
-              rel="noreferrer"
-            >
-              {{ reference.label }}
-            </a>
-            <span v-else>{{ reference.label }}</span>
-          </li>
-        </ul>
-      </section>
-      <section :aria-label="strings.activity">
-        <h3>{{ strings.activity }}</h3>
-        <ol>
-          <li v-for="event in issue.activity" :key="event.seq" class="event">
-            <div class="byline">
-              <b :title="event.actor.full">{{ event.actor.short }}</b>
-              <time :datetime="event.at" :title="absoluteTime(event.at)">{{
-                relativeTime(event.at, now)
-              }}</time>
-            </div>
-            <div class="change">{{ activityText(event) }}</div>
-            <MarkdownBlock
-              v-if="event.kind === 'comment'"
-              class="comment"
-              :html="event.html"
-            />
-          </li>
-        </ol>
-      </section>
-    </template>
-    <p v-else role="status">
-      {{ invalid || view ? strings.missingIssue : strings.loading }}
-    </p>
+      <p v-else role="status">
+        {{ !request || view ? strings.missingIssue : strings.loading }}
+      </p>
+    </div>
   </aside>
 </template>
 
@@ -341,14 +383,44 @@ section a:hover {
 .closed-children > ul {
   margin-top: 6px;
 }
+/* Over the list the panel is a raised surface that enters from the right edge
+   it is pinned to and leaves the same way. A transition reverses from where it
+   is, so reopening mid-exit turns the panel back. */
 @media (max-width: 920px) {
   .panel {
+    --offscreen: translateX(calc(100% + var(--frame) + 48px));
+    --hair: var(--hair-raised);
     position: fixed;
     inset: var(--frame) var(--frame) var(--frame) auto;
     z-index: 1;
     width: min(36rem, calc(100% - 2 * var(--frame)));
     height: auto;
+    background: var(--surface-raised);
     box-shadow: var(--shadow-overlay);
+    transition: transform 0.32s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  .panel.leaving {
+    transform: var(--offscreen);
+  }
+  @starting-style {
+    .panel {
+      transform: var(--offscreen);
+    }
+  }
+}
+@media (max-width: 920px) and (prefers-reduced-motion: reduce) {
+  .panel {
+    transition: opacity 0.2s ease-out;
+  }
+  .panel.leaving {
+    transform: none;
+    opacity: 0;
+  }
+  @starting-style {
+    .panel {
+      transform: none;
+      opacity: 0;
+    }
   }
 }
 </style>
