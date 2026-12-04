@@ -16,6 +16,8 @@
   --chrome-press: color-mix(in srgb, var(--ink) 14%, var(--chrome));
   /* Dialogs float above the surfaces; dark themes show height by lightness. */
   --surface-raised: light-dark(#fff, #33363c);
+  /* --hair is darker than the raised dark surface; this one is lighter. */
+  --hair-raised: light-dark(#efece3, #41444a);
   --scrim: light-dark(rgb(20 18 14 / 32%), rgb(0 0 0 / 48%));
   /* Outline of filled controls, pills and the selected row. Only increased
      contrast draws it; the fills alone are too faint there. */
@@ -99,6 +101,7 @@ a {
   :root {
     --line: light-dark(#8f8a80, #7c818a);
     --hair: var(--line);
+    --hair-raised: var(--line);
     --muted: light-dark(#4f4c47, #c5cad1);
     --edge: var(--line);
     --scrollbar: light-dark(rgb(25 24 23 / 45%), rgb(217 219 222 / 50%));

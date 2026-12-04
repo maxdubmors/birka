@@ -90,8 +90,20 @@ function focus() {
   const field = input.value;
   if (!field) return;
   field.focus();
-  if (route.query.issue === undefined) return;
-  // Wide layouts let the panel stay open. Dismiss it if it covers the search field.
+  void closeCoveringPanel(field);
+}
+
+// Wide layouts let the panel stay open. Dismiss it if it covers the search
+// field. A panel still sliding in covers the field only once it settles, and
+// the field already has the focus, so typing does not wait.
+async function closeCoveringPanel(field: HTMLInputElement) {
+  // A function, because the route can change while the transitions run.
+  const panelOpen = () => route.query.issue !== undefined;
+  if (!panelOpen()) return;
+  await Promise.allSettled(
+    document.getAnimations().map((running) => running.finished),
+  );
+  if (!panelOpen() || document.activeElement !== field) return;
   const { left, top, width, height } = field.getBoundingClientRect();
   if (document.elementFromPoint(left + width / 2, top + height / 2) !== field)
     void router.push(selectIssue(route));

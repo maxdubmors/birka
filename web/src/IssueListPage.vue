@@ -4,6 +4,7 @@ import {
   onMounted,
   onUnmounted,
   ref,
+  shallowRef,
   useTemplateRef,
   watch,
   watchEffect,
@@ -29,6 +30,7 @@ import {
   treePath,
 } from "./routes";
 import { strings } from "./strings";
+import type { PanelResponse } from "./panel";
 
 const route = useRoute();
 const router = useRouter();
@@ -70,6 +72,23 @@ const context = computed(() => list.value?.breadcrumbs.at(-1));
 const panelOpen = computed(
   () => !!list.value?.project && route.query.issue !== undefined,
 );
+// The panel stays while its list reloads, such as on the way to another
+// Project, and keeps showing its last Issue while it slides away once closed.
+const panelWanted = computed(
+  () =>
+    route.query.issue !== undefined &&
+    !missingProject.value &&
+    (response.value === undefined ||
+      response.value.kind === "location" ||
+      !!list.value?.project),
+);
+const panelMounted = ref(false);
+const shownPanel = shallowRef<{ request?: string; view?: PanelResponse }>({});
+watchSyncEffect(() => {
+  if (!panelOpen.value) return;
+  panelMounted.value = true;
+  shownPanel.value = { request: panelRequest.value, view: panel.value };
+});
 const issueList = useTemplateRef("issueList");
 const issueFilters = useTemplateRef("issueFilters");
 const help = useTemplateRef("help");
@@ -205,7 +224,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="workspace" :class="{ 'with-panel': panelOpen }">
+  <div class="workspace" :class="{ 'with-panel': panelMounted }">
     <ProjectSidebar :view="sidebar" />
     <main>
       <p v-if="notice" role="status" class="notice">{{ strings[notice] }}</p>
@@ -294,11 +313,12 @@ onUnmounted(() => {
       </p>
     </main>
     <IssuePanel
-      v-if="panelOpen"
-      :key="panelRequest"
-      :view="panel"
-      :invalid="!panelRequest"
+      v-if="panelMounted"
+      :view="shownPanel.view"
+      :request="shownPanel.request"
+      :leaving="!panelWanted"
       :now="now"
+      @gone="panelMounted = false"
     />
   </div>
 </template>
