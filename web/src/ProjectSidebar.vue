@@ -137,10 +137,16 @@ a {
 a:hover {
   background: var(--chrome-hover);
 }
+a:active {
+  background: var(--chrome-press);
+  transition-duration: 0s;
+}
 a:not(.project, .working).router-link-exact-active,
 .selected {
   background: var(--surface);
-  box-shadow: var(--shadow);
+  box-shadow:
+    inset 0 0 0 1px var(--edge),
+    var(--shadow);
 }
 .project {
   display: flex;

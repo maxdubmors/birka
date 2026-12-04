@@ -207,10 +207,19 @@ input[type="search"] {
   font-size: var(--text-meta);
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.12s;
+  box-shadow: inset 0 0 0 1px var(--edge);
+  transition:
+    background 0.12s,
+    transform 0.12s;
 }
 .control:hover:enabled {
   background: var(--chrome-hover);
+}
+/* The press shows at once; the release eases back. */
+.control:active:enabled {
+  background: var(--chrome-press);
+  transform: scale(var(--press-scale));
+  transition-duration: 0s;
 }
 .control:disabled {
   color: var(--muted);

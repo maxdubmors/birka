@@ -114,8 +114,13 @@ li + li {
 li:hover {
   background: var(--hover);
 }
-li[aria-selected="true"] {
+/* A press on the title shows the fill the row takes once it opens. */
+li[aria-selected="true"],
+li:has(.issue-link:active) {
   background: var(--selected);
+}
+li[aria-selected="true"] {
+  box-shadow: inset 0 0 0 1px var(--edge);
 }
 /* Neutral pills share their fill with the selected row. */
 li[aria-selected="true"] .pill:not(.blocked) {
