@@ -16,7 +16,7 @@ use std::{
 
 use birka::{
     ChangeCommand, Cli, Command, CreateArgs, Invocation, LabelCommand, ProjectCommand, Response,
-    StoreCommand, report, terminal_text,
+    StoreCommand, WhoamiArgs, report, terminal_text,
 };
 use birka_core::{
     ActorCandidate, ActorName, ActorResolution, AssigneeChange, Binding, ClaimTarget, Comment,
@@ -141,7 +141,7 @@ fn label_command(
     store: &mut Store,
     cwd: &Path,
     project: Option<&str>,
-    mut actor: impl FnMut() -> Result<String>,
+    mut actor: impl FnMut() -> Result<ActorCandidate>,
     command: LabelCommand,
 ) -> Result<Response> {
     let project = store.project(cwd, project)?;
@@ -153,7 +153,7 @@ fn label_command(
             description,
         } => Ok(Response::Label(store.create_label(
             project,
-            &actor()?,
+            actor()?.signature(),
             Label {
                 name,
                 color,
@@ -167,7 +167,7 @@ fn label_command(
             description,
         } => Ok(Response::Label(store.edit_label(
             project,
-            &actor()?,
+            actor()?.signature(),
             &label,
             LabelEdit {
                 name,
@@ -176,7 +176,7 @@ fn label_command(
             },
         )?)),
         LabelCommand::Delete { name, yes: _ } => {
-            store.delete_label(project, &actor()?, &name)?;
+            store.delete_label(project, actor()?.signature(), &name)?;
             Ok(Response::DeletedLabel { deleted: name })
         }
     }
@@ -186,7 +186,7 @@ fn project_command(
     store: &mut Store,
     cwd: &Path,
     selected: Option<ProjectOverride<'_>>,
-    mut actor: impl FnMut() -> Result<String>,
+    mut actor: impl FnMut() -> Result<ActorCandidate>,
     command: ProjectCommand,
 ) -> Result<Response> {
     Ok(match command {
@@ -199,9 +199,33 @@ fn project_command(
             Response::Unbound(store.unbind(path.as_deref().unwrap_or(cwd))?)
         }
         ProjectCommand::Rename { old, new } => {
-            Response::Project(store.rename_project(&old, &new, &actor()?)?)
+            Response::Project(store.rename_project(&old, &new, actor()?.signature())?)
         }
     })
+}
+
+fn whoami_command(
+    mut actor: ActorResolution,
+    args: &WhoamiArgs,
+    cwd: &Path,
+    project: Option<&str>,
+    open_store: impl FnOnce() -> Result<Store>,
+) -> Result<Response> {
+    let store = if let Some(value) = args
+        .display_name
+        .as_deref()
+        .or(args.clear_display_name.then_some(""))
+    {
+        let store = open_store()?;
+        store.set_display_name(store.project(cwd, project)?, actor.selected.name(), value)?;
+        Some(store)
+    } else {
+        Store::open_existing(&birka_core::data_dir()?)?
+    };
+    if let Some(store) = store {
+        store.describe_actors(&mut actor)?;
+    }
+    Ok(Response::Whoami(actor))
 }
 
 fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<serve::Server>)> {
@@ -237,7 +261,7 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<s
             let (url, server) = serve::bind(open_store()?, port, project)?;
             return Ok((Response::Serving { url }, server));
         }
-        Command::Whoami => Response::Whoami(resolve_actor()?),
+        Command::Whoami(args) => whoami_command(resolve_actor()?, &args, cwd, project, open_store)?,
         Command::Version => Response::Version {
             birka_version: env!("CARGO_PKG_VERSION"),
             sqlite_version: birka_core::sqlite_version(),
@@ -248,32 +272,31 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<s
             events_replayed: open_store()?.rebuild()?,
         },
         Command::Init { name } => {
-            let mut store = open_store()?;
-            let actor = resolve_actor()?.selected.actor;
-            Response::Project(store.init(cwd, name.as_deref(), &actor)?)
+            let mut actor = resolve_actor()?.selected;
+            Response::Project(open_store()?.init(cwd, name.as_deref(), actor.signature())?)
         }
         Command::Project(command) => project_command(
             &mut open_store()?,
             cwd,
             selected,
-            || Ok(resolve_actor()?.selected.actor),
+            || Ok(resolve_actor()?.selected),
             command,
         )?,
         Command::Label(command) => label_command(
             &mut open_store()?,
             cwd,
             project,
-            || Ok(resolve_actor()?.selected.actor),
+            || Ok(resolve_actor()?.selected),
             command,
         )?,
         Command::Create(args) => {
-            let actor = resolve_actor()?.selected;
-            let issue = create_issue(&mut open_store()?, cwd, project, actor.name(), args)?;
+            let mut actor = resolve_actor()?.selected;
+            let issue = create_issue(&mut open_store()?, cwd, project, actor.signature(), args)?;
             Response::Issue(Box::new(issue))
         }
         Command::Change(command) => {
-            let actor = resolve_actor()?.selected;
-            let issue = change_issue(&mut open_store()?, cwd, project, actor.name(), command)?;
+            let mut actor = resolve_actor()?.selected;
+            let issue = change_issue(&mut open_store()?, cwd, project, actor.signature(), command)?;
             Response::Issue(Box::new(issue))
         }
         Command::View { reference } => {
@@ -293,10 +316,15 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<s
             input,
             dry_run,
         } => {
-            let actor = resolve_actor()?.selected;
+            let mut actor = resolve_actor()?.selected;
             let input = import::read(&input, from, &actor.actor)?;
+            let signature = if dry_run {
+                actor.name()
+            } else {
+                actor.signature()
+            };
             let mut plan =
-                open_store()?.import(cwd, project, actor.name(), input.snapshot, dry_run)?;
+                open_store()?.import(cwd, project, signature, input.snapshot, dry_run)?;
             plan.warnings.extend(input.warnings);
             Response::Import(plan)
         }
@@ -320,9 +348,8 @@ fn binding_text(binding: &Binding) -> String {
 fn write_actor(out: &mut impl Write, candidate: &ActorCandidate) -> io::Result<()> {
     writeln!(
         out,
-        "{} ({})",
-        terminal_text(candidate.name().short().as_bytes(), false),
-        terminal_text(candidate.source.as_bytes(), false)
+        "{}",
+        terminal_text(candidate.to_string().as_bytes(), false)
     )
 }
 
@@ -353,7 +380,7 @@ fn write_issue_heading(
 fn write_issue(out: &mut impl Write, i: &Issue, cyan: &str, reset: &str) -> io::Result<()> {
     write_issue_heading(out, i, cyan, reset)?;
     if let (Some(assignee), Some(at)) = (i.assignee_name(), &i.claimed_at) {
-        writeln!(out, "Assignee: {} (since {at})", assignee.short())?;
+        writeln!(out, "Assignee: {} (since {at})", assignee.human())?;
     }
     if !i.labels.is_empty() {
         writeln!(out, "Labels: {}", i.labels.join(", "))?;
@@ -399,7 +426,7 @@ fn write_comments(out: &mut impl Write, comments: &[Comment]) -> io::Result<()> 
         writeln!(
             out,
             "\n{} ({})",
-            terminal_text(comment.author_name().short().as_bytes(), false),
+            terminal_text(comment.author_name().human().as_bytes(), false),
             comment.at
         )?;
         writeln!(out, "{}", terminal_text(comment.body.as_bytes(), true))?;

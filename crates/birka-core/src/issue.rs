@@ -24,12 +24,13 @@ pub use relations::{MoveTo, ParentChange, RelationEdit};
 
 use crate::sql::json_column;
 
-const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number,
+const PROJECT_ISSUES: &str = "SELECT i.*, p.number AS parent_number, d.display_name, d.source,
     (SELECT json_group_array(l.name ORDER BY l.name_key) FROM issue_labels il
      JOIN labels l USING (project_id, name_key) WHERE il.issue_id = i.id) AS labels,
     (SELECT json_group_array(json_object('system', system, 'key', key, 'url', url) ORDER BY system, key)
      FROM external_refs WHERE issue_id = i.id) AS external_refs
-    FROM issues i LEFT JOIN issues p ON p.id = i.parent_id WHERE i.project_id = ?1";
+    FROM issues i LEFT JOIN issues p ON p.id = i.parent_id
+    LEFT JOIN actor_display_names d ON d.actor = i.assignee WHERE i.project_id = ?1";
 
 fn issue_state(open: bool) -> &'static str {
     if open { "open" } else { "closed" }
@@ -111,6 +112,8 @@ pub struct Comment {
     pub author: String,
     #[serde(skip)]
     author_prefix_len: Option<usize>,
+    #[serde(skip)]
+    author_display: Option<crate::actor::DisplayName>,
     pub at: String,
     pub body: String,
 }
@@ -118,10 +121,8 @@ pub struct Comment {
 impl Comment {
     #[must_use]
     pub fn author_name(&self) -> ActorName<'_> {
-        ActorName {
-            full: &self.author,
-            prefix_len: self.author_prefix_len,
-        }
+        ActorName::stored(&self.author, self.author_prefix_len)
+            .with_display(self.author_display.as_ref())
     }
 }
 
@@ -158,6 +159,8 @@ pub struct IssueFields {
     pub claimed_at: Option<String>,
     #[serde(skip)]
     assignee_prefix_len: Option<usize>,
+    #[serde(skip)]
+    assignee_display: Option<crate::actor::DisplayName>,
     pub labels: Vec<String>,
     pub parent: Option<IssueRef>,
     pub position: Option<i64>,
@@ -192,8 +195,8 @@ impl std::ops::Deref for Issue {
 
 fn comments(conn: &Connection, issue: Uuid) -> rusqlite::Result<Vec<Comment>> {
     let mut select = conn.prepare_cached(
-        "SELECT id, author, at, body, author_prefix_len
-         FROM comments WHERE issue_id = ?1 ORDER BY position",
+        "SELECT id, author, at, body, author_prefix_len, d.display_name, d.source
+         FROM comments LEFT JOIN actor_display_names d ON d.actor = author WHERE issue_id = ?1 ORDER BY position",
     )?;
     select
         .query_map([issue], |row| {
@@ -203,6 +206,7 @@ fn comments(conn: &Connection, issue: Uuid) -> rusqlite::Result<Vec<Comment>> {
                 at: row.get(2)?,
                 body: row.get(3)?,
                 author_prefix_len: row.get(4)?,
+                author_display: crate::actor::DisplayName::from_row(row)?,
             })
         })?
         .collect()
@@ -211,9 +215,9 @@ fn comments(conn: &Connection, issue: Uuid) -> rusqlite::Result<Vec<Comment>> {
 impl IssueFields {
     #[must_use]
     pub fn assignee_name(&self) -> Option<ActorName<'_>> {
-        self.assignee.as_deref().map(|full| ActorName {
-            full,
-            prefix_len: self.assignee_prefix_len,
+        self.assignee.as_deref().map(|full| {
+            ActorName::stored(full, self.assignee_prefix_len)
+                .with_display(self.assignee_display.as_ref())
         })
     }
 
@@ -254,6 +258,7 @@ impl IssueFields {
             assignee: row.get("assignee")?,
             claimed_at: row.get("claimed_at")?,
             assignee_prefix_len: row.get("assignee_prefix_len")?,
+            assignee_display: crate::actor::DisplayName::from_row(row)?,
             labels: json_column(row, "labels")?,
             parent,
             position: row.get("position")?,

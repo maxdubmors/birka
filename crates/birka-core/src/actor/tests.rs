@@ -389,3 +389,241 @@ fn a_real_harness_parent_is_nearer_than_the_outer_claude_pid() -> TestResult {
     );
     Ok(())
 }
+
+fn check_title_in_child(source: &str) -> TestResult {
+    use crate::{IssueChange, Store};
+    use std::path::Path;
+    let config = Config::load()?;
+    let mut writer = config.actor.resolve(None)?;
+    let cwd = Path::new(".");
+    let mut store = Store::open(&crate::data_dir()?)?;
+    let project = store.init(cwd, Some("Demo"), writer.selected.signature())?;
+    let expected = match source {
+        "harness:codex" => "Index name",
+        "harness:claude" => "Review parser",
+        _ => "no reader",
+    };
+    let report = |store: &Store| -> TestResult {
+        let mut reader = config.actor.resolve(None)?;
+        store.describe_actors(&mut reader)?;
+        if expected == "no reader" {
+            assert!(reader.selected.display.is_none());
+        } else {
+            let name = reader.selected.display.as_ref().ok_or("missing name")?;
+            assert_eq!(name.value, expected);
+            assert_eq!(name.source, source);
+            assert_eq!(
+                reader.selected.name().human(),
+                format!(
+                    "{expected} ({}:23456789)",
+                    source.trim_start_matches("harness:")
+                )
+            );
+        }
+        Ok(())
+    };
+    report(&store)?;
+    store.create_with(
+        project.id,
+        writer.selected.signature(),
+        "Review".into(),
+        String::new(),
+        &[],
+        &crate::RelationEdit::default(),
+    )?;
+    let target = store.issue_target(cwd, None, "1")?;
+    store.change_issue(
+        &target,
+        writer.selected.signature(),
+        IssueChange::Comment {
+            body: "Ready".into(),
+        },
+    )?;
+    let count = if expected == "no reader" { 3 } else { 4 };
+    assert_eq!(store.rebuild()?, count);
+    report(&store)?;
+    if source == "harness:codex" {
+        let index = Path::new(&std::env::var_os("HOME").ok_or("missing test home")?)
+            .join(".codex/session_index.jsonl");
+        let long = "界".repeat(81);
+        let truncated = format!("{}…", "界".repeat(79));
+        for (step, (raw, expected)) in [
+            (long.as_str(), Some(truncated.as_str())),
+            ("invalid\u{1b}", Some(truncated.as_str())),
+            ("  Spaced\n   title\t", Some("Spaced title")),
+            (" \n ", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fs::write(
+                &index,
+                json!({"id":"thread-0123456789","thread_name":raw}).to_string(),
+            )?;
+            store.change_issue(
+                &target,
+                writer.selected.signature(),
+                IssueChange::Comment {
+                    body: format!("Update {step}"),
+                },
+            )?;
+            store.describe_actors(&mut writer)?;
+            assert_eq!(
+                writer.selected.display.as_ref().map(|n| n.value.as_str()),
+                expected
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn captured_harness_titles_use_only_the_writers_own_session_files() -> TestResult {
+    use birka_testkit::Sandbox;
+    use std::env;
+    const SOURCE: &str = "BIRKA_TEST_TITLE_SOURCE";
+    if let Ok(source) = env::var(SOURCE) {
+        return check_title_in_child(&source);
+    }
+    // Only the child sees these harness environments. Other tests may resolve Actors concurrently.
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.root();
+    let codex = root.join("home/.codex");
+    fs::create_dir_all(&codex)?;
+    let index = include_str!("fixtures/codex-index.jsonl");
+    fs::write(
+        codex.join("session_index.jsonl"),
+        format!(
+            "{index}{}\n{}\ninvalid\n",
+            json!({"id":"thread-0123456789","thread_name":"Index name"}),
+            json!({"id":"other","thread_name":"Other name"})
+        ),
+    )?;
+    // Claude Code 2.1 / Codex CLI 0.174 JSONL records, with identifying values replaced.
+    let record = include_str!("fixtures/claude-title.jsonl");
+    for dir in [root.join("home/.claude"), root.join("custom")] {
+        let project = dir.join("projects/example");
+        fs::create_dir_all(&project)?;
+        fs::write(
+            project.join("session-0123456789.jsonl"),
+            format!(
+                "{}{record}{}\n{}\npartial",
+                record.replace("Review parser", "Earlier title"),
+                json!({"type":"custom-title","customTitle":"Other session","sessionId":"other"}),
+                json!({"type":"summary","customTitle":"Other record"})
+            ),
+        )?;
+    }
+    for (key, source, id, custom) in [
+        (
+            "CODEX_THREAD_ID",
+            "harness:codex",
+            "thread-0123456789",
+            false,
+        ),
+        (
+            "CLAUDE_CODE_SESSION_ID",
+            "harness:claude",
+            "session-0123456789",
+            false,
+        ),
+        (
+            "CLAUDE_CODE_SESSION_ID",
+            "harness:claude",
+            "session-0123456789",
+            true,
+        ),
+        ("OPENCODE_SESSION_ID", "none", "session-0123456789", false),
+        (
+            "ANTIGRAVITY_CONVERSATION_ID",
+            "none",
+            "session-0123456789",
+            false,
+        ),
+    ] {
+        let mut child = sandbox.command(env::current_exe()?);
+        child
+            .env_remove("BIRKA_ACTOR")
+            .env(key, id)
+            .env(SOURCE, source)
+            .env("BIRKA_DATA_DIR", root.join(format!("data-{key}-{custom}")))
+            .args([
+                "--exact",
+                "actor::tests::captured_harness_titles_use_only_the_writers_own_session_files",
+            ]);
+        if custom {
+            fs::remove_dir_all(root.join("home/.claude"))?;
+            child.env("CLAUDE_CONFIG_DIR", root.join("custom"));
+        }
+        let output = sandbox.run(&mut child)?;
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{key}: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn display_names_pin_clear_and_normalize_without_changing_the_actor() -> TestResult {
+    use crate::{ErrorCode, Store, actor::DisplayName};
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let mut actor = Config::read(dir.path(), DirectorySource::Env)
+        .actor
+        .resolve(Some("writer"))?;
+    let project = store.init(dir.path(), Some("Local"), "writer")?.id;
+    let snapshot = DisplayName {
+        source: "harness:codex".into(),
+        value: "Review".into(),
+    };
+    let signing = super::ActorName {
+        snapshot: Some(&snapshot),
+        ..actor.selected.name()
+    };
+    let write = |store: &mut Store| {
+        store.create_label(
+            project,
+            signing,
+            crate::Label {
+                name: "Bug".into(),
+                color: None,
+                description: None,
+            },
+        )
+    };
+    write(&mut store)?;
+    store.set_display_name(project, signing, "  Review  ")?;
+    store.delete_label(project, signing, "Bug")?;
+    store.describe_actors(&mut actor)?;
+    let name = actor.selected.display.as_ref().ok_or("lost pinned name")?;
+    assert_eq!((&*name.value, &*name.source), ("Review", "explicit"));
+    assert_eq!(
+        actor.selected.to_string(),
+        "Review (writer) (flag, explicit)"
+    );
+    let limit = "界".repeat(80);
+    store.set_display_name(project, actor.selected.name(), &limit)?;
+    for invalid in [format!("{limit}x"), "text\u{1b}[2J".to_owned()] {
+        assert_eq!(
+            store
+                .set_display_name(project, actor.selected.name(), &invalid)
+                .err()
+                .map(|e| e.code),
+            Some(ErrorCode::Invalid)
+        );
+    }
+    store.describe_actors(&mut actor)?;
+    assert_eq!(
+        actor.selected.display.as_ref().map(|n| &n.value),
+        Some(&limit)
+    );
+    store.set_display_name(project, actor.selected.name(), " \n  ")?;
+    store.set_display_name(project, actor.selected.name(), "")?;
+    assert_eq!(store.rebuild()?, 7);
+    store.describe_actors(&mut actor)?;
+    assert_eq!(actor.selected.display, None);
+    Ok(())
+}

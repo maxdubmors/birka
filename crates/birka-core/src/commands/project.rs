@@ -109,7 +109,12 @@ impl Store {
     ///
     /// # Errors
     /// Returns an error for an invalid or occupied name, an existing binding or a Store error.
-    pub fn init(&mut self, cwd: &Path, name: Option<&str>, actor: &str) -> Result<Project> {
+    pub fn init<'a>(
+        &mut self,
+        cwd: &Path,
+        name: Option<&str>,
+        actor: impl Into<crate::ActorName<'a>>,
+    ) -> Result<Project> {
         let cwd = canonical_directory(cwd)?;
         let binding = Binding::from_directory(&cwd, &self.root_rules)?;
         let name = valid_name(
@@ -186,7 +191,12 @@ impl Store {
     ///
     /// # Errors
     /// Returns an error if the source is unknown or the new name is invalid or occupied.
-    pub fn rename_project(&mut self, old: &str, new: &str, actor: &str) -> Result<Project> {
+    pub fn rename_project<'a>(
+        &mut self,
+        old: &str,
+        new: &str,
+        actor: impl Into<crate::ActorName<'a>>,
+    ) -> Result<Project> {
         let name = valid_name(
             new,
             "Pass a valid new name to birka project rename <old> <new>.",

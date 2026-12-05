@@ -25,7 +25,7 @@ struct PanelIssue {
     close_reason: Option<String>,
     assignee: Option<ActorView>,
     labels: Vec<String>,
-    author: String,
+    author: ActorView,
     revision: u64,
     body_html: String,
     progress: ChildCount,
@@ -102,6 +102,16 @@ impl IssuePanel {
         let markdown = Markdown::for_issue(tx, project, fields.id)?;
         let body_html = markdown.render(&fields.body)?;
         let activity = super::activity::read(&markdown, fields.id)?;
+        let author = activity
+            .first()
+            .ok_or_else(|| {
+                crate::Error::new(
+                    crate::ErrorCode::Internal,
+                    "The Issue has no creation event.",
+                )
+            })?
+            .actor
+            .clone();
         let (blocked_by, blocks) = blockers(tx, fields.id)?;
         let all = ListFilters {
             state: ListState::All,
@@ -132,7 +142,7 @@ impl IssuePanel {
                 close_reason: fields.close_reason,
                 assignee,
                 labels: fields.labels,
-                author: fields.author,
+                author,
                 revision: fields.revision,
                 body_html,
                 progress,

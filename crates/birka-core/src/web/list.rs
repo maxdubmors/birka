@@ -149,13 +149,14 @@ fn rows(
 ) -> rusqlite::Result<Vec<(GroupKind, IssueRow)>> {
     let conditions = filters.conditions(&mut values);
     let sql = format!(
-        "SELECT CAST(i.number AS TEXT) AS number, i.title, i.close_reason, i.assignee, i.assignee_prefix_len, i.updated_at,
+        "SELECT CAST(i.number AS TEXT) AS number, i.title, i.close_reason, i.assignee, i.assignee_prefix_len, d.display_name, d.source, i.updated_at,
                 count(c.id) AS children, count(c.close_reason) AS closed_children,
                 (SELECT json_group_array(CAST(number AS TEXT) ORDER BY number) FROM blocker_states
                  WHERE issue_id = i.id AND is_open) AS open_blockers,
                 (SELECT json_group_array(l.name ORDER BY l.name_key) FROM issue_labels il
                  JOIN labels l USING (project_id, name_key) WHERE il.issue_id = i.id) AS labels
          FROM issues i LEFT JOIN issues c ON c.parent_id = i.id
+         LEFT JOIN actor_display_names d ON d.actor = i.assignee
          WHERE {context}{conditions} GROUP BY i.id ORDER BY {order}"
     );
     tx.prepare(&sql)?

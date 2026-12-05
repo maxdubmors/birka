@@ -11,6 +11,7 @@ struct Harness {
     pid: Option<&'static str>,
     /// Executable names that identify the harness among the ancestors.
     executables: &'static [&'static str],
+    title: Option<fn(&str) -> Option<String>>,
 }
 
 /// In priority order for sessions that ancestry cannot rank.
@@ -20,26 +21,37 @@ const HARNESSES: [Harness; 4] = [
         session: "CLAUDE_CODE_SESSION_ID",
         pid: Some("CLAUDE_PID"),
         executables: &["claude"],
+        title: Some(super::title::claude),
     },
     Harness {
         name: "codex",
         session: "CODEX_THREAD_ID",
         pid: None,
         executables: &["codex"],
+        title: Some(super::title::codex),
     },
     Harness {
         name: "antigravity",
         session: "ANTIGRAVITY_CONVERSATION_ID",
         pid: None,
         executables: &["antigravity", "agy"],
+        title: None,
     },
     Harness {
         name: "opencode",
         session: "OPENCODE_SESSION_ID",
         pid: None,
         executables: &["opencode"],
+        title: None,
     },
 ];
+
+pub(super) fn snapshot(harness: &str, id: &str) -> Option<super::DisplayName> {
+    let read = HARNESSES.iter().find(|h| h.name == harness)?.title?;
+    let source = format!("harness:{harness}");
+    let value = super::normalized(&read(id)?, &source).ok()?;
+    Some(super::DisplayName { value, source })
+}
 
 pub(super) struct Ancestor {
     pub(super) pid: u32,

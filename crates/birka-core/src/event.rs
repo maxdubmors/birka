@@ -82,7 +82,36 @@ impl<'a> EventWriter<'a> {
         }
     }
 
+    pub(crate) fn set_display_name(self, value: &str, source: &str) -> Result<()> {
+        let current = crate::actor::DisplayName::read(self.tx, self.actor.full)?;
+        let name = (!value.is_empty()).then_some(value);
+        if current
+            .as_ref()
+            .is_some_and(|c| c.source == "explicit" && source != "explicit")
+            || current
+                .as_ref()
+                .map(|c| (c.value.as_str(), c.source.as_str()))
+                == name.map(|n| (n, source))
+        {
+            return Ok(());
+        }
+        self.append(Event::ActorDisplayNameSet {
+            actor: self.actor.full.to_owned(),
+            display_name: name.map(str::to_owned),
+            source: source.to_owned(),
+        })
+    }
+
     pub(crate) fn record(self, event: Event) -> Result<()> {
+        self.append(event)?;
+        if let Some(name) = self.actor.snapshot {
+            Self::live(self.tx, self.project, self.actor)
+                .set_display_name(&name.value, &name.source)?;
+        }
+        Ok(())
+    }
+
+    fn append(self, event: Event) -> Result<()> {
         self.actor
             .validate("Pass a single-line name with --actor or set BIRKA_ACTOR.")?;
         let now;
@@ -106,6 +135,11 @@ impl<'a> EventWriter<'a> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Event {
+    ActorDisplayNameSet {
+        actor: String,
+        display_name: Option<String>,
+        source: String,
+    },
     ProjectCreated {
         name: String,
     },
@@ -194,7 +228,8 @@ impl Event {
     /// The Issue this event changes. Project and Label events have none.
     pub(crate) fn issue_id(&self) -> Option<Uuid> {
         match self {
-            Self::ProjectCreated { .. }
+            Self::ActorDisplayNameSet { .. }
+            | Self::ProjectCreated { .. }
             | Self::ProjectRenamed { .. }
             | Self::Imported { .. }
             | Self::LabelCreated { .. }
@@ -237,10 +272,10 @@ impl Event {
         event.apply(
             tx,
             row.get("project_id")?,
-            ActorName {
-                full: &row.get::<_, String>("actor")?,
-                prefix_len: row.get("actor_prefix_len")?,
-            },
+            ActorName::stored(
+                &row.get::<_, String>("actor")?,
+                row.get("actor_prefix_len")?,
+            ),
             &row.get::<_, String>("at")?,
         )
     }

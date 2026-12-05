@@ -79,7 +79,7 @@ fn store_info_reports_the_database_file_version_and_size_without_a_project() -> 
     let info = success(&sandbox.run(sandbox.command(&*BIRKA).args(["store", "info", "--json"]))?)?;
     let path = sandbox.root().join("data/birka.db").canonicalize()?;
     assert_eq!(std::path::Path::new(text(&info, "path")?), path);
-    assert_eq!(info.get("user_version"), Some(&Value::from(3)));
+    assert_eq!(info.get("user_version"), Some(&Value::from(4)));
     let bytes = fs::metadata(path)?.len();
     assert!(bytes > 0);
     assert_eq!(info.get("size_bytes"), Some(&Value::from(bytes)));
@@ -391,6 +391,44 @@ fn a_store_schema_of_another_version_is_refused_without_changing_the_database() 
             assert_eq!(entries, 1, "{version} {mode}");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn an_interrupted_v3_migration_rolls_back_and_can_be_retried() -> TestResult {
+    use std::os::unix::process::ExitStatusExt;
+    let sandbox = Sandbox::new()?;
+    let path = sandbox.root().join("data/birka.db");
+    fs::write(
+        &path,
+        include_bytes!("../../birka-core/tests/fixtures/store-v3.db"),
+    )?;
+    let killed = sandbox.run(
+        sandbox
+            .command(&*BIRKA)
+            .env("BIRKA_TEST_KILL_AT", "during-migration")
+            .args(["store", "info"]),
+    )?;
+    assert_eq!(killed.status.signal(), Some(9));
+    let db = rusqlite::Connection::open(&path)?;
+    assert_eq!(db.pragma_query_one::<u32>(None, "user_version")?, 3);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='actor_display_names'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    drop(db);
+    let issue = success(
+        &sandbox.run(
+            sandbox
+                .command(&*BIRKA)
+                .args(["view", "Archive#1", "--json"]),
+        )?,
+    )?;
+    assert_eq!(text(&issue, "title")?, "Kept across migration");
     Ok(())
 }
 

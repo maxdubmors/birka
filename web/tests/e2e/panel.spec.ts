@@ -132,3 +132,40 @@ test("a missing Issue can appear live and a qualified link opens the other Proje
     ).toBeVisible();
   });
 });
+
+test("renaming an Actor updates existing Issue activity, assignments and filter choices", async ({
+  page,
+}) => {
+  await withDemo(async (demo) => {
+    const id = "codex:thread-0123456789";
+    const asActor = (...args: string[]) => demo.cli("--actor", id, ...args);
+    asActor("create", "--title", "Review the parser");
+    asActor("comment", "3", "--body", "Checked");
+    demo.cli("edit", "3", "--assignee", id);
+    asActor("whoami", "--display-name", "Parser review");
+    await page.goto(new URL("/p/Demo?issue=3", demo.url).href);
+    const panel = page.getByRole("complementary", { name: "Issue details" });
+    const actors = panel.getByTitle(id + " (explicit)", { exact: true });
+    await expect(actors.filter({ hasText: "Parser review" })).toHaveCount(5);
+    const filter = page.getByRole("combobox", { name: "Assignee" });
+    await expect(filter.locator(`option[value="${id}"]`)).toHaveText(
+      "Parser review",
+    );
+    const row = page
+      .getByRole("option")
+      .filter({ hasText: "Review the parser" });
+    await expect(row.getByTitle(id + " (explicit)")).toHaveText(
+      "Parser review",
+    );
+    demo.cli("project", "unbind");
+    demo.cli("init", "Other");
+    asActor("whoami", "--display-name", "Final review");
+    await expect(actors.filter({ hasText: "Final review" })).toHaveCount(5);
+    await expect(row).toContainText("Final review");
+    await expect(filter.locator(`option[value="${id}"]`)).toHaveText(
+      "Final review",
+    );
+    await filter.selectOption(id);
+    await expect(filter).toHaveAttribute("title", id + " (explicit)");
+  });
+});

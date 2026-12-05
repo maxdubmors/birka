@@ -265,6 +265,12 @@
               "actor": {
                 "type": "string"
               },
+              "display_name": {
+                "type": "string"
+              },
+              "display_name_source": {
+                "type": "string"
+              },
               "source": {
                 "type": "string"
               }
@@ -274,6 +280,12 @@
               "source"
             ]
           }
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "display_name_source": {
+          "type": "string"
         },
         "source": {
           "type": "string"
@@ -970,6 +982,33 @@
           }
         },
         "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "issue": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "string",
+                "const": "actor_display_name_set"
+              },
+              "source": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "issue",
+              "display_name",
+              "source"
+            ]
+          },
           {
             "type": "object",
             "properties": {

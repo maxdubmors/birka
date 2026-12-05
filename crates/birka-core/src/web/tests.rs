@@ -100,10 +100,7 @@ fn filter_options_list_every_project_label_and_current_assignee() -> TestResult 
         first.path(),
         None,
         crate::ClaimTarget::Issue("1"),
-        ActorName {
-            full: "session:abcdefghijkl",
-            prefix_len: Some(8),
-        },
+        ActorName::stored("session:abcdefghijkl", Some(8)),
     )?;
     let target = store.issue_target(first.path(), None, "1")?;
     store.change_issue(
@@ -180,10 +177,7 @@ fn list_contexts_use_live_parents_blockers_and_session_names() -> TestResult {
         Some(&json!([]))
     );
 
-    let actor = ActorName {
-        full: "session:abcdefghijkl",
-        prefix_len: Some(8),
-    };
+    let actor = ActorName::stored("session:abcdefghijkl", Some(8));
     store.claim(cwd, None, ClaimTarget::Issue("2"), actor)?;
     let assignee = json!({"short": "session:efghijkl", "full": "session:abcdefghijkl"});
     let tree = list(&store, ListScope::Tree(1))?;
@@ -348,10 +342,7 @@ fn a_bookmark_preserves_the_short_name_of_a_former_session_assignee() -> TestRes
     let project = store.init(cwd.path(), Some("Demo"), "owner")?.id;
     store.init(other.path(), Some("Other"), "owner")?;
     store.create(project, "owner", "Task".into(), String::new())?;
-    let actor = ActorName {
-        full: "session:abcdefghijkl",
-        prefix_len: Some(8),
-    };
+    let actor = ActorName::stored("session:abcdefghijkl", Some(8));
     store.claim(cwd.path(), None, crate::ClaimTarget::Issue("1"), actor)?;
     let filters = ListFilters {
         assignee: crate::AssigneeFilter::Actor(actor.full.into()),

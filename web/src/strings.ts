@@ -1,3 +1,4 @@
+import { actorText } from "./list";
 import type { ActivityDetail } from "./panel";
 
 export const strings = {
@@ -92,7 +93,7 @@ export function activityText(event: ActivityDetail): string {
       return "Claimed this issue";
     case "assigned":
       return event.assignee
-        ? `Assigned to ${event.assignee}`
+        ? `Assigned to ${actorText(event.assignee)}`
         : "Cleared assignee";
     case "ref_added":
       return `Added reference ${event.reference}`;

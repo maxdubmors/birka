@@ -37,7 +37,10 @@ test("activity describes each Issue event, including combined content and label 
     [{ kind: "blocker_added", blocker: "5" }, "Added blocker #5"],
     [{ kind: "blocker_removed", blocker: "5" }, "Removed blocker #5"],
     [{ kind: "claimed" }, "Claimed this issue"],
-    [{ kind: "assigned", assignee: "alice" }, "Assigned to alice"],
+    [
+      { kind: "assigned", assignee: { full: "alice", short: "alice" } },
+      "Assigned to alice",
+    ],
     [{ kind: "assigned", assignee: null }, "Cleared assignee"],
     [
       { kind: "ref_added", reference: "github:42" },

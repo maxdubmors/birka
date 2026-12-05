@@ -221,7 +221,7 @@ fn repository_at(root: &Path, rules: &[RootRule]) -> Result<Option<PathBuf>> {
 /// Follows a symlink. A dangling one is unusable rather than absent, so that a
 /// broken `.git` or root marker never hands the directory over to a parent
 /// binding. A file in place of a parent directory means the path is absent.
-fn metadata_if_present(path: &Path) -> io::Result<Option<fs::Metadata>> {
+pub(crate) fn metadata_if_present(path: &Path) -> io::Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Err(e)
             if matches!(

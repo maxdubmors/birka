@@ -49,8 +49,8 @@ pub struct Store {
     pub(crate) root_rules: Vec<RootRule>,
 }
 
-/// ADR 0014: until v0.1.0, `schema.sql` changes in place and this number stays.
-pub(crate) const SCHEMA_VERSION: u32 = 3;
+/// ADR 0016: Stores from version 3 onward migrate in place.
+pub(crate) const SCHEMA_VERSION: u32 = 4;
 const MIN_SQLITE_VERSION: i32 = 3_051_003;
 
 /// How long a command waits for another writer. Test builds accept
@@ -98,6 +98,17 @@ impl Store {
         Self::open_with_roots(dir, Vec::new())
     }
 
+    /// Opens the Store only if it exists. Reading an Actor before init creates no files.
+    ///
+    /// # Errors
+    /// Returns an error if the path cannot be inspected or the Store cannot be opened.
+    pub fn open_existing(dir: &Path) -> Result<Option<Self>> {
+        crate::binding::metadata_if_present(&dir.join("birka.db"))?
+            .is_some()
+            .then(|| Self::open(dir))
+            .transpose()
+    }
+
     /// Opens the Store using these rules for repository discovery.
     ///
     /// # Errors
@@ -122,7 +133,7 @@ impl Store {
             ));
         }
         let path = filesystem::prepare_store_path(dir, classify_fs)?;
-        let mut conn = Connection::open(path)?;
+        let mut conn = Connection::open(&path)?;
         // SQLite's lower() and NOCASE only fold ASCII. list searches literal Unicode text.
         conn.create_scalar_function(
             "birka_casefold",
@@ -136,17 +147,25 @@ impl Store {
         let version = supported_schema_version(&conn)?;
         enable_wal(&mut conn, timeout)?;
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
-        if version == 0 {
+        #[cfg(feature = "testing")]
+        arm_test_faults(&mut conn)?;
+        if version != SCHEMA_VERSION {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            // Another process may have created the Store while we waited for the lock.
-            if supported_schema_version(&tx)? == 0 {
-                tx.execute_batch(include_str!("schema.sql"))?;
+            // Another opener may have initialized or migrated while we waited.
+            let locked_version = supported_schema_version(&tx)?;
+            if locked_version != SCHEMA_VERSION {
+                if locked_version == 0 {
+                    tx.execute_batch(include_str!("schema.sql"))?;
+                } else {
+                    backup_v3(&path, dir)?;
+                }
+                tx.execute_batch(include_str!("store/v4.sql"))?;
+                #[cfg(feature = "testing")]
+                fail::fail_point!("during-migration");
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
             tx.commit()?;
         }
-        #[cfg(feature = "testing")]
-        arm_test_faults(&mut conn)?;
         Ok(Self {
             conn,
             root_rules: rules,
@@ -193,6 +212,22 @@ impl Store {
     }
 }
 
+/// The writer holds BEGIN IMMEDIATE. VACUUM INTO needs its own connection and
+/// reads the last committed v3 snapshot through WAL (ADR 0002).
+fn backup_v3(path: &Path, dir: &Path) -> Result<()> {
+    let backups = dir.join("backups");
+    std::fs::create_dir_all(&backups)?;
+    let backup = backups.join(format!("v3-{}.db", uuid::Uuid::now_v7()));
+    let pending = backup.with_extension("tmp");
+    let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    reader.execute(
+        "VACUUM INTO CAST(?1 AS TEXT)",
+        [pending.as_os_str().as_bytes()],
+    )?;
+    std::fs::rename(pending, backup)?;
+    Ok(())
+}
+
 fn supported_schema_version(conn: &Connection) -> Result<u32> {
     let version: u32 = conn.pragma_query_one(None, "user_version")?;
     if version > SCHEMA_VERSION {
@@ -202,7 +237,7 @@ fn supported_schema_version(conn: &Connection) -> Result<u32> {
         )
         .with_hint("Update birka through your installation channel. Run birka version for instructions."));
     }
-    if version != 0 && version != SCHEMA_VERSION {
+    if matches!(version, 1 | 2) {
         return Err(Error::new(
             ErrorCode::Invalid,
             format!("Store schema version {version} comes from an earlier development build."),
@@ -278,17 +313,55 @@ mod tests {
     }
 
     #[test]
+    fn upgrading_v3_keeps_its_issues_and_backs_up_the_original_journal() -> TestResult {
+        use rusqlite::Connection;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("birka.db");
+        // VACUUM INTO from v3 after init Archive, create, claim and project unbind.
+        assert!(Store::open_existing(dir.path())?.is_none());
+        assert!(!path.exists());
+        std::fs::write(&path, include_bytes!("../tests/fixtures/store-v3.db"))?;
+        let store = Store::open_existing(dir.path())?.ok_or("missing Store")?;
+        let issue = store.view(dir.path(), None, "Archive#1")?;
+        assert_eq!(issue.title, "Kept across migration");
+        assert_eq!(issue.assignee.as_deref(), Some("fixture-author"));
+        assert_eq!(store.info()?.user_version, 4);
+        let mut backups = std::fs::read_dir(dir.path().join("backups"))?;
+        let backup = backups.next().ok_or("missing backup")??.path();
+        assert!(backups.next().is_none());
+        let original = Connection::open(&backup)?;
+        assert_eq!(original.pragma_query_one::<u32>(None, "user_version")?, 3);
+        assert_eq!(
+            original.query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0))?,
+            3
+        );
+
+        let fresh = tempfile::tempdir()?;
+        let mut replica = Store::open(fresh.path())?;
+        replica.conn.execute(
+            "ATTACH ?1 AS v3",
+            [backup.to_str().ok_or("non-UTF-8 test path")?],
+        )?;
+        replica
+            .conn
+            .execute("INSERT INTO main.events SELECT * FROM v3.events", [])?;
+        assert_eq!(replica.rebuild()?, 3);
+        assert_eq!(replica.view(fresh.path(), None, "Archive#1")?, issue);
+        Ok(())
+    }
+
+    #[test]
     fn a_store_from_an_earlier_development_build_is_refused_not_migrated() -> TestResult {
         let root = tempfile::tempdir()?;
         let dir = root.path().join("store");
         drop(Store::open(&dir)?);
         let db = rusqlite::Connection::open(dir.join("birka.db"))?;
-        db.pragma_update(None, "user_version", super::SCHEMA_VERSION - 1)?;
+        db.pragma_update(None, "user_version", 2)?;
         let error = Store::open(&dir).err().ok_or("opened an earlier Store")?;
         assert_eq!(error.code, crate::ErrorCode::Invalid);
         assert!(error.hint.is_some_and(|hint| hint.contains("birka init")));
         let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        assert_eq!(version, super::SCHEMA_VERSION - 1);
+        assert_eq!(version, 2);
         Ok(())
     }
 

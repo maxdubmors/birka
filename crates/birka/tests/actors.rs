@@ -1,7 +1,7 @@
 mod common;
 
 use birka_testkit::Sandbox;
-use common::{BIRKA, TestResult, failure, success};
+use common::{BIRKA, TestResult, failure, success, text};
 use serde_json::{Value, json};
 
 #[test]
@@ -51,5 +51,199 @@ fn an_ambiguous_signature_warns_after_the_json_response_is_written() -> TestResu
     let error = sandbox.run(command(BIRKA.as_os_str()).args(["edit", "1", "--title", "Test"]))?;
     assert_eq!(error.status.code(), Some(3));
     assert!(String::from_utf8(error.stderr)?.contains("Using builtin:codex by priority"));
+    Ok(())
+}
+
+#[test]
+fn explicit_display_names_follow_the_actor_across_projects_and_rebuild() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let run =
+        |args: &[&str]| success(&sandbox.run(sandbox.command(&*BIRKA).args(args).arg("--json"))?);
+    let first = run(&["init", "First"])?;
+    run(&["project", "unbind"])?;
+    let second = run(&["init", "Second"])?;
+    let name = run(&[
+        "--project",
+        "First",
+        "whoami",
+        "--display-name",
+        "  Code\n  reviewer  ",
+    ])?;
+    assert_eq!(text(&name, "display_name")?, "Code reviewer");
+    assert_eq!(text(&name, "display_name_source")?, "explicit");
+    assert_eq!(run(&["whoami"])?, name);
+    run(&["whoami", "--display-name", "Code reviewer"])?;
+    run(&["store", "rebuild"])?;
+    assert_eq!(run(&["whoami"])?, name);
+    let history = run(&["history", "--all-projects", "--since", "2"])?;
+    let events = history.as_array().ok_or("missing events")?;
+    let [event] = events.as_slice() else {
+        return Err("expected one name change".into());
+    };
+    assert_eq!(text(event, "kind")?, "actor_display_name_set");
+    assert_eq!(text(event, "actor")?, "test-actor");
+    assert_eq!(event.get("issue"), Some(&Value::Null));
+    assert_eq!(event.get("project"), first.get("id"));
+    assert_eq!(text(event, "source")?, "explicit");
+    assert_eq!(text(event, "display_name")?, "Code reviewer");
+    run(&["whoami", "--clear-display-name"])?;
+    let cleared = run(&["history", "--since", "3"])?;
+    assert_eq!(cleared.pointer("/0/project"), second.get("id"));
+    assert_eq!(cleared.pointer("/0/display_name"), Some(&Value::Null));
+    assert_eq!(run(&["whoami"])?.get("display_name"), None);
+    let too_long = "ё".repeat(81);
+    failure(
+        &sandbox.run(sandbox.command(&*BIRKA).args([
+            "whoami",
+            "--display-name",
+            &too_long,
+            "--json",
+        ]))?,
+        7,
+        "invalid",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn only_the_selected_builtin_writer_snapshots_its_title_until_explicitly_pinned() -> TestResult {
+    use std::fs;
+    let sandbox = Sandbox::new()?;
+    let codex = sandbox.root().join("home/.codex");
+    fs::create_dir_all(&codex)?;
+    let index = codex.join("session_index.jsonl");
+    // Record from Codex CLI's session index, with identifying values replaced.
+    fs::write(
+        &index,
+        include_str!("../../birka-core/src/actor/fixtures/codex-index.jsonl"),
+    )?;
+    let run = |args: &[&str]| {
+        success(
+            &sandbox.run(
+                sandbox
+                    .command(&*BIRKA)
+                    .env_remove("BIRKA_ACTOR")
+                    .env("CODEX_THREAD_ID", "thread-0123456789")
+                    .args(args)
+                    .arg("--json"),
+            )?,
+        )
+    };
+    assert_eq!(run(&["whoami"])?.get("display_name"), None);
+    run(&["init", "First"])?;
+    let captured = run(&["whoami"])?;
+    assert_eq!(text(&captured, "display_name")?, "Review parser");
+    assert_eq!(text(&captured, "display_name_source")?, "harness:codex");
+    run(&["whoami", "--display-name", "Review parser"])?;
+    fs::write(
+        &index,
+        "{\"id\":\"thread-0123456789\",\"thread_name\":\"Changed\"}\n",
+    )?;
+    run(&["create", "--title", "One"])?;
+    assert_eq!(text(&run(&["whoami"])?, "display_name_source")?, "explicit");
+    run(&["whoami", "--clear-display-name"])?;
+    run(&[
+        "--actor",
+        "codex:thread-0123456789",
+        "comment",
+        "1",
+        "--body",
+        "Override",
+    ])?;
+    assert_eq!(run(&["whoami"])?.get("display_name"), None);
+    run(&["claim", "1"])?;
+    assert_eq!(text(&run(&["whoami"])?, "display_name")?, "Changed");
+    fs::remove_file(index)?;
+    run(&["comment", "1", "--body", "Missing index"])?;
+    assert_eq!(text(&run(&["whoami"])?, "display_name")?, "Changed");
+    Ok(())
+}
+
+#[test]
+fn each_event_writing_command_captures_in_its_own_project_and_reads_keep_the_cursor() -> TestResult
+{
+    use std::fs;
+    let sandbox = Sandbox::new()?;
+    let dir = sandbox.root().join("custom/projects/project");
+    fs::create_dir_all(&dir)?;
+    let title_file = dir.join("session.jsonl");
+    let run = |args: &[&str]| {
+        success(
+            &sandbox.run(
+                sandbox
+                    .command(&*BIRKA)
+                    .env_remove("BIRKA_ACTOR")
+                    .env("CLAUDE_CODE_SESSION_ID", "session")
+                    .env("CLAUDE_CONFIG_DIR", sandbox.root().join("custom"))
+                    .args(args)
+                    .arg("--json"),
+            )?,
+        )
+    };
+    fs::write(
+        sandbox.root().join("project/import.json"),
+        r#"{"version":1,"source":"example","labels":[{"name":"Imported"}],"issues":[]}"#,
+    )?;
+    let steps: &[&[&str]] = &[
+        &["init", "First"],
+        &["project", "rename", "First", "Renamed"],
+        &["label", "create", "Bug"],
+        &["label", "edit", "Bug", "--name", "Fixed"],
+        &["label", "delete", "Fixed", "--yes"],
+        &["create", "--title", "Map"],
+        &["create", "--title", "Child", "--parent", "1"],
+        &["create", "--title", "Other", "--parent", "1"],
+        &["move", "3", "--first"],
+        &["claim", "--next", "1"],
+        &["edit", "2", "--title", "Revised"],
+        &["comment", "2", "--body", "Ready"],
+        &["close", "2"],
+        &["reopen", "2"],
+        &["import", "import.json"],
+    ];
+    for (i, args) in steps.iter().enumerate() {
+        let title = format!("Step {i}");
+        fs::write(
+            &title_file,
+            json!({"type":"custom-title","customTitle":title}).to_string(),
+        )?;
+        run(args)?;
+        assert_eq!(text(&run(&["whoami"])?, "display_name")?, title);
+    }
+    let history = || run(&["history", "--all-projects", "--since", "0"]);
+    let before = history()?;
+    fs::write(
+        &title_file,
+        r#"{"type":"custom-title","customTitle":"After reads"}"#,
+    )?;
+    for args in [
+        &["view", "1"][..],
+        &["list"],
+        &["frontier", "1"],
+        &["history", "1"],
+        &["project", "current"],
+        &["project", "list"],
+        &["label", "list"],
+        &["whoami"],
+        &["store", "info"],
+        &["store", "rebuild"],
+        &["import", "--dry-run", "import.json"],
+    ] {
+        run(args)?;
+    }
+    assert_eq!(history()?, before);
+    run(&["project", "unbind"])?;
+    run(&["init", "Second"])?;
+    fs::write(
+        &title_file,
+        r#"{"type":"custom-title","customTitle":"Qualified"}"#,
+    )?;
+    run(&["comment", "Renamed#1", "--body", "Elsewhere"])?;
+    let qualified = run(&["--project", "Renamed", "history", "--since", "0"])?;
+    let last = qualified
+        .as_array()
+        .and_then(|all| all.last())
+        .ok_or("missing change")?;
+    assert_eq!(text(last, "display_name")?, "Qualified");
     Ok(())
 }

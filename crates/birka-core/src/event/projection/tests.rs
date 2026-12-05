@@ -31,6 +31,7 @@ enum Updated<'a> {
 fn every_issue_event_sets_updated_at_to_its_own_time() -> Result<()> {
     let mut conn = Connection::open_in_memory()?;
     conn.execute_batch(include_str!("../../schema.sql"))?;
+    conn.execute_batch(include_str!("../../store/v4.sql"))?;
     let tx = conn.transaction()?;
     let project = Uuid::now_v7();
     let parent = Uuid::now_v7();
@@ -54,6 +55,7 @@ fn every_issue_event_sets_updated_at_to_its_own_time() -> Result<()> {
     };
     let events = event_cases! {
         ProjectCreated => [{ name: "Demo".into() } => Updated::None],
+        ActorDisplayNameSet => [{ actor: "actor".into(), display_name: Some("Session".into()), source: "explicit".into() } => Updated::None],
         LabelCreated => [{ label: label("Bug") } => Updated::None],
         IssueCreated => [
             { id: parent, number: 1, title: "Map".into(), body: String::new(), labels: vec![] } => Updated::Issue(parent),
