@@ -235,6 +235,67 @@ fn list_contexts_use_live_parents_blockers_and_session_names() -> TestResult {
 }
 
 #[test]
+fn the_sidebar_lists_a_tree_until_its_root_closes() -> TestResult {
+    use crate::{CloseReason, IssueChange, ParentChange, RelationEdit};
+    use serde_json::{json, to_value};
+
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path();
+    let mut store = Store::open(cwd)?;
+    let project = store.init(cwd, Some("Demo"), "owner")?.id;
+    store.create(project, "owner", "Map".into(), String::new())?;
+    store.create_with(
+        project,
+        "owner",
+        "Child".into(),
+        String::new(),
+        &[],
+        &RelationEdit {
+            parent: ParentChange::Set("1".into()),
+            ..RelationEdit::default()
+        },
+    )?;
+    let close = |store: &mut Store, number: &str| -> Result<()> {
+        let target = store.issue_target(cwd, None, number)?;
+        store.change_issue(
+            &target,
+            "owner",
+            IssueChange::Close {
+                reason: CloseReason::Completed,
+                comment: None,
+            },
+        )?;
+        Ok(())
+    };
+    let trees = |store: &Store| -> Result<_> {
+        Ok(to_value(store.web_sidebar(cwd, None)?)?
+            .get("trees")
+            .cloned())
+    };
+
+    close(&mut store, "2")?;
+    assert_eq!(
+        trees(&store)?,
+        Some(json!([{"title": "Map", "state": "open", "number": "1"}]))
+    );
+    close(&mut store, "1")?;
+    assert_eq!(trees(&store)?, Some(json!([])));
+    store.create_with(
+        project,
+        "owner",
+        "Late child".into(),
+        String::new(),
+        &[],
+        &RelationEdit {
+            parent: ParentChange::Set("1".into()),
+            ..RelationEdit::default()
+        },
+    )?;
+    assert_eq!(trees(&store)?, Some(json!([])));
+    Ok(())
+}
+
+#[test]
 fn a_bookmarked_label_can_be_missing_or_spelled_differently_in_the_project() -> TestResult {
     let dir = tempfile::tempdir()?;
     let cwd = dir.path();

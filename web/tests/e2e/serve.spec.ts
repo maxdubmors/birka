@@ -136,6 +136,18 @@ test("drill down and follow live changes to groups, ancestors and the sidebar", 
     await expect(page).toHaveURL(/\/tree\/4$/);
     await crumbs.getByRole("link", { name: "Next release" }).click();
     await expect(page).toHaveURL(/\/tree\/5$/);
+
+    demo.cli("close", "5");
+    await expect(trees.getByRole("link", { name: "Next release" })).toHaveCount(
+      0,
+    );
+    await expect(
+      trees.getByRole("link", { name: "Release", exact: true }),
+    ).toBeVisible();
+    // The closed tree's own page keeps following writes without its sidebar link.
+    demo.cli("create", "--title", "After close", "--parent", "5");
+    await expect(page.getByText("After close")).toBeVisible();
+    await expect(page).toHaveURL(/\/tree\/5$/);
   });
 });
 
