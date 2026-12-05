@@ -221,7 +221,7 @@ impl Store {
             let trees = tx
                 .prepare(
                     "SELECT CAST(i.number AS TEXT) AS number, title, close_reason
-                     FROM issues i WHERE project_id = ?1 AND parent_id IS NULL
+                     FROM issues i WHERE project_id = ?1 AND parent_id IS NULL AND close_reason IS NULL
                      AND EXISTS (SELECT 1 FROM issues c WHERE c.parent_id = i.id) ORDER BY i.number",
                 )?
                 .query_map([project], IssueLink::from_row)?

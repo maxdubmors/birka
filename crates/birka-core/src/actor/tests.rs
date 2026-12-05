@@ -362,7 +362,14 @@ fn a_real_harness_parent_is_nearer_than_the_outer_claude_pid() -> TestResult {
     }
     let sandbox = Sandbox::new()?;
     let harness = sandbox.root().join("opencode");
-    fs::copy(env::current_exe()?, &harness)?;
+    // A copy written here leaves its write handle in any child a parallel test
+    // forks meanwhile, and Linux then refuses to exec it (ETXTBSY). `cp` keeps
+    // that handle in its own process, closed before the exec.
+    let copied = std::process::Command::new("cp")
+        .arg(env::current_exe()?)
+        .arg(&harness)
+        .status()?;
+    assert!(copied.success(), "{copied}");
     let output = sandbox.run(
         sandbox
             .command(harness)
