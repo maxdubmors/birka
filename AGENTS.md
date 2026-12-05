@@ -74,4 +74,5 @@ Read the `Web UI` sections of both `docs/agents/testing.md` (build loop, screens
 
 <important if="you are fixing findings from a review">
 Before the final commit, get a new review of the diff from the reviewed commit (`git diff <reviewed commit>`).
+A finding marked «вне Issue» becomes a new birka Issue, not a change in this diff.
 </important>

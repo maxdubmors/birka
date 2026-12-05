@@ -6,7 +6,10 @@ use serde::Serialize;
 use crate::config::{ActorConfig, ValueSource};
 use crate::{Error, ErrorCode, Result};
 
+mod display;
 mod harness;
+mod title;
+pub(crate) use display::{DisplayName, StoredActorName, session_prefix};
 #[cfg(test)]
 mod tests;
 
@@ -16,6 +19,10 @@ use harness::Ancestor;
 pub struct ActorCandidate {
     pub actor: String,
     pub source: String,
+    #[serde(flatten)]
+    pub(crate) display: Option<DisplayName>,
+    #[serde(skip)]
+    snapshot: Option<DisplayName>,
     #[serde(skip)]
     prefix_len: Option<usize>,
 }
@@ -25,6 +32,8 @@ impl ActorCandidate {
         Self {
             actor,
             source: source.into(),
+            display: None,
+            snapshot: None,
             prefix_len: None,
         }
     }
@@ -33,16 +42,47 @@ impl ActorCandidate {
         Self {
             actor: format!("{prefix}{id}"),
             source,
+            display: None,
+            snapshot: None,
             prefix_len: Some(prefix.len()),
         }
     }
 
     #[must_use]
     pub fn name(&self) -> ActorName<'_> {
+        ActorName::stored(&self.actor, self.prefix_len).with_display(self.display.as_ref())
+    }
+
+    pub(crate) fn describe(&mut self, stored: StoredActorName) {
+        self.prefix_len = self.prefix_len.or(stored.prefix_len);
+        self.display = stored.display;
+    }
+
+    /// Takes one best-effort title snapshot before entering the write transaction.
+    #[must_use]
+    pub fn signature(&mut self) -> ActorName<'_> {
+        self.snapshot = self.harness_title();
         ActorName {
-            full: &self.actor,
-            prefix_len: self.prefix_len,
+            snapshot: self.snapshot.as_ref(),
+            ..self.name()
         }
+    }
+
+    fn harness_title(&self) -> Option<DisplayName> {
+        harness::snapshot(
+            self.source.strip_prefix("builtin:")?,
+            self.actor.get(self.prefix_len?..)?,
+        )
+    }
+}
+
+impl std::fmt::Display for ActorCandidate {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{} ({}", self.name().human(), self.source)?;
+        if let Some(name) = &self.display {
+            write!(out, ", {}", name.source)?;
+        }
+        write!(out, ")")
     }
 }
 
@@ -51,18 +91,40 @@ impl ActorCandidate {
 pub struct ActorName<'a> {
     pub(crate) full: &'a str,
     pub(crate) prefix_len: Option<usize>,
+    pub(crate) snapshot: Option<&'a DisplayName>,
+    pub(crate) display: Option<&'a DisplayName>,
 }
 
 impl<'a, S: AsRef<str> + ?Sized> From<&'a S> for ActorName<'a> {
     fn from(name: &'a S) -> Self {
-        Self {
-            full: name.as_ref(),
-            prefix_len: None,
-        }
+        Self::stored(name.as_ref(), None)
     }
 }
 
-impl ActorName<'_> {
+impl<'a> ActorName<'a> {
+    pub(crate) fn stored(full: &'a str, prefix_len: Option<usize>) -> Self {
+        Self {
+            full,
+            prefix_len,
+            snapshot: None,
+            display: None,
+        }
+    }
+
+    pub(crate) fn with_display(mut self, display: Option<&'a DisplayName>) -> Self {
+        self.display = display;
+        self
+    }
+
+    #[must_use]
+    pub fn human(self) -> String {
+        let short = self.short();
+        match self.display {
+            Some(name) => format!("{} ({short})", name.value),
+            None => short,
+        }
+    }
+
     pub(crate) fn validate(self, hint: &str) -> Result<()> {
         if self.full.is_empty() || self.full.contains(char::is_control) {
             return Err(Error::new(

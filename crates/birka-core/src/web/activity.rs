@@ -41,7 +41,7 @@ enum Detail {
     },
     Claimed,
     Assigned {
-        assignee: Option<String>,
+        assignee: Option<ActorView>,
     },
     RefAdded {
         reference: String,
@@ -58,7 +58,7 @@ enum Detail {
     },
 }
 
-pub(super) fn read(md: &Markdown<'_>, id: Uuid) -> Result<Vec<ActivityEntry>> {
+pub(super) fn read(md: &Markdown<'_>, id: Uuid) -> Result<(ActorView, Vec<ActivityEntry>)> {
     let events = issue_history(md.tx, id)?;
     let mut entries = Vec::with_capacity(events.len());
     let mut revision = 1;
@@ -99,7 +99,9 @@ pub(super) fn read(md: &Markdown<'_>, id: Uuid) -> Result<Vec<ActivityEntry>> {
                 blocker: blocker.number.to_string(),
             },
             HistoryKind::IssueClaimed { .. } => Detail::Claimed,
-            HistoryKind::AssigneeChanged { assignee, .. } => Detail::Assigned { assignee },
+            HistoryKind::AssigneeChanged { .. } => Detail::Assigned {
+                assignee: event.assignee_name().map(ActorView::from),
+            },
             HistoryKind::ExternalRefAdded { reference, .. } => Detail::RefAdded {
                 reference: reference.to_string(),
             },
@@ -111,7 +113,8 @@ pub(super) fn read(md: &Markdown<'_>, id: Uuid) -> Result<Vec<ActivityEntry>> {
             HistoryKind::CommentAdded { body, .. } => Detail::Comment {
                 html: md.render(&body)?,
             },
-            HistoryKind::ProjectCreated { .. }
+            HistoryKind::ActorDisplayNameSet { .. }
+            | HistoryKind::ProjectCreated { .. }
             | HistoryKind::ProjectRenamed { .. }
             | HistoryKind::Imported { .. }
             | HistoryKind::LabelCreated { .. }
@@ -125,5 +128,15 @@ pub(super) fn read(md: &Markdown<'_>, id: Uuid) -> Result<Vec<ActivityEntry>> {
             detail,
         });
     }
-    Ok(entries)
+    let author = entries
+        .first()
+        .ok_or_else(|| {
+            crate::Error::new(
+                crate::ErrorCode::Internal,
+                "The Issue has no creation event.",
+            )
+        })?
+        .actor
+        .clone();
+    Ok((author, entries))
 }

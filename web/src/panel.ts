@@ -15,7 +15,7 @@ export type ActivityDetail =
   | { kind: "moved"; parent: string; position: number }
   | { kind: "blocker_added" | "blocker_removed"; blocker: string }
   | { kind: "claimed" | "reopened" }
-  | { kind: "assigned"; assignee: string | null }
+  | { kind: "assigned"; assignee: Actor | null }
   | { kind: "ref_added" | "ref_removed"; reference: string }
   | { kind: "closed"; reason: CloseReason }
   | { kind: "comment"; html: string };
@@ -30,7 +30,7 @@ export interface PanelIssue extends IssueLink {
   close_reason: CloseReason | null;
   assignee: Actor | null;
   labels: string[];
-  author: string;
+  author: Actor;
   revision: number;
   body_html: string;
   progress: IssueRow["children"];

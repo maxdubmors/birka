@@ -2,6 +2,7 @@
 import { computed, useTemplateRef, watch } from "vue";
 import { useRoute } from "vue-router";
 import MarkdownBlock from "./MarkdownBlock.vue";
+import { actorText, actorTitle } from "./list";
 import type { PanelResponse } from "./panel";
 import { selectIssue } from "./routes";
 import { shortcutTitle } from "./shortcuts";
@@ -95,8 +96,10 @@ const relations = [
             }}
           </dd>
           <dt>{{ strings.assignee }}</dt>
-          <dd :title="issue.assignee?.full">
-            {{ issue.assignee?.short ?? strings.unassigned }}
+          <dd :title="issue.assignee ? actorTitle(issue.assignee) : undefined">
+            {{
+              issue.assignee ? actorText(issue.assignee) : strings.unassigned
+            }}
           </dd>
           <template v-if="issue.labels.length">
             <dt>{{ strings.labels }}</dt>
@@ -107,7 +110,9 @@ const relations = [
             </dd>
           </template>
           <dt>{{ strings.author }}</dt>
-          <dd>{{ issue.author }}</dd>
+          <dd :title="actorTitle(issue.author)">
+            {{ actorText(issue.author) }}
+          </dd>
           <dt>{{ strings.revision }}</dt>
           <dd>{{ issue.revision }}</dd>
         </dl>
@@ -206,12 +211,23 @@ const relations = [
           <ol>
             <li v-for="event in issue.activity" :key="event.seq" class="event">
               <div class="byline">
-                <b :title="event.actor.full">{{ event.actor.short }}</b>
+                <b :title="actorTitle(event.actor)">{{
+                  actorText(event.actor)
+                }}</b>
                 <time :datetime="event.at" :title="absoluteTime(event.at)">{{
                   relativeTime(event.at, now)
                 }}</time>
               </div>
-              <div class="change">{{ activityText(event) }}</div>
+              <div
+                class="change"
+                :title="
+                  event.kind === 'assigned' && event.assignee
+                    ? actorTitle(event.assignee)
+                    : undefined
+                "
+              >
+                {{ activityText(event) }}
+              </div>
               <MarkdownBlock
                 v-if="event.kind === 'comment'"
                 class="comment"

@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use rusqlite::Connection;
 use uuid::Uuid;
 
 use crate::{
@@ -29,9 +28,9 @@ enum Updated<'a> {
 
 #[test]
 fn every_issue_event_sets_updated_at_to_its_own_time() -> Result<()> {
-    let mut conn = Connection::open_in_memory()?;
-    conn.execute_batch(include_str!("../../schema.sql"))?;
-    let tx = conn.transaction()?;
+    let dir = tempfile::tempdir()?;
+    let mut store = crate::Store::open(dir.path())?;
+    let tx = store.conn.transaction()?;
     let project = Uuid::now_v7();
     let parent = Uuid::now_v7();
     let id = Uuid::now_v7();
@@ -54,6 +53,7 @@ fn every_issue_event_sets_updated_at_to_its_own_time() -> Result<()> {
     };
     let events = event_cases! {
         ProjectCreated => [{ name: "Demo".into() } => Updated::None],
+        ActorDisplayNameSet => [{ actor: "actor".into(), display_name: Some("Session".into()), source: "explicit".into() } => Updated::None],
         LabelCreated => [{ label: label("Bug") } => Updated::None],
         IssueCreated => [
             { id: parent, number: 1, title: "Map".into(), body: String::new(), labels: vec![] } => Updated::Issue(parent),

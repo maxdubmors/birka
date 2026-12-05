@@ -115,10 +115,7 @@ fn assignments_replay_with_the_recorded_time_and_actor() -> TestResult {
     let project = store.init(&cwd, Some("Demo"), "owner")?;
     let original = store.create(project.id, "owner", "Gate".into(), String::new())?;
     let target = store.issue_target(&cwd, None, "1")?;
-    let actor = ActorName {
-        full: "lab/session-0123456789",
-        prefix_len: Some(4),
-    };
+    let actor = ActorName::stored("lab/session-0123456789", Some(4));
     let claimed = store.claim(&cwd, None, ClaimTarget::Issue("1"), actor)?;
     let at = claimed.claimed_at.as_deref().ok_or("missing Claim time")?;
     assert_eq!(claimed.updated_at, at);

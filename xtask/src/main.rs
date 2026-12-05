@@ -3,6 +3,7 @@ mod deslop;
 mod exports;
 mod github;
 mod payload;
+mod store_schema;
 mod visibility;
 
 use std::{
@@ -174,6 +175,7 @@ fn check(root: &Path) -> io::Result<()> {
         .zip(packages(root))
         .and_then(|(changed, packages)| affected(root, &packages, &changed));
     test_hygiene(root)?;
+    against_ci_base(root, store_schema::check)?;
     exports::check(root)?;
     payload::check(root)?;
     run(root, &[FMT])?;
@@ -393,6 +395,29 @@ fn one_line(text: &str) -> String {
     line
 }
 
+/// GitHub passes the PR base or the previous `main` tip in `BIRKA_CI_BASE`.
+/// Locally a branch is compared with the commit it forked from, so changes that
+/// `main` gained later do not look like the branch's own. Without `origin/main`
+/// the working tree is compared with `HEAD`. A source archive has no history,
+/// so the check is skipped.
+fn against_ci_base(root: &Path, check: fn(&Path, &str) -> io::Result<()>) -> io::Result<()> {
+    let base = match env::var("BIRKA_CI_BASE") {
+        Ok(base) => base,
+        Err(env::VarError::NotUnicode(_)) => {
+            return Err(io::Error::other("Invalid BIRKA_CI_BASE."));
+        }
+        Err(env::VarError::NotPresent) => {
+            match git(root, &["merge-base", "HEAD", "refs/remotes/origin/main"])
+                .or_else(|_| git(root, &["rev-parse", "--verify", "HEAD"]))
+            {
+                Ok(base) => String::from_utf8_lossy(&base).trim().to_owned(),
+                Err(_) => return Ok(()),
+            }
+        }
+    };
+    check(root, &base)
+}
+
 fn merge_base(root: &Path, base: &str) -> io::Result<String> {
     let commit = git(root, &["merge-base", base, "HEAD"])?;
     Ok(String::from_utf8_lossy(&commit).trim().to_owned())
@@ -585,7 +610,8 @@ fn main() -> ExitCode {
         ["ci"] => require(&root, "nextest")
             .and_then(|()| test_hygiene(&root))
             .and_then(|()| lint_ci(&root))
-            .and_then(|()| contract::check_ci(&root))
+            .and_then(|()| against_ci_base(&root, contract::check))
+            .and_then(|()| against_ci_base(&root, store_schema::check))
             .and_then(|()| exports::check(&root))
             .and_then(|()| payload::check(&root))
             .and_then(|()| deslop::check(&root))

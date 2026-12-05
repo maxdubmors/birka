@@ -52,6 +52,16 @@ pub enum Invocation {
     Command(Box<Command>),
 }
 
+#[derive(Args)]
+pub struct WhoamiArgs {
+    /// Pin the current Actor's Display name. An empty name clears it.
+    #[arg(long, conflicts_with = "clear_display_name")]
+    pub display_name: Option<String>,
+    /// Clear the Display name and allow future harness snapshots.
+    #[arg(long)]
+    pub clear_display_name: bool,
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     // Only installed Plugins are commands. The dispatcher supplies the executable.
@@ -64,7 +74,7 @@ pub enum Command {
         port: Option<u16>,
     },
     /// Show the current Actor, its source and other candidates.
-    Whoami,
+    Whoami(WhoamiArgs),
     /// Show birka and SQLite versions and how to update.
     Version,
     /// Create a Project and bind it to this directory.

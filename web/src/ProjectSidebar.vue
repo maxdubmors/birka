@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Sidebar } from "./list";
+import { actorText, actorTitle, type Sidebar } from "./list";
 import { loosePath, projectPath, selectIssue, treePath } from "./routes";
 import { strings } from "./strings";
 
@@ -71,9 +71,9 @@ function headAndTail(name: string) {
             <span class="clamp" dir="auto" :title="issue.title">{{
               issue.title
             }}</span>
-            <small :title="issue.assignee.full">
+            <small :title="actorTitle(issue.assignee)">
               <span
-                v-for="(part, index) in headAndTail(issue.assignee.short)"
+                v-for="(part, index) in headAndTail(actorText(issue.assignee))"
                 :key="index"
                 :class="{ head: !index }"
                 v-text="part"
