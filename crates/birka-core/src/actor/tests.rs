@@ -403,9 +403,9 @@ fn check_title_in_child(source: &str) -> TestResult {
         "harness:claude" => "Review parser",
         _ => "no reader",
     };
-    let report = |store: &Store| -> TestResult {
+    let report = || -> TestResult {
         let mut reader = config.actor.resolve(None)?;
-        store.describe_actors(&mut reader)?;
+        Store::describe_existing_actors(&mut reader)?;
         if expected == "no reader" {
             assert!(reader.selected.display.is_none());
         } else {
@@ -422,7 +422,7 @@ fn check_title_in_child(source: &str) -> TestResult {
         }
         Ok(())
     };
-    report(&store)?;
+    report()?;
     store.create_with(
         project.id,
         writer.selected.signature(),
@@ -441,7 +441,7 @@ fn check_title_in_child(source: &str) -> TestResult {
     )?;
     let count = if expected == "no reader" { 3 } else { 4 };
     assert_eq!(store.rebuild()?, count);
-    report(&store)?;
+    report()?;
     if source == "harness:codex" {
         let index = Path::new(&std::env::var_os("HOME").ok_or("missing test home")?)
             .join(".codex/session_index.jsonl");
@@ -575,10 +575,7 @@ fn display_names_pin_clear_and_normalize_without_changing_the_actor() -> TestRes
         .actor
         .resolve(Some("writer"))?;
     let project = store.init(dir.path(), Some("Local"), "writer")?.id;
-    let snapshot = DisplayName {
-        source: "harness:codex".into(),
-        value: "Review".into(),
-    };
+    let snapshot = DisplayName::from_harness("codex", "Review")?;
     let signing = super::ActorName {
         snapshot: Some(&snapshot),
         ..actor.selected.name()

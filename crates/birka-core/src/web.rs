@@ -82,25 +82,18 @@ impl ActorView {
         tx: &Connection,
         project: Uuid,
         filter: &AssigneeFilter,
+        current: &[Self],
     ) -> rusqlite::Result<Option<Self>> {
         let AssigneeFilter::Actor(full) = filter else {
             return Ok(None);
         };
-        let former = tx.query_row(
-            "SELECT (SELECT actor_prefix_len FROM events WHERE project_id = ?1 AND actor = ?2
-                     AND actor_prefix_len IS NOT NULL ORDER BY seq DESC LIMIT 1), d.display_name, d.source
-             FROM (SELECT ?2 AS actor) f LEFT JOIN actor_display_names d USING (actor)
-             WHERE NOT EXISTS (SELECT 1 FROM issues WHERE project_id = ?1 AND assignee = ?2)",
-            rusqlite::params![project, full],
-            |row| {
-                let prefix: Option<usize> = row.get(0)?;
-                let display = crate::actor::DisplayName::from_row(row)?;
-                Ok((prefix.is_some() || display.is_some()).then(||
-                    ActorName::stored(full, prefix).with_display(display.as_ref()).into()
-                ))
-            },
-        ).optional()?;
-        Ok(former.flatten())
+        if current.iter().any(|actor| actor.full == *full) {
+            return Ok(None);
+        }
+        let stored = crate::actor::StoredActorName::read(tx, full)?;
+        let known = stored.display.is_some()
+            || (stored.prefix_len.is_some() && crate::event::project_has_actor(tx, project, full)?);
+        Ok(known.then(|| stored.name(full, None).into()))
     }
 }
 
@@ -132,9 +125,9 @@ impl FilterOptions {
             .query_map([project], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         let assignees = tx
-            .prepare("SELECT assignee, max(assignee_prefix_len) AS assignee_prefix_len, d.display_name, d.source
+            .prepare(concat!("SELECT assignee, COALESCE(max(assignee_prefix_len), ", crate::actor::session_prefix!("issues.assignee"), ") AS assignee_prefix_len, d.display_name, d.source
                       FROM issues LEFT JOIN actor_display_names d ON d.actor = assignee
-                      WHERE project_id = ?1 AND assignee IS NOT NULL GROUP BY assignee ORDER BY assignee")?
+                      WHERE project_id = ?1 AND assignee IS NOT NULL GROUP BY assignee ORDER BY assignee"))?
             .query_map([project], ActorView::assignee)?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Self { labels, assignees })
@@ -236,9 +229,9 @@ impl Store {
                 .collect::<rusqlite::Result<_>>()?;
             let working = tx
                 .prepare(
-                    "SELECT CAST(number AS TEXT) AS number, title, close_reason, assignee, assignee_prefix_len, d.display_name, d.source
+                    concat!("SELECT CAST(number AS TEXT) AS number, title, close_reason, assignee, COALESCE(assignee_prefix_len, ", crate::actor::session_prefix!("issues.assignee"), ") AS assignee_prefix_len, d.display_name, d.source
                      FROM issues LEFT JOIN actor_display_names d ON d.actor = assignee WHERE project_id = ?1 AND close_reason IS NULL AND assignee IS NOT NULL
-                     ORDER BY updated_at DESC, number DESC",
+                     ORDER BY updated_at DESC, number DESC"),
                 )?
                 .query_map([project], |row| {
                     Ok(WorkingIssue {

@@ -101,17 +101,7 @@ impl IssuePanel {
         let assignee = fields.assignee_name().map(ActorView::from);
         let markdown = Markdown::for_issue(tx, project, fields.id)?;
         let body_html = markdown.render(&fields.body)?;
-        let activity = super::activity::read(&markdown, fields.id)?;
-        let author = activity
-            .first()
-            .ok_or_else(|| {
-                crate::Error::new(
-                    crate::ErrorCode::Internal,
-                    "The Issue has no creation event.",
-                )
-            })?
-            .actor
-            .clone();
+        let (author, activity) = super::activity::read(&markdown, fields.id)?;
         let (blocked_by, blocks) = blockers(tx, fields.id)?;
         let all = ListFilters {
             state: ListState::All,

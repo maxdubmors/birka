@@ -538,25 +538,34 @@ fn old_issue_activity_uses_the_current_name_for_each_actor() -> TestResult {
     let mut store = Store::open(cwd.path())?;
     let project = store.init(cwd.path(), Some("Local"), "owner")?.id;
     store.create(project, "author", "Review".into(), String::new())?;
+    let reviewer = "codex:thread-0123456789";
     let target = store.issue_target(cwd.path(), None, "1")?;
     store.change_issue(
         &target,
         "author",
         crate::IssueChange::Edit(Box::new(crate::IssueEdit {
-            assignee: crate::AssigneeChange::Set("reviewer".into()),
+            assignee: crate::AssigneeChange::Set(reviewer.into()),
             ..Default::default()
         })),
     )?;
-    store.set_display_name(project, "reviewer".into(), "Review code")?;
+    store.set_display_name(
+        project,
+        crate::ActorName::stored(reviewer, Some(6)),
+        "Review code",
+    )?;
     store.set_display_name(project, "author".into(), "Write code")?;
     let panel = serde_json::to_value(store.web_issue_panel(cwd.path(), None, 1)?)?;
     let author =
         json!({"short":"author","full":"author","display":"Write code","source":"explicit"});
-    let assignee =
-        json!({"short":"reviewer","full":"reviewer","display":"Review code","source":"explicit"});
+    let assignee = json!({"short":"codex:23456789","full":reviewer,"display":"Review code","source":"explicit"});
     assert_eq!(panel.pointer("/issue/author"), Some(&author));
     assert_eq!(panel.pointer("/issue/activity/0/actor"), Some(&author));
     assert_eq!(panel.pointer("/issue/assignee"), Some(&assignee));
     assert_eq!(panel.pointer("/issue/activity/1/assignee"), Some(&assignee));
+    store.set_display_name(project, reviewer.into(), "")?;
+    let panel = serde_json::to_value(store.web_issue_panel(cwd.path(), None, 1)?)?;
+    let short = json!({"short":"codex:23456789","full":reviewer});
+    assert_eq!(panel.pointer("/issue/assignee"), Some(&short));
+    assert_eq!(panel.pointer("/issue/activity/1/assignee"), Some(&short));
     Ok(())
 }

@@ -4,6 +4,21 @@ use uuid::Uuid;
 use super::{Event, StoredEvent};
 use crate::Result;
 
+/// A former assignee may have been assigned by someone else, without signing this Project's log.
+pub(crate) fn project_has_actor(
+    conn: &Connection,
+    project: Uuid,
+    actor: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE project_id = ?1 AND actor = ?2 AND actor_prefix_len IS NOT NULL
+                       UNION ALL
+                       SELECT 1 FROM events WHERE project_id = ?1 AND assigned_actor = ?2)",
+        rusqlite::params![project, actor],
+        |row| row.get(0),
+    )
+}
+
 /// Scans one Project newest first, stopping as soon as the caller selects a value.
 pub(crate) fn latest<T>(
     conn: &Connection,

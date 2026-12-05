@@ -211,19 +211,16 @@ fn whoami_command(
     project: Option<&str>,
     open_store: impl FnOnce() -> Result<Store>,
 ) -> Result<Response> {
-    let store = if let Some(value) = args
+    if let Some(value) = args
         .display_name
         .as_deref()
         .or(args.clear_display_name.then_some(""))
     {
         let store = open_store()?;
         store.set_display_name(store.project(cwd, project)?, actor.selected.name(), value)?;
-        Some(store)
-    } else {
-        Store::open_existing(&birka_core::data_dir()?)?
-    };
-    if let Some(store) = store {
         store.describe_actors(&mut actor)?;
+    } else {
+        Store::describe_existing_actors(&mut actor)?;
     }
     Ok(Response::Whoami(actor))
 }

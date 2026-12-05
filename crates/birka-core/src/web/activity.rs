@@ -8,7 +8,7 @@ use crate::{CloseReason, HistoryKind, LabelChanges, Result, history::issue_histo
 pub(super) struct ActivityEntry {
     seq: i64,
     at: String,
-    pub(super) actor: ActorView,
+    actor: ActorView,
     #[serde(flatten)]
     detail: Detail,
 }
@@ -58,7 +58,7 @@ enum Detail {
     },
 }
 
-pub(super) fn read(md: &Markdown<'_>, id: Uuid) -> Result<Vec<ActivityEntry>> {
+pub(super) fn read(md: &Markdown<'_>, id: Uuid) -> Result<(ActorView, Vec<ActivityEntry>)> {
     let events = issue_history(md.tx, id)?;
     let mut entries = Vec::with_capacity(events.len());
     let mut revision = 1;
@@ -128,5 +128,15 @@ pub(super) fn read(md: &Markdown<'_>, id: Uuid) -> Result<Vec<ActivityEntry>> {
             detail,
         });
     }
-    Ok(entries)
+    let author = entries
+        .first()
+        .ok_or_else(|| {
+            crate::Error::new(
+                crate::ErrorCode::Internal,
+                "The Issue has no creation event.",
+            )
+        })?
+        .actor
+        .clone();
+    Ok((author, entries))
 }

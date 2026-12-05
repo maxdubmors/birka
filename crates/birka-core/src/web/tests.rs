@@ -368,11 +368,52 @@ fn a_bookmark_preserves_the_short_name_of_a_former_session_assignee() -> TestRes
     )?;
     let view = list(&store, cwd.path())?;
     assert_eq!(view.get("groups"), Some(&json!([])));
-    assert_eq!(
-        view.get("former_assignee"),
-        Some(&json!({"full": actor.full, "short": "session:efghijkl"}))
-    );
+    let former = json!({"full": actor.full, "short": "session:efghijkl"});
+    assert_eq!(view.get("former_assignee"), Some(&former));
     assert!(list(&store, other.path())?.get("former_assignee").is_none());
+    let other_project = store.project(other.path(), None)?;
+    store.create(other_project, "manager", "Manual".into(), String::new())?;
+    let manual = store.issue_target(other.path(), None, "1")?;
+    for assignee in [
+        crate::AssigneeChange::Set(actor.full.into()),
+        crate::AssigneeChange::Clear,
+    ] {
+        store.change_issue(
+            &manual,
+            "manager",
+            crate::IssueChange::Edit(Box::new(crate::IssueEdit {
+                assignee,
+                ..Default::default()
+            })),
+        )?;
+    }
+    assert_eq!(
+        list(&store, other.path())?.get("former_assignee"),
+        Some(&former)
+    );
+
+    let claims = tempfile::tempdir()?;
+    let project = store.init(claims.path(), Some("Claims"), "manager")?.id;
+    store.create(project, "manager", "Raw id Claim".into(), String::new())?;
+    store.claim(
+        claims.path(),
+        None,
+        crate::ClaimTarget::Issue("1"),
+        actor.full.into(),
+    )?;
+    let target = store.issue_target(claims.path(), None, "1")?;
+    store.change_issue(
+        &target,
+        "manager",
+        crate::IssueChange::Edit(Box::new(crate::IssueEdit {
+            assignee: crate::AssigneeChange::Clear,
+            ..Default::default()
+        })),
+    )?;
+    assert_eq!(
+        list(&store, claims.path())?.get("former_assignee"),
+        Some(&former)
+    );
     Ok(())
 }
 

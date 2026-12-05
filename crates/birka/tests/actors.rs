@@ -156,6 +156,100 @@ fn only_the_selected_builtin_writer_snapshots_its_title_until_explicitly_pinned(
     fs::remove_file(index)?;
     run(&["comment", "1", "--body", "Missing index"])?;
     assert_eq!(text(&run(&["whoami"])?, "display_name")?, "Changed");
+    let session = "codex:thread-0123456789";
+    run(&["edit", "1", "--no-assignee"])?;
+    run(&["--actor", "human", "edit", "1", "--assignee", session])?;
+    for named in [true, false] {
+        if !named {
+            run(&["--actor", session, "whoami", "--clear-display-name"])?;
+        }
+        for args in [
+            &["view", "1"][..],
+            &["history", "1"],
+            &["--actor", session, "whoami"],
+        ] {
+            let output = sandbox.run(sandbox.command(&*BIRKA).args(args))?;
+            assert!(output.status.success());
+            let shown = String::from_utf8(output.stdout)?;
+            assert!(shown.contains("codex:23456789"), "{args:?}: {shown}");
+            assert_eq!(
+                shown.contains("Changed (codex:23456789)"),
+                named,
+                "{args:?}: {shown}"
+            );
+            assert!(!shown.contains(session), "{args:?}: {shown}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn whoami_resolves_an_actor_without_a_data_directory() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let output = sandbox.run(
+        sandbox
+            .command(&*BIRKA)
+            .env_remove("BIRKA_DATA_DIR")
+            .env_remove("HOME")
+            .args(["whoami", "--json"]),
+    )?;
+    let actor = success(&output)?;
+    assert_eq!(text(&actor, "actor")?, "test-actor");
+    assert_eq!(text(&actor, "source")?, "env");
+    assert!(actor.get("display_name").is_none());
+    Ok(())
+}
+
+#[test]
+fn non_builtin_sources_never_capture_a_matching_harness_title() -> TestResult {
+    use std::fs;
+    let sandbox = Sandbox::new()?;
+    let id = "thread-0123456789";
+    let full = "codex:thread-0123456789";
+    let index = sandbox.root().join("home/.codex");
+    fs::create_dir_all(&index)?;
+    fs::write(
+        index.join("session_index.jsonl"),
+        include_str!("../../birka-core/src/actor/fixtures/codex-index.jsonl"),
+    )?;
+    success(&sandbox.run(sandbox.command(&*BIRKA).args(["init", "Demo", "--json"]))?)?;
+    let config = sandbox.root().join("config/config.toml");
+    let fallback = format!("[actor]\nfallback='{full}'\n");
+    let rule = "[[actor.session]]\nenv='CODEX_THREAD_ID'\nprefix='codex:'\n";
+    for (source, flags, env, setting) in [
+        (
+            "flag",
+            &["--actor", full][..],
+            &[("CODEX_THREAD_ID", id)][..],
+            "",
+        ),
+        (
+            "env",
+            &[],
+            &[("BIRKA_ACTOR", full), ("CODEX_THREAD_ID", id)],
+            "",
+        ),
+        ("config", &[], &[("CODEX_THREAD_ID", id)], rule),
+        ("fallback", &[], &[], fallback.as_str()),
+        ("user", &[], &[], ""),
+    ] {
+        let mut cmd = sandbox.command(&*BIRKA);
+        cmd.env_remove("BIRKA_ACTOR")
+            .env("USER", full)
+            .args(flags)
+            .envs(env.iter().copied());
+        fs::write(&config, setting)?;
+        let issue = success(&sandbox.run(cmd.args(["create", "--title", source, "--json"]))?)?;
+        assert_eq!(text(&issue, "author")?, full);
+        let actor = success(
+            &sandbox.run(
+                sandbox
+                    .command(&*BIRKA)
+                    .args(["--actor", full, "whoami", "--json"]),
+            )?,
+        )?;
+        assert!(actor.get("display_name").is_none(), "{source}: {actor}");
+    }
     Ok(())
 }
 
@@ -212,6 +306,19 @@ fn each_event_writing_command_captures_in_its_own_project_and_reads_keep_the_cur
     }
     let history = || run(&["history", "--all-projects", "--since", "0"]);
     let before = history()?;
+    let events = before.as_array().ok_or("missing history")?;
+    let imported = events
+        .iter()
+        .find(|e| e["kind"] == "imported")
+        .ok_or("missing import")?;
+    let name = events
+        .iter()
+        .find(|e| {
+            e["kind"] == "actor_display_name_set"
+                && e["display_name"] == format!("Step {}", steps.len() - 1)
+        })
+        .ok_or("missing import name")?;
+    assert_eq!(text(name, "import")?, text(imported, "import")?);
     fs::write(
         &title_file,
         r#"{"type":"custom-title","customTitle":"After reads"}"#,

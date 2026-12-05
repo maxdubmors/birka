@@ -9,7 +9,7 @@ use crate::{Error, ErrorCode, Result};
 mod display;
 mod harness;
 mod title;
-pub(crate) use display::{DisplayName, normalized};
+pub(crate) use display::{DisplayName, StoredActorName, session_prefix};
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +51,11 @@ impl ActorCandidate {
     #[must_use]
     pub fn name(&self) -> ActorName<'_> {
         ActorName::stored(&self.actor, self.prefix_len).with_display(self.display.as_ref())
+    }
+
+    pub(crate) fn describe(&mut self, stored: StoredActorName) {
+        self.prefix_len = self.prefix_len.or(stored.prefix_len);
+        self.display = stored.display;
     }
 
     /// Takes one best-effort title snapshot before entering the write transaction.

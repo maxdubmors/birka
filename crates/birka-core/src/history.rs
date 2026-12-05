@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::{
     ActorName, CloseReason, ExternalRef, IssueRef, IssueTarget, Label, LabelChanges,
     ProjectOverride, Result, Store,
+    actor::StoredActorName,
     event::{self, Event, EventFilter},
     project::resolve_project,
 };
@@ -31,9 +32,9 @@ pub struct HistoryEvent {
     #[serde(skip)]
     actor_prefix_len: Option<usize>,
     #[serde(skip)]
-    actor_display: Option<crate::actor::DisplayName>,
+    actor_name: StoredActorName,
     #[serde(skip)]
-    assignee_display: Option<crate::actor::DisplayName>,
+    assignee_name: StoredActorName,
     /// Lets the activity view count revisions using the stored event's rule.
     #[serde(skip)]
     pub(crate) changes_revision: bool,
@@ -48,21 +49,14 @@ pub struct HistoryEvent {
 impl HistoryEvent {
     #[must_use]
     pub fn actor_name(&self) -> ActorName<'_> {
-        ActorName::stored(&self.actor, self.actor_prefix_len)
-            .with_display(self.actor_display.as_ref())
+        self.actor_name.name(&self.actor, self.actor_prefix_len)
     }
 
     #[must_use]
     pub fn assignee_name(&self) -> Option<ActorName<'_>> {
-        if let HistoryKind::AssigneeChanged {
-            assignee: Some(full),
-            ..
-        } = &self.kind
-        {
-            Some(ActorName::from(full).with_display(self.assignee_display.as_ref()))
-        } else {
-            None
-        }
+        self.kind
+            .changed_assignee()
+            .map(|full| self.assignee_name.name(full, None))
     }
 }
 
@@ -163,6 +157,13 @@ pub enum HistoryKind {
 }
 
 impl HistoryKind {
+    fn changed_assignee(&self) -> Option<&str> {
+        match self {
+            Self::AssigneeChanged { assignee, .. } => assignee.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Translates the stored payload into its public form. Retry metadata
     /// stays internal, and each Issue id gains its display number.
     #[expect(clippy::too_many_lines, reason = "One arm per stored event kind.")]
@@ -287,8 +288,8 @@ fn read_events(conn: &Connection, filter: EventFilter) -> Result<Vec<HistoryEven
             at: row.at,
             actor: row.actor,
             actor_prefix_len: row.actor_prefix_len,
-            actor_display: None,
-            assignee_display: None,
+            actor_name: StoredActorName::default(),
+            assignee_name: StoredActorName::default(),
             changes_revision,
             project: row.project_id,
             import: row.import,
@@ -306,18 +307,14 @@ pub(crate) fn issue_history(conn: &Connection, id: Uuid) -> Result<Vec<HistoryEv
         if let Some(name) = names.get(full) {
             return Ok(Clone::clone(name));
         }
-        let name = crate::actor::DisplayName::read(conn, full)?;
+        let name = StoredActorName::read(conn, full)?;
         names.insert(full.to_owned(), name.clone());
         Ok(name)
     };
     for event in &mut events {
-        event.actor_display = lookup(&event.actor)?;
-        if let HistoryKind::AssigneeChanged {
-            assignee: Some(full),
-            ..
-        } = &event.kind
-        {
-            event.assignee_display = lookup(full)?;
+        event.actor_name = lookup(&event.actor)?;
+        if let Some(full) = event.kind.changed_assignee() {
+            event.assignee_name = lookup(full)?;
         }
     }
     Ok(events)

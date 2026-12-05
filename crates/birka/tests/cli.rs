@@ -74,12 +74,35 @@ fn list_returns_the_issue_fields_and_includes_comments_only_on_request() -> Test
 }
 
 #[test]
+fn reading_an_actor_leaves_v3_intact_and_upgrade_errors_name_the_backup_directory() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let data = sandbox.root().join("data");
+    let path = data.join("birka.db");
+    let backups = data.join("backups");
+    fs::write(
+        &path,
+        include_bytes!("../../birka-core/tests/fixtures/store-v3.db"),
+    )?;
+    let run = |args: &[&str]| sandbox.run(sandbox.command(&*BIRKA).args(args).arg("--json"));
+    let actor = success(&run(&["whoami"])?)?;
+    assert_eq!(text(&actor, "actor")?, "test-actor");
+    assert!(actor.get("display_name").is_none());
+    assert!(!backups.exists());
+    fs::write(&backups, b"reserved")?;
+    let error = failure(&run(&["store", "info"])?, 1, "internal")?;
+    assert!(text(&error, "hint")?.contains(backups.to_str().ok_or("non-UTF-8 test path")?));
+    let db = rusqlite::Connection::open(path)?;
+    assert_eq!(db.pragma_query_one::<u32>(None, "user_version")?, 3);
+    Ok(())
+}
+
+#[test]
 fn store_info_reports_the_database_file_version_and_size_without_a_project() -> TestResult {
     let sandbox = Sandbox::new()?;
     let info = success(&sandbox.run(sandbox.command(&*BIRKA).args(["store", "info", "--json"]))?)?;
     let path = sandbox.root().join("data/birka.db").canonicalize()?;
     assert_eq!(std::path::Path::new(text(&info, "path")?), path);
-    assert_eq!(info.get("user_version"), Some(&Value::from(4)));
+    assert_eq!(info.get("user_version"), Some(&Value::from(5)));
     let bytes = fs::metadata(path)?.len();
     assert!(bytes > 0);
     assert_eq!(info.get("size_bytes"), Some(&Value::from(bytes)));

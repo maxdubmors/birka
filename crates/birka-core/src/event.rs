@@ -9,7 +9,7 @@ mod payload;
 pub use payload::{CloseReason, ExternalRef, Label, LabelChanges};
 pub(crate) use payload::{IssueEdited, name_key};
 pub(crate) use projection::last_position;
-pub(crate) use read::{EventFilter, latest, read};
+pub(crate) use read::{EventFilter, latest, project_has_actor, read};
 
 #[cfg(test)]
 mod payload_tests;
@@ -82,31 +82,22 @@ impl<'a> EventWriter<'a> {
         }
     }
 
-    pub(crate) fn set_display_name(self, value: &str, source: &str) -> Result<()> {
+    pub(crate) fn set_display_name(self, name: &crate::actor::DisplayName) -> Result<()> {
         let current = crate::actor::DisplayName::read(self.tx, self.actor.full)?;
-        let name = (!value.is_empty()).then_some(value);
-        if current
-            .as_ref()
-            .is_some_and(|c| c.source == "explicit" && source != "explicit")
-            || current
-                .as_ref()
-                .map(|c| (c.value.as_str(), c.source.as_str()))
-                == name.map(|n| (n, source))
-        {
+        if !name.replaces(current.as_ref()) {
             return Ok(());
         }
         self.append(Event::ActorDisplayNameSet {
             actor: self.actor.full.to_owned(),
-            display_name: name.map(str::to_owned),
-            source: source.to_owned(),
+            display_name: (!name.value.is_empty()).then(|| name.value.clone()),
+            source: name.source.clone(),
         })
     }
 
     pub(crate) fn record(self, event: Event) -> Result<()> {
         self.append(event)?;
         if let Some(name) = self.actor.snapshot {
-            Self::live(self.tx, self.project, self.actor)
-                .set_display_name(&name.value, &name.source)?;
+            self.set_display_name(name)?;
         }
         Ok(())
     }
@@ -123,8 +114,8 @@ impl<'a> EventWriter<'a> {
         };
         let payload = StoredEvent { import, event };
         self.tx.execute(
-            "INSERT INTO events (id, project_id, at, actor, actor_prefix_len, payload, issue_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![Uuid::now_v7(), self.project, at, self.actor.full, self.actor.prefix_len, serde_json::to_string(&payload)?, payload.event.issue_id()],
+            "INSERT INTO events (id, project_id, at, actor, actor_prefix_len, payload, issue_id, assigned_actor) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![Uuid::now_v7(), self.project, at, self.actor.full, self.actor.prefix_len, serde_json::to_string(&payload)?, payload.event.issue_id(), payload.event.assigned_actor(self.actor.full)],
         )?;
         #[cfg(feature = "testing")]
         fail::fail_point!("after-event");
@@ -225,6 +216,14 @@ pub(crate) enum Event {
 }
 
 impl Event {
+    pub(crate) fn assigned_actor<'a>(&'a self, signer: &'a str) -> Option<&'a str> {
+        match self {
+            Self::IssueClaimed { .. } => Some(signer),
+            Self::AssigneeChanged { assignee, .. } => assignee.as_deref(),
+            _ => None,
+        }
+    }
+
     /// The Issue this event changes. Project and Label events have none.
     pub(crate) fn issue_id(&self) -> Option<Uuid> {
         match self {

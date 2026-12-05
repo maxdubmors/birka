@@ -48,9 +48,7 @@ const HARNESSES: [Harness; 4] = [
 
 pub(super) fn snapshot(harness: &str, id: &str) -> Option<super::DisplayName> {
     let read = HARNESSES.iter().find(|h| h.name == harness)?.title?;
-    let source = format!("harness:{harness}");
-    let value = super::normalized(&read(id)?, &source).ok()?;
-    Some(super::DisplayName { value, source })
+    super::DisplayName::from_harness(harness, &read(id)?).ok()
 }
 
 pub(super) struct Ancestor {
