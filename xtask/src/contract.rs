@@ -93,28 +93,6 @@ fn parse(path: &str, text: &str) -> io::Result<Value> {
     serde_json::from_str(text).map_err(|e| io::Error::other(format!("{path}: {e}")))
 }
 
-/// GitHub passes the PR base or the previous `main` tip in `BIRKA_CI_BASE`.
-/// Locally a branch is compared with the commit it forked from, so fields that
-/// `main` gained later do not look removed. Without `origin/main` the working
-/// tree is compared with `HEAD`; a source archive has no history to compare.
-pub(super) fn check_ci(root: &Path) -> io::Result<()> {
-    let base = match std::env::var("BIRKA_CI_BASE") {
-        Ok(base) => base,
-        Err(std::env::VarError::NotUnicode(_)) => {
-            return Err(io::Error::other("Invalid BIRKA_CI_BASE."));
-        }
-        Err(std::env::VarError::NotPresent) => {
-            match git(root, &["merge-base", "HEAD", "refs/remotes/origin/main"])
-                .or_else(|_| git(root, &["rev-parse", "--verify", "HEAD"]))
-            {
-                Ok(base) => base,
-                Err(_) => return Ok(()),
-            }
-        }
-    };
-    check(root, &base)
-}
-
 /// Fails if a schema published at `base` lost or changed anything in the working tree.
 pub(super) fn check(root: &Path, base: &str) -> io::Result<()> {
     // The first contract commit has no schemas in its base. A missing Git revision is an error.

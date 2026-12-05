@@ -302,10 +302,10 @@ fn read_events(conn: &Connection, filter: EventFilter) -> Result<Vec<HistoryEven
 pub(crate) fn issue_history(conn: &Connection, id: Uuid) -> Result<Vec<HistoryEvent>> {
     let mut events = read_events(conn, EventFilter::Issue(id))?;
     // A long conversation often has only two Actors. Look each one up once.
-    let mut names = std::collections::HashMap::new();
-    let mut lookup = |full: &str| -> Result<_> {
+    let mut names = std::collections::HashMap::<String, StoredActorName>::new();
+    let mut lookup = |full: &str| -> Result<StoredActorName> {
         if let Some(name) = names.get(full) {
-            return Ok(Clone::clone(name));
+            return Ok(name.clone());
         }
         let name = StoredActorName::read(conn, full)?;
         names.insert(full.to_owned(), name.clone());

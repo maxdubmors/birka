@@ -224,7 +224,7 @@ impl ListScope {
         }
         let filter_options = FilterOptions::read(tx, project)?;
         let former_assignee =
-            ActorView::former_assignee(tx, project, &filters.assignee, &filter_options.assignees)?;
+            ActorView::former_assignee(tx, &filters.assignee, &filter_options.assignees)?;
         Ok(IssueList::Groups {
             breadcrumbs,
             filter_options,

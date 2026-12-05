@@ -356,6 +356,7 @@ fn a_bookmark_preserves_the_short_name_of_a_former_session_assignee() -> TestRes
             &filters,
         )?)?)
     };
+    // A current assignee is already among the filter options.
     assert!(list(&store, cwd.path())?.get("former_assignee").is_none());
     let target = store.issue_target(cwd.path(), None, "1")?;
     store.change_issue(
@@ -370,50 +371,17 @@ fn a_bookmark_preserves_the_short_name_of_a_former_session_assignee() -> TestRes
     assert_eq!(view.get("groups"), Some(&json!([])));
     let former = json!({"full": actor.full, "short": "session:efghijkl"});
     assert_eq!(view.get("former_assignee"), Some(&former));
-    assert!(list(&store, other.path())?.get("former_assignee").is_none());
-    let other_project = store.project(other.path(), None)?;
-    store.create(other_project, "manager", "Manual".into(), String::new())?;
-    let manual = store.issue_target(other.path(), None, "1")?;
-    for assignee in [
-        crate::AssigneeChange::Set(actor.full.into()),
-        crate::AssigneeChange::Clear,
-    ] {
-        store.change_issue(
-            &manual,
-            "manager",
-            crate::IssueChange::Edit(Box::new(crate::IssueEdit {
-                assignee,
-                ..Default::default()
-            })),
-        )?;
-    }
+    // ADR 0017: Actor names are Store-wide, so another Project shows the same one.
     assert_eq!(
         list(&store, other.path())?.get("former_assignee"),
         Some(&former)
     );
-
-    let claims = tempfile::tempdir()?;
-    let project = store.init(claims.path(), Some("Claims"), "manager")?.id;
-    store.create(project, "manager", "Raw id Claim".into(), String::new())?;
-    store.claim(
-        claims.path(),
-        None,
-        crate::ClaimTarget::Issue("1"),
-        actor.full.into(),
-    )?;
-    let target = store.issue_target(claims.path(), None, "1")?;
-    store.change_issue(
-        &target,
-        "manager",
-        crate::IssueChange::Edit(Box::new(crate::IssueEdit {
-            assignee: crate::AssigneeChange::Clear,
-            ..Default::default()
-        })),
-    )?;
-    assert_eq!(
-        list(&store, claims.path())?.get("former_assignee"),
-        Some(&former)
-    );
+    let unknown = ListFilters {
+        assignee: crate::AssigneeFilter::Actor("never-signed".into()),
+        ..ListFilters::default()
+    };
+    let view = to_value(store.web_issue_list(cwd.path(), None, ListScope::All, &unknown)?)?;
+    assert!(view.get("former_assignee").is_none());
     Ok(())
 }
 

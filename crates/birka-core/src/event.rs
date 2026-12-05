@@ -9,7 +9,7 @@ mod payload;
 pub use payload::{CloseReason, ExternalRef, Label, LabelChanges};
 pub(crate) use payload::{IssueEdited, name_key};
 pub(crate) use projection::last_position;
-pub(crate) use read::{EventFilter, latest, project_has_actor, read};
+pub(crate) use read::{EventFilter, latest, read};
 
 #[cfg(test)]
 mod payload_tests;
@@ -114,8 +114,8 @@ impl<'a> EventWriter<'a> {
         };
         let payload = StoredEvent { import, event };
         self.tx.execute(
-            "INSERT INTO events (id, project_id, at, actor, actor_prefix_len, payload, issue_id, assigned_actor) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![Uuid::now_v7(), self.project, at, self.actor.full, self.actor.prefix_len, serde_json::to_string(&payload)?, payload.event.issue_id(), payload.event.assigned_actor(self.actor.full)],
+            "INSERT INTO events (id, project_id, at, actor, actor_prefix_len, payload, issue_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![Uuid::now_v7(), self.project, at, self.actor.full, self.actor.prefix_len, serde_json::to_string(&payload)?, payload.event.issue_id()],
         )?;
         #[cfg(feature = "testing")]
         fail::fail_point!("after-event");
@@ -216,14 +216,6 @@ pub(crate) enum Event {
 }
 
 impl Event {
-    pub(crate) fn assigned_actor<'a>(&'a self, signer: &'a str) -> Option<&'a str> {
-        match self {
-            Self::IssueClaimed { .. } => Some(signer),
-            Self::AssigneeChanged { assignee, .. } => assignee.as_deref(),
-            _ => None,
-        }
-    }
-
     /// The Issue this event changes. Project and Label events have none.
     pub(crate) fn issue_id(&self) -> Option<Uuid> {
         match self {

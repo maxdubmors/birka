@@ -13,12 +13,14 @@ impl Store {
     /// # Errors
     /// Returns an error if the configured Store cannot be inspected.
     pub fn describe_existing_actors(resolution: &mut ActorResolution) -> Result<()> {
-        if let Some(dir) = crate::context::optional_data_dir()? {
-            Store::with_actor_reader(&dir, rusqlite::version_number(), |store| {
-                store.describe_actors(resolution)
-            })?;
+        let Some(dir) = crate::context::optional_data_dir()? else {
+            return Ok(());
+        };
+        // whoami needs no Store. An existing one opens and upgrades like for any command.
+        if crate::binding::metadata_if_present(&dir.join("birka.db"))?.is_none() {
+            return Ok(());
         }
-        Ok(())
+        Store::open(&dir)?.describe_actors(resolution)
     }
 
     /// Sets or clears an Actor's explicit Display name in the selected Project's journal.
@@ -39,14 +41,8 @@ impl Store {
     /// Returns an error if the projection cannot be read.
     pub fn describe_actors(&self, resolution: &mut ActorResolution) -> Result<()> {
         let tx = self.transaction(TransactionBehavior::Deferred)?;
-        let version: u32 = tx.pragma_query_one(None, "user_version")?;
-        let read = if version < crate::store::DISPLAY_NAME_SCHEMA {
-            StoredActorName::read_v3
-        } else {
-            StoredActorName::read
-        };
         for actor in std::iter::once(&mut resolution.selected).chain(&mut resolution.candidates) {
-            actor.describe(read(&tx, &actor.actor)?);
+            actor.describe(StoredActorName::read(&tx, &actor.actor)?);
         }
         Ok(())
     }

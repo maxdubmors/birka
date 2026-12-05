@@ -23,17 +23,6 @@ pub(crate) struct StoredActorName {
 }
 
 impl StoredActorName {
-    /// Schema v3 records signed session prefixes without a Display name projection.
-    pub(crate) fn read_v3(conn: &Connection, actor: &str) -> rusqlite::Result<Self> {
-        let prefix_len = conn
-            .prepare_cached(concat!("SELECT ", session_prefix!("?1")))?
-            .query_row([actor], |row| row.get(0))?;
-        Ok(Self {
-            prefix_len,
-            display: None,
-        })
-    }
-
     pub(crate) fn read(conn: &Connection, actor: &str) -> rusqlite::Result<Self> {
         conn.prepare_cached(concat!(
             "SELECT ",

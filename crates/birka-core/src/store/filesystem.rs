@@ -1,57 +1,11 @@
 use std::{
     fs, io,
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
 use crate::{Error, ErrorCode, Result};
 
 const LOCAL_STORE_HINT: &str = "Set BIRKA_DATA_DIR to a directory on a local filesystem.";
-
-/// A read-only WAL Store may have no sidecars after its last connection closes.
-/// Copy the main file only while it is unchanged and has no journal to replay.
-pub(super) fn copy_closed_store(path: &Path) -> Result<tempfile::TempDir> {
-    let path = path.canonicalize()?;
-    let before = closed_revision(&path)?;
-    let snapshot = tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()?;
-    fs::copy(&path, snapshot.path().join("birka.db"))?;
-    if closed_revision(&path)? != before {
-        return Err(Error::new(
-            ErrorCode::Busy,
-            "The Store changed while reading its snapshot.",
-        )
-        .with_hint("Retry whoami."));
-    }
-    Ok(snapshot)
-}
-
-#[derive(PartialEq, Eq)]
-struct FileRevision {
-    device: u64,
-    inode: u64,
-    length: u64,
-    changed_at: (i64, i64),
-}
-
-fn closed_revision(path: &Path) -> Result<FileRevision> {
-    for suffix in ["-wal", "-journal"] {
-        let mut sidecar = path.as_os_str().to_owned();
-        sidecar.push(suffix);
-        if crate::binding::metadata_if_present(Path::new(&sidecar))?.is_some() {
-            return Err(Error::new(ErrorCode::Busy, "Cannot read the Store with an outstanding journal.")
-                .with_hint("Close active Store connections or give SQLite access to its journal files, then retry whoami."));
-        }
-    }
-    let file = path.metadata()?;
-    Ok(FileRevision {
-        device: file.dev(),
-        inode: file.ino(),
-        length: file.len(),
-        changed_at: (file.ctime(), file.ctime_nsec()),
-    })
-}
 
 /// Where a path lives, as far as the Store's safety is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,31 +16,27 @@ pub(super) enum Filesystem {
     Unverified,
 }
 
-fn filesystem_error(cause: io::Error) -> Error {
-    Error::library(
-        ErrorCode::Internal,
-        "Cannot access the Store filesystem.",
-        cause,
-    )
-    .with_hint(LOCAL_STORE_HINT)
-}
-
-pub(super) fn check_local(
-    path: &Path,
-    classify: impl Fn(&Path) -> io::Result<Filesystem>,
-) -> Result<()> {
-    let message = match classify(path).map_err(filesystem_error)? {
-        Filesystem::Local => return Ok(()),
-        Filesystem::Network => "The Store is on a network filesystem.",
-        Filesystem::Unverified => "Cannot verify that the Store filesystem is local.",
-    };
-    Err(Error::new(ErrorCode::Invalid, message).with_hint(LOCAL_STORE_HINT))
-}
-
 pub(super) fn prepare_store_path(
     dir: &Path,
     classify: impl Fn(&Path) -> io::Result<Filesystem>,
 ) -> Result<PathBuf> {
+    let filesystem_error = |cause: io::Error| {
+        Error::library(
+            ErrorCode::Internal,
+            "Cannot access the Store filesystem.",
+            cause,
+        )
+        .with_hint(LOCAL_STORE_HINT)
+    };
+    let check = |path: &Path| {
+        let message = match classify(path).map_err(filesystem_error)? {
+            Filesystem::Local => return Ok(()),
+            Filesystem::Network => "The Store is on a network filesystem.",
+            Filesystem::Unverified => "Cannot verify that the Store filesystem is local.",
+        };
+        Err(Error::new(ErrorCode::Invalid, message).with_hint(LOCAL_STORE_HINT))
+    };
+
     // Check the nearest existing ancestor before creating directories on it.
     let dir = std::path::absolute(dir).map_err(filesystem_error)?;
     #[expect(
@@ -97,16 +47,16 @@ pub(super) fn prepare_store_path(
         .ancestors()
         .find(|path| path.try_exists().unwrap_or(true))
         .unwrap_or(&dir);
-    check_local(existing, &classify)?;
+    check(existing)?;
     if existing != dir {
         fs::create_dir_all(&dir).map_err(filesystem_error)?;
-        check_local(&dir, &classify)?;
+        check(&dir)?;
     }
 
     // An existing database may be a symlink or a file mount on another filesystem.
     let path = dir.join("birka.db");
     match path.symlink_metadata() {
-        Ok(_) => check_local(&path, classify)?,
+        Ok(_) => check(&path)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(filesystem_error(e)),
     }

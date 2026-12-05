@@ -52,20 +52,8 @@ pub struct Store {
 }
 
 /// ADR 0016: Stores from version 3 onward migrate in place.
-pub(crate) const SCHEMA_VERSION: u32 = 5;
-pub(crate) const DISPLAY_NAME_SCHEMA: u32 = 4;
+pub(crate) const SCHEMA_VERSION: u32 = 4;
 const MIN_SQLITE_VERSION: i32 = 3_051_003;
-
-fn require_sqlite(sqlite_version: i32) -> Result<()> {
-    if sqlite_version < MIN_SQLITE_VERSION {
-        return Err(Error::new(
-            ErrorCode::SqliteUnsupported,
-            "Opening the Store requires SQLite 3.51.3 or newer.",
-        )
-        .with_hint("Run birka version to see the loaded SQLite version and how to update birka."));
-    }
-    Ok(())
-}
 
 /// How long a command waits for another writer. Test builds accept
 /// `BIRKA_TEST_BUSY_TIMEOUT_MS`, so a `busy` scenario fails at once instead of
@@ -112,46 +100,6 @@ impl Store {
         Self::open_with_roots(dir, Vec::new())
     }
 
-    /// Reads an existing name projection without initializing or migrating the Store.
-    pub(crate) fn with_actor_reader<T>(
-        dir: &Path,
-        sqlite_version: i32,
-        read: impl FnOnce(&Self) -> Result<T>,
-    ) -> Result<Option<T>> {
-        let path = dir.join("birka.db");
-        if crate::binding::metadata_if_present(&path)?.is_none() {
-            return Ok(None);
-        }
-        require_sqlite(sqlite_version)?;
-        filesystem::check_local(&path, filesystem::classify)?;
-        let open = |path| -> Result<Connection> {
-            let conn =
-                Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            conn.busy_timeout(busy_timeout())?;
-            Ok(conn)
-        };
-        let snapshot;
-        let mut conn = open(&path)?;
-        let version = match conn.pragma_query_one(None, "user_version") {
-            Err(cause) if cause.sqlite_error_code() == Some(rusqlite::ErrorCode::ReadOnly) => {
-                // SQLite needs writable sidecars even for the first read of a closed WAL Store.
-                drop(conn);
-                snapshot = filesystem::copy_closed_store(&path)?;
-                conn = open(&snapshot.path().join("birka.db"))?;
-                supported_schema_version(&conn)?
-            }
-            value => validate_schema_version(value?)?,
-        };
-        if version == 0 {
-            return Ok(None);
-        }
-        read(&Self {
-            conn,
-            root_rules: Vec::new(),
-        })
-        .map(Some)
-    }
-
     /// Opens the Store using these rules for repository discovery.
     ///
     /// # Errors
@@ -166,7 +114,15 @@ impl Store {
         sqlite_version: i32,
         classify_fs: impl Fn(&Path) -> std::io::Result<Filesystem>,
     ) -> Result<Self> {
-        require_sqlite(sqlite_version)?;
+        if sqlite_version < MIN_SQLITE_VERSION {
+            return Err(Error::new(
+                ErrorCode::SqliteUnsupported,
+                "Opening the Store requires SQLite 3.51.3 or newer.",
+            )
+            .with_hint(
+                "Run birka version to see the loaded SQLite version and how to update birka.",
+            ));
+        }
         let path = filesystem::prepare_store_path(dir, classify_fs)?;
         let mut conn = Connection::open(&path)?;
         // SQLite's lower() and NOCASE only fold ASCII. list searches literal Unicode text.
@@ -201,10 +157,7 @@ impl Store {
                             ))
                     })?;
                 }
-                if locked_version < DISPLAY_NAME_SCHEMA {
-                    tx.execute_batch(include_str!("store/v4.sql"))?;
-                }
-                migrate_to_v5(&tx)?;
+                tx.execute_batch(include_str!("store/v4.sql"))?;
                 #[cfg(feature = "testing")]
                 fail::fail_point!("during-migration");
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -257,25 +210,6 @@ impl Store {
     }
 }
 
-fn migrate_to_v5(tx: &Transaction<'_>) -> Result<()> {
-    // Let SQLite backfill old rows with the same typed field used for new events.
-    tx.create_scalar_function(
-        "birka_event_assignee",
-        2,
-        FunctionFlags::SQLITE_UTF8.union(FunctionFlags::SQLITE_DETERMINISTIC),
-        |ctx| {
-            let event: Event = serde_json::from_str(&ctx.get::<String>(0)?)
-                .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
-            Ok(event
-                .assigned_actor(&ctx.get::<String>(1)?)
-                .map(str::to_owned))
-        },
-    )?;
-    tx.execute_batch(include_str!("store/v5.sql"))?;
-    tx.remove_function("birka_event_assignee", 2)?;
-    Ok(())
-}
-
 /// The writer holds BEGIN IMMEDIATE. VACUUM INTO needs its own connection and
 /// reads the last committed snapshot through WAL (ADR 0002).
 fn backup_before_migration(path: &Path, dir: &Path, version: u32) -> Result<()> {
@@ -293,10 +227,7 @@ fn backup_before_migration(path: &Path, dir: &Path, version: u32) -> Result<()> 
 }
 
 fn supported_schema_version(conn: &Connection) -> Result<u32> {
-    validate_schema_version(conn.pragma_query_one(None, "user_version")?)
-}
-
-fn validate_schema_version(version: u32) -> Result<u32> {
+    let version: u32 = conn.pragma_query_one(None, "user_version")?;
     if version > SCHEMA_VERSION {
         return Err(Error::new(
             ErrorCode::Invalid,

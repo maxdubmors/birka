@@ -78,9 +78,9 @@ impl ActorView {
         .into())
     }
 
+    /// A bookmark can name an Actor that no longer holds an Issue in this Project.
     fn former_assignee(
         tx: &Connection,
-        project: Uuid,
         filter: &AssigneeFilter,
         current: &[Self],
     ) -> rusqlite::Result<Option<Self>> {
@@ -91,8 +91,7 @@ impl ActorView {
             return Ok(None);
         }
         let stored = crate::actor::StoredActorName::read(tx, full)?;
-        let known = stored.display.is_some()
-            || (stored.prefix_len.is_some() && crate::event::project_has_actor(tx, project, full)?);
+        let known = stored.display.is_some() || stored.prefix_len.is_some();
         Ok(known.then(|| stored.name(full, None).into()))
     }
 }
