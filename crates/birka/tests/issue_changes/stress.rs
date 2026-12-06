@@ -272,3 +272,53 @@ fn full_disk_rolls_back_both_the_close_and_its_comment() -> TestResult {
     success(&run(&sandbox, &["close", "1", "--comment", "Recovered"])?)?;
     check_integrity(&sandbox)
 }
+
+#[test]
+fn concurrent_snapshots_and_explicit_names_preserve_the_pin_and_the_claim() -> TestResult {
+    let sandbox = setup()?;
+    let index = sandbox.root().join("home/.codex");
+    fs::create_dir(&index)?;
+    fs::write(
+        index.join("session_index.jsonl"),
+        r#"{"id":"race","thread_name":"From harness"}"#,
+    )?;
+    let mut claim = command(&sandbox, &["claim", "1"]);
+    claim
+        .env_remove("BIRKA_ACTOR")
+        .env("CODEX_THREAD_ID", "race");
+    let explicit = || {
+        command(
+            &sandbox,
+            &[
+                "--actor",
+                "codex:race",
+                "whoami",
+                "--display-name",
+                "Pinned",
+            ],
+        )
+    };
+    for output in race_commands(&sandbox, [claim, explicit(), explicit()])? {
+        success(&output)?;
+    }
+    let history = success(&run(&sandbox, &["history", "--since", "2"])?)?;
+    let names: Vec<_> = history
+        .as_array()
+        .ok_or("missing history")?
+        .iter()
+        .filter(|e| e.get("kind") == Some(&json!("actor_display_name_set")))
+        .map(|e| text(e, "display_name"))
+        .collect::<Result<_, _>>()?;
+    assert!(
+        names == ["Pinned"] || names == ["From harness", "Pinned"],
+        "{names:?}"
+    );
+    success(&run(&sandbox, &["store", "rebuild"])?)?;
+    let current = success(&run(&sandbox, &["--actor", "codex:race", "whoami"])?)?;
+    assert_eq!(text(&current, "display_name")?, "Pinned");
+    assert_eq!(
+        text(&success(&run(&sandbox, &["view", "1"])?)?, "assignee")?,
+        "codex:race"
+    );
+    Ok(())
+}

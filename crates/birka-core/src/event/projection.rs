@@ -13,6 +13,7 @@ pub(super) fn clear(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     // Bindings keep their foreign keys while their target Projects are recreated.
     tx.execute_batch(
         "PRAGMA defer_foreign_keys = ON;
+         DELETE FROM actor_display_names;
          DELETE FROM issue_labels;
          DELETE FROM labels;
          DELETE FROM comments;
@@ -33,6 +34,15 @@ impl Event {
     ) -> Result<()> {
         match self {
             Self::Imported { .. } => {} // The preceding events already projected the snapshot.
+            Self::ActorDisplayNameSet { actor, display_name, source } => {
+                if let Some(name) = display_name {
+                    tx.execute("INSERT INTO actor_display_names(actor, display_name, source) VALUES (?1, ?2, ?3)
+                        ON CONFLICT(actor) DO UPDATE SET display_name = excluded.display_name, source = excluded.source",
+                        params![actor, name, source])?;
+                } else {
+                    tx.execute("DELETE FROM actor_display_names WHERE actor = ?1", [actor])?;
+                }
+            }
             Self::ProjectCreated { name } => {
                 tx.execute(
                     "INSERT INTO projects (id, name) VALUES (?1, ?2)",

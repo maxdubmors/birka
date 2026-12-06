@@ -8,7 +8,7 @@ import {
 } from "reka-ui";
 import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from "vue";
 import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
-import type { Actor, IssueList } from "./list";
+import { actorText, actorTitle, type Actor, type IssueList } from "./list";
 import {
   searchIssueNumber,
   selectIssue,
@@ -48,6 +48,10 @@ const assignees = computed(() => {
   const former = props.formerAssignee;
   return [...choices, former?.full === full ? former : { full, short: full }];
 });
+
+const selectedActor = computed(() =>
+  assignees.value.find((actor) => actor.full === props.filters.assignee),
+);
 
 function changeFilter(patch: LocationQueryRaw) {
   void router.push(withQuery(route, patch));
@@ -164,7 +168,7 @@ defineExpose({
       v-model="assignee"
       class="control"
       :aria-label="strings.assignee"
-      :title="filters.assignee || undefined"
+      :title="selectedActor ? actorTitle(selectedActor) : undefined"
     >
       <option :value="anyAssignee">{{ strings.anyAssignee }}</option>
       <option value="">{{ strings.unassigned }}</option>
@@ -173,9 +177,9 @@ defineExpose({
           v-for="actor in assignees"
           :key="actor.full"
           :value="actor.full"
-          :title="actor.full"
+          :title="actorTitle(actor)"
         >
-          {{ actor.short }}
+          {{ actorText(actor) }}
         </option>
       </optgroup>
     </select>

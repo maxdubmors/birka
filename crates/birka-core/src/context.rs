@@ -7,6 +7,12 @@ use crate::{Error, ErrorCode, Result};
 /// # Errors
 /// Returns an error if there is no configured or default data directory.
 pub fn data_dir() -> Result<PathBuf> {
+    optional_data_dir()?.ok_or_else(|| {
+        Error::new(ErrorCode::Usage, "Cannot locate the Store.").with_hint("Set BIRKA_DATA_DIR.")
+    })
+}
+
+pub(crate) fn optional_data_dir() -> Result<Option<PathBuf>> {
     let path = |key| {
         env::var_os(key)
             .filter(|s| !s.is_empty())
@@ -14,7 +20,7 @@ pub fn data_dir() -> Result<PathBuf> {
     };
     if let Some(dir) = path("BIRKA_DATA_DIR") {
         return if dir.is_absolute() {
-            Ok(dir)
+            Ok(Some(dir))
         } else {
             Err(
                 Error::new(ErrorCode::Usage, "BIRKA_DATA_DIR must be an absolute path.")
@@ -23,13 +29,9 @@ pub fn data_dir() -> Result<PathBuf> {
         };
     }
     if let Some(dir) = path("XDG_DATA_HOME").filter(|p| p.is_absolute()) {
-        return Ok(dir.join("birka"));
+        return Ok(Some(dir.join("birka")));
     }
-    path("HOME")
+    Ok(path("HOME")
         .filter(|p| p.is_absolute())
-        .map(|dir| dir.join(".local/share/birka"))
-        .ok_or_else(|| {
-            Error::new(ErrorCode::Usage, "Cannot locate the Store.")
-                .with_hint("Set BIRKA_DATA_DIR.")
-        })
+        .map(|dir| dir.join(".local/share/birka")))
 }

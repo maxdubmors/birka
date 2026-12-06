@@ -47,10 +47,14 @@ pub struct Snapshot<T> {
 // strings for links above Number.MAX_SAFE_INTEGER.
 type IssueLink = IssueHeading<String>;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct ActorView {
     short: String,
     full: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
 }
 
 impl From<ActorName<'_>> for ActorView {
@@ -58,42 +62,37 @@ impl From<ActorName<'_>> for ActorView {
         Self {
             short: name.short(),
             full: name.full.to_owned(),
+            display: name.display.map(|d| d.value.clone()),
+            source: name.display.map(|d| d.source.clone()),
         }
     }
 }
 
 impl ActorView {
     fn assignee(row: &Row<'_>) -> rusqlite::Result<Self> {
-        Ok(ActorName {
-            full: row.get_ref("assignee")?.as_str()?,
-            prefix_len: row.get("assignee_prefix_len")?,
-        }
+        Ok(ActorName::stored(
+            row.get_ref("assignee")?.as_str()?,
+            row.get("assignee_prefix_len")?,
+        )
+        .with_display(crate::actor::DisplayName::from_row(row)?.as_ref())
         .into())
     }
 
+    /// A bookmark can name an Actor that no longer holds an Issue in this Project.
     fn former_assignee(
         tx: &Connection,
-        project: Uuid,
         filter: &AssigneeFilter,
+        current: &[Self],
     ) -> rusqlite::Result<Option<Self>> {
         let AssigneeFilter::Actor(full) = filter else {
             return Ok(None);
         };
-        // Current assignees already have a display name in the sidebar.
-        let prefix_len: Option<usize> = tx.query_row(
-            "SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM issues WHERE project_id = ?1 AND assignee = ?2)
-             THEN (SELECT actor_prefix_len FROM events WHERE project_id = ?1 AND actor = ?2
-                   AND actor_prefix_len IS NOT NULL ORDER BY seq DESC LIMIT 1) END",
-            rusqlite::params![project, full],
-            |row| row.get(0),
-        )?;
-        Ok(prefix_len.map(|len| {
-            ActorName {
-                full,
-                prefix_len: Some(len),
-            }
-            .into()
-        }))
+        if current.iter().any(|actor| actor.full == *full) {
+            return Ok(None);
+        }
+        let stored = crate::actor::StoredActorName::read(tx, full)?;
+        let known = stored.display.is_some() || stored.prefix_len.is_some();
+        Ok(known.then(|| stored.name(full, None).into()))
     }
 }
 
@@ -125,8 +124,9 @@ impl FilterOptions {
             .query_map([project], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         let assignees = tx
-            .prepare("SELECT assignee, max(assignee_prefix_len) AS assignee_prefix_len FROM issues
-                      WHERE project_id = ?1 AND assignee IS NOT NULL GROUP BY assignee ORDER BY assignee")?
+            .prepare(concat!("SELECT assignee, COALESCE(max(assignee_prefix_len), ", crate::actor::session_prefix!("issues.assignee"), ") AS assignee_prefix_len, d.display_name, d.source
+                      FROM issues LEFT JOIN actor_display_names d ON d.actor = assignee
+                      WHERE project_id = ?1 AND assignee IS NOT NULL GROUP BY assignee ORDER BY assignee"))?
             .query_map([project], ActorView::assignee)?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Self { labels, assignees })
@@ -228,9 +228,9 @@ impl Store {
                 .collect::<rusqlite::Result<_>>()?;
             let working = tx
                 .prepare(
-                    "SELECT CAST(number AS TEXT) AS number, title, close_reason, assignee, assignee_prefix_len
-                     FROM issues WHERE project_id = ?1 AND close_reason IS NULL AND assignee IS NOT NULL
-                     ORDER BY updated_at DESC, number DESC",
+                    concat!("SELECT CAST(number AS TEXT) AS number, title, close_reason, assignee, COALESCE(assignee_prefix_len, ", crate::actor::session_prefix!("issues.assignee"), ") AS assignee_prefix_len, d.display_name, d.source
+                     FROM issues LEFT JOIN actor_display_names d ON d.actor = assignee WHERE project_id = ?1 AND close_reason IS NULL AND assignee IS NOT NULL
+                     ORDER BY updated_at DESC, number DESC"),
                 )?
                 .query_map([project], |row| {
                     Ok(WorkingIssue {

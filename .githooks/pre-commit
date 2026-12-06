@@ -1,10 +1,21 @@
 #!/bin/sh
 # Installed by `cargo xtask install-hooks`. CI runs the same checks after push.
+# A GUI client may commit with a PATH that lacks the toolchain. Name that, not a format error.
+require() {
+    if ! command -v "$1" >/dev/null 2>&1; then
+        echo "pre-commit: $1 is not on PATH ($PATH). Add its directory to the PATH of the program that runs git commit." >&2
+        exit 1
+    fi
+}
+require cargo
 if ! cargo fmt --all --check >/dev/null 2>&1; then
     echo "pre-commit: formatting differs. Run cargo fmt --all and stage the result." >&2
     exit 1
 fi
-if ! git diff --cached --quiet -- web && ! (cd web && bun run fmt --check >/dev/null 2>&1); then
-    echo "pre-commit: web formatting differs. Run bun run fmt in web/ and stage the result." >&2
-    exit 1
+if ! git diff --cached --quiet -- web; then
+    require bun
+    if ! (cd web && bun run fmt --check >/dev/null 2>&1); then
+        echo "pre-commit: web formatting differs. Run bun run fmt in web/ and stage the result." >&2
+        exit 1
+    fi
 fi

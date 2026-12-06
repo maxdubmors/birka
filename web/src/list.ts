@@ -12,6 +12,16 @@ export interface IssueLink {
 export interface Actor {
   full: string;
   short: string;
+  display?: string;
+  source?: string;
+}
+
+export function actorText(actor: Actor): string {
+  return actor.display ?? actor.short;
+}
+
+export function actorTitle(actor: Actor): string {
+  return actor.source ? `${actor.full} (${actor.source})` : actor.full;
 }
 
 export interface Sidebar extends Snapshot {

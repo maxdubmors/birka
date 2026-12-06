@@ -67,7 +67,12 @@ impl Store {
     ///
     /// # Errors
     /// Returns an error for invalid input, an occupied name or a Store failure.
-    pub fn create_label(&mut self, project: Uuid, actor: &str, label: Label) -> Result<Label> {
+    pub fn create_label<'a>(
+        &mut self,
+        project: Uuid,
+        actor: impl Into<crate::ActorName<'a>>,
+        label: Label,
+    ) -> Result<Label> {
         let label = label.validated()?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
         if let Some(existing) = find_label(&tx, project, &label.name)? {
@@ -89,10 +94,10 @@ impl Store {
     ///
     /// # Errors
     /// Returns an error for unknown or conflicting names, invalid input or a Store failure.
-    pub fn edit_label(
+    pub fn edit_label<'a>(
         &mut self,
         project: Uuid,
-        actor: &str,
+        actor: impl Into<crate::ActorName<'a>>,
         name: &str,
         edit: LabelEdit,
     ) -> Result<Label> {
@@ -130,7 +135,12 @@ impl Store {
     ///
     /// # Errors
     /// Returns an error for an unknown Label or a Store failure.
-    pub fn delete_label(&mut self, project: Uuid, actor: &str, name: &str) -> Result<()> {
+    pub fn delete_label<'a>(
+        &mut self,
+        project: Uuid,
+        actor: impl Into<crate::ActorName<'a>>,
+        name: &str,
+    ) -> Result<()> {
         let tx = self.transaction(TransactionBehavior::Immediate)?;
         let Some(label) = find_label(&tx, project, name)? else {
             if matches!(

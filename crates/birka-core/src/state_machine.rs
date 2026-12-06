@@ -29,6 +29,7 @@ mod relations;
 #[derive(Clone, Debug, Default)]
 struct Model {
     project: Option<String>,
+    display_names: BTreeMap<String, String>,
     labels: BTreeMap<String, Label>,
     issues: BTreeMap<i64, ModelIssue>,
     recorded: u64,
@@ -347,6 +348,8 @@ impl ReferenceStateMachine for Model {
                 1 => "[A-Za-z]{1,12}".prop_map(move |name| (0, Event::ProjectRenamed {
                     old_name: old_name.clone(), name,
                 })),
+                2 => ("actor-[12]", prop::option::of("[AB]")).prop_map(|(actor, display_name)| (0,
+                    Event::ActorDisplayNameSet { actor, display_name, source: "explicit".into() })),
                 2 => vocabulary_changes(model).prop_map(|event| (0, event)),
                 1 => "[ab]".prop_map(|source| (0, Event::Imported { source, created: 1, skipped: 0 })),
             ];
@@ -401,7 +404,7 @@ impl ReferenceStateMachine for Model {
     fn preconditions(model: &Self, step: &Step) -> bool {
         match &step.event {
             Event::ProjectCreated { .. } => model.project.is_none(),
-            Event::Imported { .. } => model.project.is_some(),
+            Event::ActorDisplayNameSet { .. } | Event::Imported { .. } => model.project.is_some(),
             Event::LabelCreated { label } => {
                 model.project.is_some()
                     && model
@@ -456,6 +459,23 @@ impl ReferenceStateMachine for Model {
             return model;
         };
         let recorded = match (&step.event, model.issues.get_mut(&number)) {
+            (
+                Event::ActorDisplayNameSet {
+                    actor,
+                    display_name,
+                    ..
+                },
+                _,
+            ) => match display_name {
+                Some(name) => {
+                    model
+                        .display_names
+                        .insert(actor.clone(), name.clone())
+                        .as_ref()
+                        != Some(name)
+                }
+                None => model.display_names.remove(actor).is_some(),
+            },
             (Event::Imported { source, .. }, _) => {
                 let key = ("tracker".to_owned(), source.clone());
                 if model
@@ -605,6 +625,16 @@ fn projection(store: &Store) -> crate::Result<Vec<ProjectProjection>> {
         .collect()
 }
 
+fn check_display_names(store: &Store, model: &Model) -> TestCaseResult {
+    let names = store
+        .conn
+        .prepare("SELECT actor, display_name FROM actor_display_names")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<BTreeMap<String, String>>>()?;
+    prop_assert_eq!(&names, &model.display_names);
+    Ok(())
+}
+
 fn check_model(projection: &[ProjectProjection], model: &Model) -> TestCaseResult {
     let projects: Vec<_> = projection.iter().map(|p| p.project.name.clone()).collect();
     prop_assert_eq!(projects, Vec::from_iter(model.project.clone()));
@@ -683,6 +713,17 @@ fn check_model(projection: &[ProjectProjection], model: &Model) -> TestCaseResul
 fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate::Result<()> {
     let actor = &step.actor;
     let change = match &step.event {
+        Event::ActorDisplayNameSet {
+            actor,
+            display_name,
+            ..
+        } => {
+            return store.set_display_name(
+                store.project(cwd, None)?,
+                actor.into(),
+                display_name.as_deref().unwrap_or_default(),
+            );
+        }
         Event::Imported { source, .. } => {
             let json = serde_json::json!({
                 "version":1, "source":"tracker", "labels":[], "issues":[{
@@ -830,6 +871,7 @@ fn check_sequence(
         model = Model::apply(model, &step);
         let live = projection(&store)?;
         check_model(&live, &model)?;
+        check_display_names(&store, &model)?;
         for map in model.issues.keys() {
             let frontier = ListQuery::frontier(map.to_string().parse()?);
             prop_assert_eq!(
@@ -843,7 +885,8 @@ fn check_sequence(
         }
         if matches!(
             step.event,
-            Event::LabelCreated { .. }
+            Event::ActorDisplayNameSet { .. }
+                | Event::LabelCreated { .. }
                 | Event::LabelEdited { .. }
                 | Event::LabelDeleted { .. }
                 | Event::Imported { .. }
@@ -854,6 +897,7 @@ fn check_sequence(
         }
         prop_assert_eq!(store.rebuild()?, model.recorded);
         prop_assert_eq!(projection(&store)?, live);
+        check_display_names(&store, &model)?;
     }
     Ok(())
 }

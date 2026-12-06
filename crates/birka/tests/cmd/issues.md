@@ -36,7 +36,7 @@ Pass a nonempty, single-line title with --title.
 
 $ birka store info
 Path: [..]/birka.db
-Schema version: 3
+Schema version: 4
 Size: [..] bytes
 
 $ birka store rebuild

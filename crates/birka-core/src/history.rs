@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::{
     ActorName, CloseReason, ExternalRef, IssueRef, IssueTarget, Label, LabelChanges,
     ProjectOverride, Result, Store,
+    actor::StoredActorName,
     event::{self, Event, EventFilter},
     project::resolve_project,
 };
@@ -30,6 +31,10 @@ pub struct HistoryEvent {
     pub actor: String,
     #[serde(skip)]
     actor_prefix_len: Option<usize>,
+    #[serde(skip)]
+    actor_name: StoredActorName,
+    #[serde(skip)]
+    assignee_name: StoredActorName,
     /// Lets the activity view count revisions using the stored event's rule.
     #[serde(skip)]
     pub(crate) changes_revision: bool,
@@ -44,10 +49,14 @@ pub struct HistoryEvent {
 impl HistoryEvent {
     #[must_use]
     pub fn actor_name(&self) -> ActorName<'_> {
-        ActorName {
-            full: &self.actor,
-            prefix_len: self.actor_prefix_len,
-        }
+        self.actor_name.name(&self.actor, self.actor_prefix_len)
+    }
+
+    #[must_use]
+    pub fn assignee_name(&self) -> Option<ActorName<'_>> {
+        self.kind
+            .changed_assignee()
+            .map(|full| self.assignee_name.name(full, None))
     }
 }
 
@@ -56,6 +65,11 @@ impl HistoryEvent {
 pub enum HistoryKind {
     // Project and Label events carry `"issue": null` so every kind has the field, while
     // the schema still requires an Issue reference on Issue events.
+    ActorDisplayNameSet {
+        issue: (),
+        display_name: Option<String>,
+        source: String,
+    },
     ProjectCreated {
         issue: (),
         name: String,
@@ -143,8 +157,16 @@ pub enum HistoryKind {
 }
 
 impl HistoryKind {
+    fn changed_assignee(&self) -> Option<&str> {
+        match self {
+            Self::AssigneeChanged { assignee, .. } => assignee.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Translates the stored payload into its public form. Retry metadata
     /// stays internal, and each Issue id gains its display number.
+    #[expect(clippy::too_many_lines, reason = "One arm per stored event kind.")]
     fn new(event: Event, mut number: impl FnMut(Uuid) -> Result<i64>) -> Result<Self> {
         let mut issue = |id| -> Result<IssueRef> {
             Ok(IssueRef {
@@ -153,6 +175,16 @@ impl HistoryKind {
             })
         };
         Ok(match event {
+            // The common history envelope already carries this event's Actor.
+            Event::ActorDisplayNameSet {
+                display_name,
+                source,
+                ..
+            } => Self::ActorDisplayNameSet {
+                issue: (),
+                display_name,
+                source,
+            },
             Event::ProjectCreated { name } => Self::ProjectCreated { issue: (), name },
             Event::Imported {
                 source,
@@ -256,6 +288,8 @@ fn read_events(conn: &Connection, filter: EventFilter) -> Result<Vec<HistoryEven
             at: row.at,
             actor: row.actor,
             actor_prefix_len: row.actor_prefix_len,
+            actor_name: StoredActorName::default(),
+            assignee_name: StoredActorName::default(),
             changes_revision,
             project: row.project_id,
             import: row.import,
@@ -266,7 +300,24 @@ fn read_events(conn: &Connection, filter: EventFilter) -> Result<Vec<HistoryEven
 
 /// Reads the events that change one Issue in sequence order.
 pub(crate) fn issue_history(conn: &Connection, id: Uuid) -> Result<Vec<HistoryEvent>> {
-    read_events(conn, EventFilter::Issue(id))
+    let mut events = read_events(conn, EventFilter::Issue(id))?;
+    // A long conversation often has only two Actors. Look each one up once.
+    let mut names = std::collections::HashMap::<String, StoredActorName>::new();
+    let mut lookup = |full: &str| -> Result<StoredActorName> {
+        if let Some(name) = names.get(full) {
+            return Ok(name.clone());
+        }
+        let name = StoredActorName::read(conn, full)?;
+        names.insert(full.to_owned(), name.clone());
+        Ok(name)
+    };
+    for event in &mut events {
+        event.actor_name = lookup(&event.actor)?;
+        if let Some(full) = event.kind.changed_assignee() {
+            event.assignee_name = lookup(full)?;
+        }
+    }
+    Ok(events)
 }
 
 impl Store {

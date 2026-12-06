@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useRoute } from "vue-router";
-import type { IssueRow } from "./list";
+import { actorText, actorTitle, type IssueRow } from "./list";
 import { selectIssue, treePath } from "./routes";
 import { shortcutTitle } from "./shortcuts";
 import { strings } from "./strings";
@@ -84,8 +84,12 @@ const labels = computed(() => {
       >
         {{ labels.more }}
       </span>
-      <span v-if="issue.assignee" class="assignee" :title="issue.assignee.full">
-        {{ issue.assignee.short }}
+      <span
+        v-if="issue.assignee"
+        class="assignee"
+        :title="actorTitle(issue.assignee)"
+      >
+        {{ actorText(issue.assignee) }}
       </span>
       <time
         :datetime="issue.updated_at"
