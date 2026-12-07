@@ -5,7 +5,6 @@ import { withDemo } from "../../scripts/demo";
 const narrow = { width: 800, height: 700 };
 
 interface Transition {
-  type: string;
   property: string;
   /** Horizontal offset of the transform at the transition's start and end. */
   from: number;
@@ -16,52 +15,64 @@ declare global {
   interface Window {
     panelTransitions: Transition[];
     panelElement?: Element;
+    /** Pause the next exit halfway, so a reopening reliably finds it running. */
+    holdExit?: boolean;
   }
 }
 
-/** Records the CSS transitions of the panel from the first navigation on. */
+/**
+ * Records each CSS transition the panel starts, from the first navigation on.
+ *
+ * Every panel transition follows a DOM change: the panel's insertion or its
+ * class. The observer reads the new transitions in a microtask of that change,
+ * before a frame passes. Transition events come a frame or more later, and on
+ * a loaded WebKit after a short transition has finished and left
+ * `getAnimations()`. WebKit creates a reversal only in its next frame, so
+ * `transitionrun` records that one.
+ */
 async function recordPanelTransitions(page: Page) {
   await page.addInitScript(() => {
     window.panelTransitions = [];
-    for (const type of ["transitionstart", "transitioncancel"])
-      document.addEventListener(
-        type,
-        (event) => {
-          const { target, propertyName } = event as TransitionEvent;
-          if (
-            !(target instanceof Element) ||
-            target.getAttribute("aria-label") !== "Issue details"
-          )
-            return;
-          const animation = target
-            .getAnimations()
-            .find(
-              (running) =>
-                running instanceof CSSTransition &&
-                running.transitionProperty === propertyName,
-            );
-          // Keyframes keep percentages, so seek the transition and read the
-          // resolved matrix instead. Seeking short of the end keeps it running.
-          const offsetAt = (time: number) => {
-            if (!animation) return 0;
-            const saved = animation.currentTime;
-            animation.currentTime = time;
-            const matrix = new DOMMatrixReadOnly(
-              getComputedStyle(target).transform,
-            );
-            animation.currentTime = saved;
-            return Math.round(matrix.m41);
-          };
-          const end = Number(animation?.effect?.getComputedTiming().endTime);
-          window.panelTransitions.push({
-            type,
-            property: propertyName,
-            from: offsetAt(0),
-            to: offsetAt(end - 1),
-          });
-        },
-        true,
-      );
+    const seen = new WeakSet<Animation>();
+    const record = () => {
+      const panel = document.querySelector('[aria-label="Issue details"]');
+      if (!panel) return;
+      for (const animation of panel.getAnimations()) {
+        if (!(animation instanceof CSSTransition) || seen.has(animation))
+          continue;
+        seen.add(animation);
+        // Keyframes keep percentages, so seek the transition and read the
+        // resolved matrix instead. Seeking short of the end keeps it running.
+        const offsetAt = (time: number) => {
+          const saved = animation.currentTime;
+          animation.currentTime = time;
+          const matrix = new DOMMatrixReadOnly(
+            getComputedStyle(panel).transform,
+          );
+          animation.currentTime = saved;
+          return Math.round(matrix.m41);
+        };
+        const end = Number(animation.effect?.getComputedTiming().endTime);
+        const transition = {
+          property: animation.transitionProperty,
+          from: offsetAt(0),
+          to: offsetAt(end - 1),
+        };
+        window.panelTransitions.push(transition);
+        if (window.holdExit && transition.to > transition.from) {
+          window.holdExit = false;
+          animation.pause();
+          animation.currentTime = end / 2;
+        }
+      }
+    };
+    document.addEventListener("transitionrun", record, true);
+    new MutationObserver(record).observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["class"],
+    });
   });
 }
 
@@ -90,18 +101,13 @@ test("the narrow panel slides in from the right edge and leaves the same way", a
     const width = (await panel.boundingBox())?.width ?? 0;
     expect(width).toBeGreaterThan(0);
     const [opening] = await transitions(page);
-    expect(opening).toMatchObject({ type: "transitionstart", to: 0 });
-    expect(opening?.property).toBe("transform");
+    expect(opening).toMatchObject({ property: "transform", to: 0 });
     expect(opening?.from).toBeGreaterThan(width);
 
     await page.keyboard.press("Escape");
     await expect(panel).toBeHidden();
     const [closing] = await transitions(page);
-    expect(closing).toMatchObject({
-      type: "transitionstart",
-      property: "transform",
-      from: 0,
-    });
+    expect(closing).toMatchObject({ property: "transform", from: 0 });
     expect(closing?.to).toBeGreaterThan(width);
   });
 });
@@ -116,19 +122,14 @@ test("reopening mid-exit turns the same panel back without a jump", async ({
       window.panelElement = element;
     });
     await transitions(page);
+    // Reopen while the exit is held halfway, before it reaches the edge. A
+    // reopening a few milliseconds into the exit would make the reversal as
+    // short, too short to observe on a loaded runner.
+    await page.evaluate(() => {
+      window.holdExit = true;
+    });
     await page.keyboard.press("Escape");
-    // Reopen once the exit is under way, before it reaches the edge.
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          window.panelElement
-            ? new DOMMatrixReadOnly(
-                getComputedStyle(window.panelElement).transform,
-              ).m41
-            : 0,
-        ),
-      )
-      .toBeGreaterThan(0);
+    await expect.poll(() => page.evaluate(() => window.holdExit)).toBe(false);
     await page.keyboard.press("Enter");
     await expect(panel.getByRole("heading", { level: 2 })).toBeVisible();
     await panel.evaluate((element) =>
@@ -138,9 +139,7 @@ test("reopening mid-exit turns the same panel back without a jump", async ({
       await panel.evaluate((element) => element === window.panelElement),
     ).toBe(true);
     // The reversal starts where the exit stopped, short of the full width.
-    const [exit, reversal] = (await transitions(page)).filter(
-      (entry) => entry.type === "transitionstart",
-    );
+    const [exit, reversal] = await transitions(page);
     expect(exit?.from).toBe(0);
     expect(reversal?.to).toBe(0);
     expect(reversal?.from).toBeGreaterThan(0);
