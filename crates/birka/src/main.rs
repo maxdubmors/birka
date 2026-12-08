@@ -63,29 +63,35 @@ fn change_issue(
     actor: Result<ActorCandidate>,
     command: ChangeCommand,
 ) -> Result<Issue> {
-    let resolve = |reference: &str, actor: Result<ActorCandidate>| -> Result<_> {
-        Ok((
-            store.writable_issue_target(cwd, project, reference)?,
-            actor?,
-        ))
+    let reference = match &command {
+        ChangeCommand::Claim {
+            reference: Some(reference),
+            ..
+        }
+        | ChangeCommand::Edit { reference, .. }
+        | ChangeCommand::Move { reference, .. }
+        | ChangeCommand::Close { reference, .. }
+        | ChangeCommand::Reopen { reference, .. }
+        | ChangeCommand::Comment { reference, .. } => reference,
+        ChangeCommand::Claim {
+            reference: None,
+            next,
+        } => {
+            let map = next.clone().ok_or_else(|| {
+                Error::new(ErrorCode::Usage, "A Claim target is required.")
+                    .with_hint("Pass an Issue number or --next <map>.")
+            })?;
+            let project = store.writable_project(cwd, project)?;
+            return store.claim_next(project, map, actor?.signature());
+        }
     };
-    let ((target, mut actor), change) = match command {
-        ChangeCommand::Claim { reference, next } => match (reference, next) {
-            (Some(reference), _) => (resolve(&reference, actor)?, IssueChange::Claim),
-            (_, Some(map)) => {
-                return store.claim_next(
-                    store.writable_project(cwd, project)?,
-                    map,
-                    actor?.signature(),
-                );
-            }
-            _ => {
-                return Err(Error::new(ErrorCode::Usage, "A Claim target is required.")
-                    .with_hint("Pass an Issue number or --next <map>."));
-            }
-        },
+    // Both checks precede the editor and stdin, so a rejected write reads no input.
+    let target = store.writable_issue_target(cwd, project, reference)?;
+    let mut actor = actor?;
+    let change = match command {
+        ChangeCommand::Claim { .. } => IssueChange::Claim,
         ChangeCommand::Edit {
-            reference,
+            reference: _,
             title,
             assignee,
             no_assignee,
@@ -100,58 +106,42 @@ fn change_issue(
             add_blocked_by,
             remove_blocked_by,
         } => {
-            let (target, actor) = resolve(&reference, actor)?;
             let body = body::read(*body, || Ok(store.read_issue(&target)?.fields.body))?;
-            (
-                (target, actor),
-                IssueChange::Edit(Box::new(IssueEdit {
-                    title,
-                    assignee: if no_assignee {
-                        AssigneeChange::Clear
+            IssueChange::Edit(Box::new(IssueEdit {
+                title,
+                assignee: if no_assignee {
+                    AssigneeChange::Clear
+                } else {
+                    assignee.map_or(AssigneeChange::Keep, AssigneeChange::Set)
+                },
+                body,
+                if_revision,
+                labels: LabelChanges {
+                    add: add_label,
+                    remove: remove_label,
+                },
+                relations: RelationEdit {
+                    parent: if no_parent {
+                        ParentChange::Clear
                     } else {
-                        assignee.map_or(AssigneeChange::Keep, AssigneeChange::Set)
+                        parent.map_or(ParentChange::Keep, ParentChange::Set)
                     },
-                    body,
-                    if_revision,
-                    labels: LabelChanges {
-                        add: add_label,
-                        remove: remove_label,
-                    },
-                    relations: RelationEdit {
-                        parent: if no_parent {
-                            ParentChange::Clear
-                        } else {
-                            parent.map_or(ParentChange::Keep, ParentChange::Set)
-                        },
-                        add_blocked_by,
-                        remove_blocked_by,
-                        add_refs: add_ref,
-                        remove_refs: remove_ref,
-                        ..RelationEdit::default()
-                    },
-                })),
-            )
+                    add_blocked_by,
+                    remove_blocked_by,
+                    add_refs: add_ref,
+                    remove_refs: remove_ref,
+                    ..RelationEdit::default()
+                },
+            }))
         }
-        ChangeCommand::Move { reference, to } => {
-            (resolve(&reference, actor)?, IssueChange::Move(to.into()))
-        }
+        ChangeCommand::Move { to, .. } => IssueChange::Move(to.into()),
         ChangeCommand::Close {
-            reference,
-            reason,
-            comment,
-        } => (
-            resolve(&reference, actor)?,
-            IssueChange::Close { reason, comment },
-        ),
-        ChangeCommand::Reopen { reference, comment } => {
-            (resolve(&reference, actor)?, IssueChange::Reopen { comment })
-        }
-        ChangeCommand::Comment { reference, body } => (
-            resolve(&reference, actor)?,
-            IssueChange::Comment {
-                body: body::read_new(body)?,
-            },
-        ),
+            reason, comment, ..
+        } => IssueChange::Close { reason, comment },
+        ChangeCommand::Reopen { comment, .. } => IssueChange::Reopen { comment },
+        ChangeCommand::Comment { body, .. } => IssueChange::Comment {
+            body: body::read_new(body)?,
+        },
     };
     store.change_issue(&target, actor.signature(), change)
 }
@@ -215,6 +205,7 @@ fn project_command(
     mut actor: impl FnMut() -> Result<ActorCandidate>,
     command: ProjectCommand,
 ) -> Result<Response> {
+    // A repeated transition writes nothing, so it succeeds without a usable Actor.
     let mut set_archived = |name: &str, archived: bool| -> Result<Project> {
         let candidate = actor();
         let current = store
@@ -223,13 +214,7 @@ fn project_command(
         if current.archived == archived {
             return Ok(current);
         }
-        let mut actor = candidate?;
-        let signature = if archived {
-            actor.name()
-        } else {
-            actor.signature()
-        };
-        store.set_project_archived(name, archived, signature)
+        store.set_project_archived(name, archived, candidate?.signature())
     };
     Ok(match command {
         ProjectCommand::Current => Response::Current(store.current_project(cwd, selected)?),
