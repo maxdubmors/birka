@@ -4,6 +4,7 @@ import type { ActivityDetail } from "./panel";
 export const strings = {
   brand: "birka",
   projects: "Projects",
+  archived: "В архиве",
   views: "Views",
   all: "All issues",
   issues: "Issues",

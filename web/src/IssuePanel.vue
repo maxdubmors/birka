@@ -75,6 +75,9 @@ const relations = [
     <div :key="request">
       <header>
         <span v-if="issue" class="number">#{{ issue.number }}</span>
+        <span v-if="view?.archived" class="archive-label" lang="ru">{{
+          strings.archived
+        }}</span>
         <RouterLink
           class="close"
           :to="selectIssue(route)"
@@ -266,6 +269,11 @@ li {
 }
 header {
   align-items: center;
+}
+@media (min-width: 921px) {
+  header .archive-label {
+    display: none;
+  }
 }
 .close {
   margin-inline-start: auto;

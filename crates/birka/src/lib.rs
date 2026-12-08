@@ -442,8 +442,12 @@ pub enum LabelCommand {
 
 #[derive(Subcommand)]
 pub enum ProjectCommand {
-    /// List all Projects and their bindings.
-    List,
+    /// List Projects and their bindings.
+    List {
+        /// Include archived Projects.
+        #[arg(long)]
+        all: bool,
+    },
     /// Bind a directory (default: current directory) to an existing Project.
     Bind { name: String, path: Option<PathBuf> },
     /// Remove the exact binding at a directory (default: current directory).
@@ -451,6 +455,10 @@ pub enum ProjectCommand {
     Unbind { path: Option<PathBuf> },
     /// Rename a Project, keeping its Issues and bindings.
     Rename { old: String, new: String },
+    /// Make a Project read-only and hide it from Project lists.
+    Archive { name: String },
+    /// Restore a Project from the archive and allow writes again.
+    Unarchive { name: String },
     /// Explain which Project is selected here.
     Current,
 }

@@ -95,8 +95,13 @@ impl<'a> EventWriter<'a> {
     }
 
     pub(crate) fn record(self, event: Event) -> Result<()> {
+        // The archive event makes the Project read-only, including harness snapshots.
+        let snapshot = self
+            .actor
+            .snapshot
+            .filter(|_| !matches!(event, Event::ProjectArchived));
         self.append(event)?;
-        if let Some(name) = self.actor.snapshot {
+        if let Some(name) = snapshot {
             self.set_display_name(name)?;
         }
         Ok(())
@@ -138,6 +143,8 @@ pub(crate) enum Event {
         old_name: String,
         name: String,
     },
+    ProjectArchived,
+    ProjectUnarchived,
     Imported {
         source: String,
         created: usize,
@@ -222,6 +229,8 @@ impl Event {
             Self::ActorDisplayNameSet { .. }
             | Self::ProjectCreated { .. }
             | Self::ProjectRenamed { .. }
+            | Self::ProjectArchived
+            | Self::ProjectUnarchived
             | Self::Imported { .. }
             | Self::LabelCreated { .. }
             | Self::LabelEdited { .. }

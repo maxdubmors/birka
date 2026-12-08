@@ -61,6 +61,8 @@ fn every_issue_event_sets_updated_at_to_its_own_time() -> Result<()> {
             { id: sibling, number: 3, title: "Sibling".into(), body: String::new(), labels: vec!["Bug".into()] } => Updated::Issue(sibling),
         ],
         ProjectRenamed => [{ old_name: "Demo".into(), name: "Renamed".into() } => Updated::None],
+        ProjectArchived => [{} => Updated::None],
+        ProjectUnarchived => [{} => Updated::None],
         LabelEdited => [
             { old_name: "Bug".into(), label: recolored } => Updated::None,
             { old_name: "Bug".into(), label: label("BUG") } => Updated::LabelMembers(&members),

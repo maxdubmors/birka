@@ -151,12 +151,11 @@ impl Store {
         let mut snapshot = Snapshot::read(reader)?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
         let selected = ProjectOverride::select(project, None);
-        let project = resolve_project(&tx, cwd, selected, &self.root_rules)?
-            .project
-            .id;
+        let project = resolve_project(&tx, cwd, selected, &self.root_rules)?.project;
+        project.ensure_writable()?;
         let run = ImportRun {
             tx,
-            project,
+            project: project.id,
             id: Uuid::now_v7(),
         };
         let entries = run.allocate(&snapshot.issues)?;

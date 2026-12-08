@@ -250,6 +250,9 @@ onUnmounted(() => {
               <RouterLink :to="projectPath(list.project)">{{
                 list.project
               }}</RouterLink>
+              <span v-if="list.archived" class="archive-label" lang="ru">{{
+                strings.archived
+              }}</span>
             </span>
             <span v-if="crumbs.hidden" class="crumb">
               <button

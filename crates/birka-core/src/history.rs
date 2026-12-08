@@ -79,6 +79,12 @@ pub enum HistoryKind {
         old_name: String,
         name: String,
     },
+    ProjectArchived {
+        issue: (),
+    },
+    ProjectUnarchived {
+        issue: (),
+    },
     Imported {
         issue: (),
         source: String,
@@ -186,6 +192,8 @@ impl HistoryKind {
                 source,
             },
             Event::ProjectCreated { name } => Self::ProjectCreated { issue: (), name },
+            Event::ProjectArchived => Self::ProjectArchived { issue: () },
+            Event::ProjectUnarchived => Self::ProjectUnarchived { issue: () },
             Event::Imported {
                 source,
                 created,

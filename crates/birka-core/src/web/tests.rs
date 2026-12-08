@@ -35,23 +35,40 @@ fn sidebar_uses_the_selected_project_and_falls_back_only_for_an_unbound_director
     };
     assert_eq!(
         view(&store, dir.path(), None)?,
-        serde_json::json!({"project": null, "projects": [], "trees": [], "working": [], "seq": 0})
+        serde_json::json!({"project": null, "archived": false, "projects": [], "trees": [], "working": [], "seq": 0})
     );
     let one = store.init(first.path(), Some("One"), "agent")?;
     store.init(second.path(), Some("Two"), "agent")?;
     store.create(one.id, "agent", "One Issue".into(), String::new())?;
-    let expected = serde_json::json!({"seq": 3, "project": "One", "projects": ["One", "Two"], "trees": [], "working": []});
+    let expected = serde_json::json!({"seq": 3, "project": "One", "archived": false, "projects": ["One", "Two"], "trees": [], "working": []});
     assert_eq!(view(&store, dir.path(), None)?, expected);
     assert_eq!(view(&store, second.path(), Some("one"))?, expected);
     assert_eq!(
         view(&store, second.path(), None)?,
-        serde_json::json!({"seq": 3, "project": "Two", "projects": ["One", "Two"], "trees": [], "working": []})
+        serde_json::json!({"seq": 3, "project": "Two", "archived": false, "projects": ["One", "Two"], "trees": [], "working": []})
     );
     assert_eq!(
         view(&store, first.path(), Some("absent"))?,
-        serde_json::json!({"seq": 3, "project": null, "projects": ["One", "Two"], "trees": [], "working": []})
+        serde_json::json!({"seq": 3, "project": null, "archived": false, "projects": ["One", "Two"], "trees": [], "working": []})
     );
     assert_eq!(store.web_launch_project(dir.path(), None)?, Some(one));
+    let archived = store.set_project_archived("One", true, "agent")?;
+    assert_eq!(
+        store.web_launch_project(first.path(), None)?,
+        Some(archived)
+    );
+    assert_eq!(
+        view(&store, dir.path(), None)?.get("project"),
+        Some(&serde_json::json!("Two"))
+    );
+    assert_eq!(
+        view(&store, second.path(), Some("One"))?,
+        serde_json::json!({
+            "seq": 4, "project": "One", "archived": true, "projects": ["Two"], "trees": [], "working": []
+        })
+    );
+    store.set_project_archived("Two", true, "agent")?;
+    assert_eq!(store.web_launch_project(dir.path(), None)?, None);
     assert_eq!(
         store
             .web_launch_project(first.path(), Some("absent"))

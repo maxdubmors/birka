@@ -11,11 +11,65 @@ use fastrand::Rng;
 use serde_json::{Value, json};
 
 use super::{
-    TestResult, check_integrity, command, failure, race_claims, race_commands, run, setup, success,
-    text,
+    TestResult, check_integrity, command, failure, race, race_claims, race_commands, run, setup,
+    success, text,
 };
 
 const SIGKILL: i32 = 9;
+
+#[test]
+fn archive_transitions_serialize_with_writers_and_retries() -> TestResult {
+    let sandbox = setup()?;
+    // Both orderings of the competing create are legal. Its reply must agree
+    // with its position relative to the single transition in the journal.
+    for (archived, verb, kind) in [
+        (true, "archive", "project_archived"),
+        (false, "unarchive", "project_unarchived"),
+    ] {
+        let before = success(&run(&sandbox, &["history", "--since", "0"])?)?;
+        let cursor = before
+            .as_array()
+            .and_then(|rows| rows.last())
+            .and_then(|row| row.get("seq"))
+            .and_then(Value::as_i64)
+            .ok_or("missing cursor")?
+            .to_string();
+        let results = race(
+            &sandbox,
+            &[
+                &["project", verb, "Demo"],
+                &["project", verb, "Demo"],
+                &["create", "--title", "Concurrent"],
+            ],
+        )?;
+        let [first, retry, create] = results.as_slice() else {
+            return Err("missing CLI reply".into());
+        };
+        for result in [first, retry] {
+            assert_eq!(success(result)?.get("archived"), Some(&json!(archived)));
+        }
+        let expected = if create.status.success() {
+            success(create)?;
+            if archived {
+                vec!["issue_created", kind]
+            } else {
+                vec![kind, "issue_created"]
+            }
+        } else {
+            failure(create, 15, "project_archived")?;
+            vec![kind]
+        };
+        let history = success(&run(&sandbox, &["history", "--since", &cursor])?)?;
+        let kinds = history
+            .as_array()
+            .ok_or("missing history")?
+            .iter()
+            .map(|row| text(row, "kind"))
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(kinds, expected);
+    }
+    check_integrity(&sandbox)
+}
 
 #[test]
 fn seeded_writers_preserve_every_confirmed_claim_and_edit() -> TestResult {

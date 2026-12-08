@@ -21,8 +21,8 @@ use birka::{
 use birka_core::{
     ActorCandidate, ActorName, ActorResolution, AssigneeChange, Binding, ClaimTarget, Comment,
     Error, ErrorCode, ExternalRef, Issue, IssueChange, IssueEdit, IssueFields, Label, LabelChanges,
-    LabelEdit, ListQuery, ParentChange, ProjectOverride, ProjectSource, RelationEdit, Result,
-    Store, config::Config,
+    LabelEdit, ListQuery, ParentChange, Project, ProjectOverride, ProjectSource, RelationEdit,
+    Result, Store, config::Config,
 };
 use clap::Parser;
 
@@ -191,7 +191,7 @@ fn project_command(
 ) -> Result<Response> {
     Ok(match command {
         ProjectCommand::Current => Response::Current(store.current_project(cwd, selected)?),
-        ProjectCommand::List => Response::Projects(store.projects_with_bindings()?),
+        ProjectCommand::List { all } => Response::Projects(store.projects_with_bindings(all)?),
         ProjectCommand::Bind { name, path } => {
             Response::Project(store.bind(&name, path.as_deref().unwrap_or(cwd))?)
         }
@@ -200,6 +200,12 @@ fn project_command(
         }
         ProjectCommand::Rename { old, new } => {
             Response::Project(store.rename_project(&old, &new, actor()?.signature())?)
+        }
+        ProjectCommand::Archive { name } => {
+            Response::Project(store.set_project_archived(&name, true, actor()?.name())?)
+        }
+        ProjectCommand::Unarchive { name } => {
+            Response::Project(store.set_project_archived(&name, false, actor()?.signature())?)
         }
     })
 }
@@ -350,6 +356,28 @@ fn write_actor(out: &mut impl Write, candidate: &ActorCandidate) -> io::Result<(
     )
 }
 
+fn write_project(
+    out: &mut impl Write,
+    project: &Project,
+    source: Option<ProjectSource>,
+    cyan: &str,
+    reset: &str,
+) -> io::Result<()> {
+    write!(out, "Project {cyan}{}{reset}", project.name)?;
+    if let Some(source) = source {
+        let label = match source {
+            ProjectSource::Flag => "flag --project",
+            ProjectSource::Env => "env BIRKA_PROJECT",
+            ProjectSource::Binding => "binding",
+        };
+        write!(out, " ({label})")?;
+    }
+    if project.archived {
+        write!(out, " (archived)")?;
+    }
+    writeln!(out)
+}
+
 fn write_label(out: &mut impl Write, label: &Label) -> io::Result<()> {
     write!(out, "{}", label.name)?;
     if let Some(color) = &label.color {
@@ -480,7 +508,7 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
             Response::Rebuilt { events_replayed } => {
                 writeln!(out, "Events replayed: {events_replayed}")?;
             }
-            Response::Project(p) => writeln!(out, "Project {cyan}{}{reset}", p.name)?,
+            Response::Project(p) => write_project(&mut out, p, None, cyan, reset)?,
             Response::Label(label) => write_label(&mut out, label)?,
             Response::DeletedLabel { deleted } => writeln!(out, "Deleted label {deleted}")?,
             Response::Labels(labels) => {
@@ -490,7 +518,7 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
             }
             Response::Projects(projects) => {
                 for entry in projects {
-                    writeln!(out, "Project {cyan}{}{reset}", entry.project.name)?;
+                    write_project(&mut out, &entry.project, None, cyan, reset)?;
                     for binding in &entry.bindings {
                         writeln!(out, "  {}", binding_text(binding))?;
                     }
@@ -498,15 +526,12 @@ fn write_response(response: &Response, json: bool) -> io::Result<()> {
             }
             Response::Unbound(binding) => writeln!(out, "Unbound {}", binding_text(binding))?,
             Response::Current(current) => {
-                let source = match current.source {
-                    ProjectSource::Flag => "flag --project",
-                    ProjectSource::Env => "env BIRKA_PROJECT",
-                    ProjectSource::Binding => "binding",
-                };
-                writeln!(
-                    out,
-                    "Project {cyan}{}{reset} ({source})",
-                    current.project.name
+                write_project(
+                    &mut out,
+                    &current.project,
+                    Some(current.source),
+                    cyan,
+                    reset,
                 )?;
                 if let Some(binding) = &current.binding {
                     writeln!(out, "  {}", binding_text(binding))?;

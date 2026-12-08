@@ -330,6 +330,9 @@
     {
       "type": "object",
       "properties": {
+        "archived": {
+          "type": "boolean"
+        },
         "id": {
           "type": "string",
           "format": "uuid"
@@ -340,7 +343,8 @@
       },
       "required": [
         "id",
-        "name"
+        "name",
+        "archived"
       ]
     },
     {
@@ -348,6 +352,9 @@
       "items": {
         "type": "object",
         "properties": {
+          "archived": {
+            "type": "boolean"
+          },
           "bindings": {
             "type": "array",
             "items": {
@@ -381,6 +388,7 @@
         "required": [
           "id",
           "name",
+          "archived",
           "bindings"
         ]
       }
@@ -452,6 +460,9 @@
     {
       "type": "object",
       "properties": {
+        "archived": {
+          "type": "boolean"
+        },
         "binding": {
           "description": "A directory, or a subtree shared by all checkouts of one repository.",
           "type": [
@@ -493,6 +504,7 @@
       "required": [
         "id",
         "name",
+        "archived",
         "source",
         "binding"
       ]
@@ -1051,6 +1063,38 @@
               "issue",
               "old_name",
               "name"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "string",
+                "const": "project_archived"
+              }
+            },
+            "required": [
+              "kind",
+              "issue"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "null"
+              },
+              "kind": {
+                "type": "string",
+                "const": "project_unarchived"
+              }
+            },
+            "required": [
+              "kind",
+              "issue"
             ]
           },
           {

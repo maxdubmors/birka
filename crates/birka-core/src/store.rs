@@ -52,7 +52,7 @@ pub struct Store {
 }
 
 /// ADR 0016: Stores from version 3 onward migrate in place.
-pub(crate) const SCHEMA_VERSION: u32 = 4;
+pub(crate) const SCHEMA_VERSION: u32 = 5;
 const MIN_SQLITE_VERSION: i32 = 3_051_003;
 
 /// How long a command waits for another writer. Test builds accept
@@ -157,7 +157,10 @@ impl Store {
                             ))
                     })?;
                 }
-                tx.execute_batch(include_str!("store/v4.sql"))?;
+                if locked_version < 4 {
+                    tx.execute_batch(include_str!("store/v4.sql"))?;
+                }
+                tx.execute_batch(include_str!("store/v5.sql"))?;
                 #[cfg(feature = "testing")]
                 fail::fail_point!("during-migration");
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -174,6 +177,12 @@ impl Store {
         // Pin the schema check to the same snapshot or write lock as the operation.
         let tx = Transaction::new_unchecked(&self.conn, behavior)?;
         supported_schema_version(&tx)?;
+        Ok(tx)
+    }
+
+    pub(crate) fn project_write_transaction(&self, project: uuid::Uuid) -> Result<Transaction<'_>> {
+        let tx = self.transaction(TransactionBehavior::Immediate)?;
+        crate::project::require_writable(&tx, project)?;
         Ok(tx)
     }
 

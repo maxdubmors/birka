@@ -115,7 +115,7 @@ fn project_list_includes_every_binding_and_projects_without_bindings() -> TestRe
     assert_eq!(rows.len(), 2);
     assert_eq!(
         rows.first(),
-        Some(&json!({"id": api.get("id"), "name": "api", "bindings": []}))
+        Some(&json!({"id": api.get("id"), "name": "api", "archived": false, "bindings": []}))
     );
     let row = rows.last().ok_or("missing bound Project")?;
     assert_eq!(row.get("id"), zoo.get("id"));
@@ -127,6 +127,78 @@ fn project_list_includes_every_binding_and_projects_without_bindings() -> TestRe
     assert_eq!(bindings.len(), 2);
     assert!(bindings.contains(&json!({"repo_key": root.join(".git"), "path": "."})));
     assert!(bindings.contains(&json!({"repo_key": null, "path": extra})));
+    Ok(())
+}
+
+#[test]
+fn an_archived_project_keeps_its_claim_and_rejects_writes_even_when_they_would_be_noops()
+-> TestResult {
+    let sandbox = Sandbox::new()?;
+    let cwd = sandbox.root().join("project");
+    let elsewhere = sandbox.root().join("home");
+    let command = |args: &[&str]| run(&sandbox, &cwd, args);
+    success(&command(&["init", "Demo"])?)?;
+    success(&run(&sandbox, &elsewhere, &["init", "Active"])?)?;
+    success(&command(&["label", "create", "work"])?)?;
+    success(&command(&["create", "--title", "Keep"])?)?;
+    let issue = success(&command(&["claim", "1"])?)?;
+    success(&command(&["project", "archive", "Demo"])?)?;
+    let history = || command(&["history", "--since", "0"]);
+    let before = success(&history()?)?;
+    fs::write(
+        cwd.join("empty.json"),
+        r#"{"version":1,"source":"tracker","labels":[],"issues":[]}"#,
+    )?;
+
+    for args in [
+        &["--project", "Demo", "create", "--title", "Blocked"][..],
+        &["--project", "Active", "edit", "Demo#1", "--title", "Keep"],
+        &["comment", "1", "--body", "Blocked"],
+        &["claim", "1"],
+        &["claim", "--next", "1"],
+        &["move", "1", "--first"],
+        &["close", "1"],
+        &["reopen", "1"],
+        &["label", "create", "work"],
+        &["label", "edit", "work", "--name", "work"],
+        &["label", "delete", "work", "--yes"],
+        &["project", "rename", "Demo", "Demo"],
+        &["project", "bind", "Demo"],
+        &["import", "empty.json"],
+        &["whoami", "--display-name", "Blocked"],
+        &["whoami", "--clear-display-name"],
+    ] {
+        let error = failure(&command(args)?, 15, "project_archived")?;
+        assert!(
+            common::text(&error, "hint")?.contains("birka project unarchive Demo"),
+            "{args:?}"
+        );
+    }
+    let by_env = sandbox.run(
+        sandbox
+            .command(&*BIRKA)
+            .current_dir(&elsewhere)
+            .env("BIRKA_PROJECT", "Demo")
+            .args(["--json", "create", "--title", "Blocked"]),
+    )?;
+    failure(&by_env, 15, "project_archived")?;
+    assert_eq!(success(&command(&["view", "1"])?)?, issue);
+    assert_eq!(success(&command(&["frontier", "1"])?)?, json!([]));
+    assert_eq!(
+        success(&command(&["list"])?)?.pointer("/0/title"),
+        Some(&json!("Keep"))
+    );
+    assert_eq!(
+        success(&command(&["label", "list"])?)?.pointer("/0/name"),
+        Some(&json!("work"))
+    );
+    assert_eq!(success(&history()?)?, before);
+
+    success(&command(&["project", "unbind"])?)?;
+    failure(&command(&["project", "current"])?, 3, "project_not_found")?;
+    success(&command(&["project", "unarchive", "Demo"])?)?;
+    assert_eq!(success(&command(&["view", "Demo#1"])?)?, issue);
+    success(&command(&["comment", "Demo#1", "--body", "Restored"])?)?;
     Ok(())
 }
 

@@ -29,6 +29,7 @@ mod relations;
 #[derive(Clone, Debug, Default)]
 struct Model {
     project: Option<String>,
+    archived: bool,
     display_names: BTreeMap<String, String>,
     labels: BTreeMap<String, Label>,
     issues: BTreeMap<i64, ModelIssue>,
@@ -155,6 +156,14 @@ impl Model {
     }
 
     fn target_number(&self, step: &Step) -> Result<i64, ErrorCode> {
+        if self.archived
+            && !matches!(
+                step.event,
+                Event::ProjectArchived | Event::ProjectUnarchived
+            )
+        {
+            return Err(ErrorCode::ProjectArchived);
+        }
         if self.would_cycle(step) {
             return Err(ErrorCode::Invalid);
         }
@@ -348,6 +357,8 @@ impl ReferenceStateMachine for Model {
                 1 => "[A-Za-z]{1,12}".prop_map(move |name| (0, Event::ProjectRenamed {
                     old_name: old_name.clone(), name,
                 })),
+                1 => Just((0, Event::ProjectArchived)),
+                1 => Just((0, Event::ProjectUnarchived)),
                 2 => ("actor-[12]", prop::option::of("[AB]")).prop_map(|(actor, display_name)| (0,
                     Event::ActorDisplayNameSet { actor, display_name, source: "explicit".into() })),
                 2 => vocabulary_changes(model).prop_map(|event| (0, event)),
@@ -404,7 +415,10 @@ impl ReferenceStateMachine for Model {
     fn preconditions(model: &Self, step: &Step) -> bool {
         match &step.event {
             Event::ProjectCreated { .. } => model.project.is_none(),
-            Event::ActorDisplayNameSet { .. } | Event::Imported { .. } => model.project.is_some(),
+            Event::ActorDisplayNameSet { .. }
+            | Event::Imported { .. }
+            | Event::ProjectArchived
+            | Event::ProjectUnarchived => model.project.is_some(),
             Event::LabelCreated { label } => {
                 model.project.is_some()
                     && model
@@ -510,6 +524,8 @@ impl ReferenceStateMachine for Model {
                 model.project = Some(name.clone());
                 true
             }
+            (Event::ProjectArchived, _) => !std::mem::replace(&mut model.archived, true),
+            (Event::ProjectUnarchived, _) => std::mem::replace(&mut model.archived, false),
             (
                 Event::IssueCreated {
                     number,
@@ -636,8 +652,14 @@ fn check_display_names(store: &Store, model: &Model) -> TestCaseResult {
 }
 
 fn check_model(projection: &[ProjectProjection], model: &Model) -> TestCaseResult {
-    let projects: Vec<_> = projection.iter().map(|p| p.project.name.clone()).collect();
-    prop_assert_eq!(projects, Vec::from_iter(model.project.clone()));
+    let projects: Vec<_> = projection
+        .iter()
+        .map(|p| (&p.project.name, p.project.archived))
+        .collect();
+    prop_assert_eq!(
+        projects,
+        Vec::from_iter(model.project.iter().map(|name| (name, model.archived)))
+    );
     let labels: Vec<_> = projection.iter().flat_map(|p| &p.labels).collect();
     prop_assert_eq!(labels, Vec::from_iter(model.labels.values()));
     let mut issues = BTreeMap::new();
@@ -738,6 +760,16 @@ fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate:
                 .map(drop);
         }
         Event::ProjectCreated { name } => return store.init(cwd, Some(name), actor).map(drop),
+        Event::ProjectArchived | Event::ProjectUnarchived => {
+            let project = store.current_project(cwd, None)?.project;
+            return store
+                .set_project_archived(
+                    &project.name,
+                    matches!(step.event, Event::ProjectArchived),
+                    actor,
+                )
+                .map(drop);
+        }
         Event::LabelCreated { label } => {
             return store
                 .create_label(store.project(cwd, None)?, actor, label.clone())
@@ -883,14 +915,16 @@ fn check_sequence(
                 model.frontier(*map)
             );
         }
-        if matches!(
-            step.event,
-            Event::ActorDisplayNameSet { .. }
-                | Event::LabelCreated { .. }
-                | Event::LabelEdited { .. }
-                | Event::LabelDeleted { .. }
-                | Event::Imported { .. }
-        ) {
+        if !model.archived
+            && matches!(
+                step.event,
+                Event::ActorDisplayNameSet { .. }
+                    | Event::LabelCreated { .. }
+                    | Event::LabelEdited { .. }
+                    | Event::LabelDeleted { .. }
+                    | Event::Imported { .. }
+            )
+        {
             // A retried rename or delete still uses the now-vacant original name.
             run_step(&mut store, &cwd, &step, &model)?;
             prop_assert_eq!(projection(&store)?, live.as_slice());

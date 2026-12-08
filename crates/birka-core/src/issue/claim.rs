@@ -4,7 +4,7 @@ use rusqlite::Transaction;
 use uuid::Uuid;
 
 use super::{Issue, IssueFields, IssueKey, IssueSelector, IssueTarget, ListQuery};
-use crate::{ActorName, Error, ErrorCode, Result, Store, event::Event};
+use crate::{ActorName, Error, ErrorCode, Result, Store, event::Event, project::require_writable};
 
 #[derive(Clone)]
 pub enum ClaimTarget<'a> {
@@ -84,6 +84,7 @@ impl Store {
                 ClaimTarget::Issue(reference) => {
                     let target =
                         IssueTarget::resolve(tx, cwd, project, reference, &self.root_rules)?;
+                    require_writable(tx, target.project)?;
                     let issue = target.read(tx)?;
                     if issue.close_reason.is_some() || issue.assignee.is_some() {
                         return Err(claim_conflict(&issue));
@@ -92,6 +93,7 @@ impl Store {
                 }
                 ClaimTarget::Next(map) => {
                     let project = self.selected_project(tx, cwd, project)?;
+                    require_writable(tx, project)?;
                     let frontier = ListQuery::frontier(map).select(tx, project)?;
                     let issue = frontier.into_iter().next().ok_or_else(|| {
                         Error::new(ErrorCode::FrontierEmpty, "The map's Frontier is empty.")

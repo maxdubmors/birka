@@ -25,6 +25,7 @@ pub(super) fn clear(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 }
 
 impl Event {
+    #[expect(clippy::too_many_lines, reason = "One arm per stored event kind.")]
     pub(super) fn apply(
         &self,
         tx: &Transaction<'_>,
@@ -53,6 +54,12 @@ impl Event {
                 tx.execute(
                     "UPDATE projects SET name = ?2 WHERE id = ?1",
                     params![project, name],
+                )?;
+            }
+            Self::ProjectArchived | Self::ProjectUnarchived => {
+                tx.execute(
+                    "UPDATE projects SET archived = ?2 WHERE id = ?1",
+                    params![project, matches!(self, Self::ProjectArchived)],
                 )?;
             }
             Self::LabelCreated { label } => insert_label(tx, project, label)?,

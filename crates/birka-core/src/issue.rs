@@ -11,7 +11,7 @@ use crate::{
     config::RootRule,
     event::{CloseReason, Event, EventWriter, ExternalRef, IssueEdited, LabelChanges},
     label::resolve_names,
-    project::resolve_project,
+    project::{require_writable, resolve_project},
 };
 
 pub(crate) mod claim;
@@ -560,8 +560,9 @@ impl Store {
         relations: &RelationEdit,
     ) -> Result<Issue> {
         let actor = actor.into();
-        validate_title(&title)?;
         self.write_issue(|tx| {
+            require_writable(tx, project)?;
+            validate_title(&title)?;
             let number = next_issue_number(max_issue_number(tx, project)?)?;
             let id = Uuid::now_v7();
             IssueRef { id, number }.record_creation(
@@ -621,6 +622,7 @@ impl Store {
         change: IssueChange,
     ) -> Result<Issue> {
         self.write_issue(|tx| {
+            require_writable(tx, target.project)?;
             let issue = target.read(tx)?;
             change.record(tx, target.project, &issue, actor.into())?;
             Ok(target.clone())

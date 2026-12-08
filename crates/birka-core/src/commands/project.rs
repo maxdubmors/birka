@@ -67,26 +67,29 @@ impl Store {
     /// # Errors
     /// Returns an error if the projection cannot be read.
     pub fn projects(&self) -> Result<Vec<Project>> {
-        let mut select = self
-            .conn
-            .prepare("SELECT id, name FROM projects ORDER BY name")?;
+        let tx = self.transaction(TransactionBehavior::Deferred)?;
+        let mut select = tx.prepare("SELECT id, name, archived FROM projects ORDER BY name")?;
         Ok(select
             .query_map([], Project::from_row)?
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Lists all Projects, including those without any local bindings.
+    /// Lists Projects, including those without any local bindings.
     ///
     /// # Errors
     /// Returns an error if the Store cannot be read.
-    pub fn projects_with_bindings(&self) -> Result<Vec<ProjectWithBindings>> {
+    pub fn projects_with_bindings(
+        &self,
+        include_archived: bool,
+    ) -> Result<Vec<ProjectWithBindings>> {
         let tx = self.transaction(TransactionBehavior::Deferred)?;
         let mut stmt = tx.prepare(
-            "SELECT p.id, p.name, b.repo, b.path FROM projects p
+            "SELECT p.id, p.name, p.archived, b.repo, b.path FROM projects p
              LEFT JOIN bindings b ON b.project_id = p.id
+             WHERE ?1 OR NOT p.archived
              ORDER BY p.name, b.repo, b.path",
         )?;
-        let mut rows = stmt.query([])?;
+        let mut rows = stmt.query([include_archived])?;
         let mut projects: Vec<ProjectWithBindings> = Vec::new();
         while let Some(row) = rows.next()? {
             let project = Project::from_row(row)?;
@@ -96,10 +99,10 @@ impl Store {
                     bindings: Vec::new(),
                 });
             }
-            if row.get_ref(3)? != ValueRef::Null
+            if row.get_ref(4)? != ValueRef::Null
                 && let Some(entry) = projects.last_mut()
             {
-                entry.bindings.push(Binding::from_row(row, 2)?);
+                entry.bindings.push(Binding::from_row(row, 3)?);
             }
         }
         Ok(projects)
@@ -123,18 +126,30 @@ impl Store {
             "Pass a valid name: birka init <name>.",
         )?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
-        if named_project(&tx, &name)?.is_some() {
+        if let Some(existing) = named_project(&tx, &name)? {
+            let hint = if existing.archived {
+                format!(
+                    "Run {} or choose another name.",
+                    existing.unarchive_command()
+                )
+            } else {
+                "Use birka project bind to bind an existing Project.".into()
+            };
             return Err(Error::new(
                 ErrorCode::Invalid,
                 format!("Project '{name}' already exists."),
             )
-            .with_hint("Use birka project bind to bind an existing Project."));
+            .with_hint(hint));
         }
         let id = Uuid::now_v7();
         Event::ProjectCreated { name: name.clone() }.record(&tx, id, actor)?;
         bind_to(&tx, &binding, id)?;
         tx.commit()?;
-        Ok(Project { id, name })
+        Ok(Project {
+            id,
+            name,
+            archived: false,
+        })
     }
 
     /// Binds another directory or repository subtree to an existing Project.
@@ -145,6 +160,7 @@ impl Store {
         let binding = Binding::from_directory(&canonical_directory(path)?, &self.root_rules)?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
         let project = project_by_name(&tx, name)?;
+        project.ensure_writable()?;
         bind_to(&tx, &binding, project.id)?;
         tx.commit()?;
         Ok(project)
@@ -214,8 +230,11 @@ impl Store {
                 }
                 _ => None,
             };
-            return retried.ok_or_else(|| unknown_project(old));
+            let project = retried.ok_or_else(|| unknown_project(old))?;
+            project.ensure_writable()?;
+            return Ok(project);
         };
+        project.ensure_writable()?;
         if project.name == name {
             return Ok(project);
         }
@@ -224,7 +243,7 @@ impl Store {
                 ErrorCode::Invalid,
                 format!("Project '{name}' already exists."),
             )
-            .with_hint("Choose an unused name with birka project list."));
+            .with_hint("Choose an unused name with birka project list --all."));
         }
         Event::ProjectRenamed {
             old_name: project.name,
@@ -232,9 +251,33 @@ impl Store {
         }
         .record(&tx, project.id, actor)?;
         tx.commit()?;
+        Ok(Project { name, ..project })
+    }
+
+    /// Archives or restores a named Project without changing its Issues or bindings.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown Project or a Store failure.
+    pub fn set_project_archived<'a>(
+        &self,
+        name: &str,
+        archived: bool,
+        actor: impl Into<crate::ActorName<'a>>,
+    ) -> Result<Project> {
+        let tx = self.transaction(TransactionBehavior::Immediate)?;
+        let project = project_by_name(&tx, name)?;
+        if project.archived != archived {
+            let event = if archived {
+                Event::ProjectArchived
+            } else {
+                Event::ProjectUnarchived
+            };
+            event.record(&tx, project.id, actor)?;
+            tx.commit()?;
+        }
         Ok(Project {
-            id: project.id,
-            name,
+            archived,
+            ..project
         })
     }
 

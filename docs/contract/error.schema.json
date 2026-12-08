@@ -23,7 +23,8 @@
             "sqlite_unsupported",
             "source_unavailable",
             "import_conflict",
-            "port_in_use"
+            "port_in_use",
+            "project_archived"
           ]
         },
         "data": {

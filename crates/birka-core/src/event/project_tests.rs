@@ -159,7 +159,7 @@ impl Model {
         extra: &Path,
         project: Uuid,
     ) -> Result<(), Box<dyn Error>> {
-        let projects = store.projects_with_bindings()?;
+        let projects = store.projects_with_bindings(true)?;
         assert_eq!(projects.len(), 1);
         let entry = projects.first().ok_or("missing Project")?;
         assert_eq!(entry.project.id, project);

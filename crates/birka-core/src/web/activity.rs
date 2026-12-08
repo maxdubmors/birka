@@ -116,6 +116,8 @@ pub(super) fn read(md: &Markdown<'_>, id: Uuid) -> Result<(ActorView, Vec<Activi
             HistoryKind::ActorDisplayNameSet { .. }
             | HistoryKind::ProjectCreated { .. }
             | HistoryKind::ProjectRenamed { .. }
+            | HistoryKind::ProjectArchived { .. }
+            | HistoryKind::ProjectUnarchived { .. }
             | HistoryKind::Imported { .. }
             | HistoryKind::LabelCreated { .. }
             | HistoryKind::LabelEdited { .. }

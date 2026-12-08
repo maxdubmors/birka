@@ -2,6 +2,48 @@ import { expect, test } from "@playwright/test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { withDemo } from "../../scripts/demo";
+import { basic } from "../../scripts/fixtures";
+
+test("an archived Project opens from its binding and a bookmark and follows restoration live", async ({
+  page,
+}) => {
+  await withDemo(
+    async (demo) => {
+      expect(new URL(demo.url).pathname).toBe("/p/Demo");
+      await page.goto(demo.url);
+      const projects = page.getByRole("navigation", { name: "Projects" });
+      const link = projects.getByRole("link", { name: "Demo", exact: true });
+      const archive = page
+        .getByRole("navigation", { name: "Breadcrumb" })
+        .getByText("В архиве", { exact: true });
+      await expect(archive).toBeVisible();
+      await expect(link).toHaveCount(0);
+      await page.goto(new URL("/p/Demo?issue=2", demo.url).href);
+      const panel = page.getByRole("complementary", { name: "Issue details" });
+      await expect(
+        panel.getByRole("heading", { name: "Publish the first build" }),
+      ).toBeVisible();
+      await expect(
+        panel.getByRole("region", { name: "Activity" }).getByRole("listitem"),
+      ).toHaveCount(1);
+      await expect(archive).toBeVisible();
+      await page.setViewportSize({ width: 560, height: 800 });
+      await expect(panel.getByText("В архиве", { exact: true })).toBeVisible();
+      demo.cli("project", "unarchive", "Demo");
+      await expect(archive).toHaveCount(0);
+      await expect(panel.getByText("В архиве", { exact: true })).toHaveCount(0);
+      await expect(link).toBeVisible();
+      demo.cli("project", "archive", "Demo");
+      await expect(archive).toBeVisible();
+      await expect(link).toHaveCount(0);
+    },
+    undefined,
+    (cli, cwd) => {
+      basic(cli, cwd);
+      cli("project", "archive", "Demo");
+    },
+  );
+});
 
 test("the embedded UI follows CLI writes and catches up after reconnection", async ({
   page,

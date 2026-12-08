@@ -114,3 +114,9 @@ a {
     --enter-scale: 1;
   }
 }
+.archive-label {
+  margin-inline-start: 0.4em;
+  color: var(--muted);
+  font-size: var(--text-meta);
+  white-space: nowrap;
+}

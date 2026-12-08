@@ -33,6 +33,7 @@ error_codes! {
     SourceUnavailable = 12,
     ImportConflict = 13,
     PortInUse = 14,
+    ProjectArchived = 15,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]

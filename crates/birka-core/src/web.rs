@@ -39,6 +39,7 @@ pub enum StoreRevision {
 pub struct Snapshot<T> {
     pub seq: i64,
     pub project: Option<String>,
+    pub archived: bool,
     #[serde(flatten)]
     pub view: T,
 }
@@ -179,7 +180,8 @@ impl Store {
             Err(error) if selected.is_none() && error.code == ErrorCode::ProjectNotFound => {
                 Ok(conn
                     .query_row(
-                        "SELECT p.id, p.name FROM events e JOIN projects p ON p.id = e.project_id
+                        "SELECT p.id, p.name, p.archived FROM events e JOIN projects p ON p.id = e.project_id
+                     WHERE NOT p.archived
                      ORDER BY e.seq DESC LIMIT 1",
                         [],
                         Project::from_row,
@@ -204,6 +206,7 @@ impl Store {
         Ok(Snapshot {
             seq: latest_seq(&tx)?,
             view: read(&tx, project.as_ref().map(|p| p.id))?,
+            archived: project.as_ref().is_some_and(|p| p.archived),
             project: project.map(|p| p.name),
         })
     }
@@ -215,7 +218,7 @@ impl Store {
     pub fn web_sidebar(&self, cwd: &Path, name: Option<&str>) -> Result<Snapshot<Sidebar>> {
         self.web_snapshot(cwd, name, |tx, project| {
             let projects = tx
-                .prepare("SELECT name FROM projects ORDER BY name")?
+                .prepare("SELECT name FROM projects WHERE NOT archived ORDER BY name")?
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             let trees = tx

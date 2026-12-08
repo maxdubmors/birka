@@ -24,6 +24,7 @@ CLI — единственный интерфейс для агентов, по�
 | 12 | `source_unavailable` |
 | 13 | `import_conflict` |
 | 14 | `port_in_use` |
+| 15 | `project_archived` |
 
 ## Considered Options
 

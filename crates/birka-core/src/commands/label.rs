@@ -73,8 +73,8 @@ impl Store {
         actor: impl Into<crate::ActorName<'a>>,
         label: Label,
     ) -> Result<Label> {
+        let tx = self.project_write_transaction(project)?;
         let label = label.validated()?;
-        let tx = self.transaction(TransactionBehavior::Immediate)?;
         if let Some(existing) = find_label(&tx, project, &label.name)? {
             return if existing == label {
                 Ok(existing)
@@ -101,7 +101,7 @@ impl Store {
         name: &str,
         edit: LabelEdit,
     ) -> Result<Label> {
-        let tx = self.transaction(TransactionBehavior::Immediate)?;
+        let tx = self.project_write_transaction(project)?;
         let key = name_key(name);
         let Some(current) = find_label(&tx, project, name)? else {
             if let Some(new) = &edit.name
@@ -141,7 +141,7 @@ impl Store {
         actor: impl Into<crate::ActorName<'a>>,
         name: &str,
     ) -> Result<()> {
-        let tx = self.transaction(TransactionBehavior::Immediate)?;
+        let tx = self.project_write_transaction(project)?;
         let Some(label) = find_label(&tx, project, name)? else {
             if matches!(
                 event::latest(&tx, project, vacated_label(&[&name_key(name)]))?,

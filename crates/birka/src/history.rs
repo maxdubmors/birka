@@ -15,6 +15,8 @@ pub(super) fn write_issue_history(out: &mut impl Write, events: &[HistoryEvent])
             | HistoryKind::ProjectCreated { .. }
             | HistoryKind::Imported { .. }
             | HistoryKind::ProjectRenamed { .. }
+            | HistoryKind::ProjectArchived { .. }
+            | HistoryKind::ProjectUnarchived { .. }
             | HistoryKind::LabelCreated { .. }
             | HistoryKind::LabelEdited { .. }
             | HistoryKind::LabelDeleted { .. } => {}

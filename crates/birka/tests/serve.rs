@@ -312,7 +312,7 @@ fn list_revalidates_after_a_separate_cli_writer_advances_the_sse_cursor() -> Tes
     let view: Value = serde_json::from_reader(list.into_body().into_reader())?;
     assert_eq!(
         view,
-        json!({"seq": 1, "project": "Demo", "groups": [], "breadcrumbs": [], "kind": "groups", "filter_options": {"labels": [], "assignees": []}})
+        json!({"seq": 1, "project": "Demo", "archived": false, "groups": [], "breadcrumbs": [], "kind": "groups", "filter_options": {"labels": [], "assignees": []}})
     );
     let cached = server
         .get("/api/list")

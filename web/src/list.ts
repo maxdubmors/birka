@@ -1,6 +1,7 @@
 export interface Snapshot {
   seq: number;
   project: string | null;
+  archived: boolean;
 }
 
 export interface IssueLink {

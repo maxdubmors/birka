@@ -313,7 +313,7 @@ fn bindings_of_a_moved_checkout_are_addressed_by_former_path_or_listing() -> Tes
     }
     let listed: Vec<_> = fx
         .store
-        .projects_with_bindings()?
+        .projects_with_bindings(true)?
         .into_iter()
         .map(|p| (p.project.name, p.bindings.len()))
         .collect();

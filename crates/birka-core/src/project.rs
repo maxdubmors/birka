@@ -10,6 +10,7 @@ use crate::{Binding, Error, ErrorCode, Result, binding::canonical_directory, con
 pub struct Project {
     pub id: Uuid,
     pub name: String,
+    pub archived: bool,
 }
 
 impl Project {
@@ -17,8 +18,39 @@ impl Project {
         Ok(Self {
             id: row.get(0)?,
             name: row.get(1)?,
+            archived: row.get(2)?,
         })
     }
+
+    pub(crate) fn ensure_writable(&self) -> Result<()> {
+        if self.archived {
+            return Err(Error::new(
+                ErrorCode::ProjectArchived,
+                format!("Project '{}' is archived.", self.name),
+            )
+            .with_hint(format!("Run {} to allow writes.", self.unarchive_command())));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn unarchive_command(&self) -> String {
+        let separator = if self.name.starts_with('-') {
+            "-- "
+        } else {
+            ""
+        };
+        format!("birka project unarchive {separator}{}", self.name)
+    }
+}
+
+/// Rechecks a Project selected before the caller acquired its write lock.
+pub(crate) fn require_writable(tx: &rusqlite::Transaction<'_>, id: Uuid) -> Result<()> {
+    tx.query_row(
+        "SELECT id, name, archived FROM projects WHERE id = ?1",
+        [id],
+        Project::from_row,
+    )?
+    .ensure_writable()
 }
 
 #[derive(Clone, Copy, Debug, Serialize, schemars::JsonSchema)]
@@ -74,7 +106,7 @@ pub(crate) fn normalize_name(name: &str) -> String {
 pub(crate) fn named_project(conn: &Connection, name: &str) -> Result<Option<Project>> {
     Ok(conn
         .query_row(
-            "SELECT id, name FROM projects WHERE name = ?1",
+            "SELECT id, name, archived FROM projects WHERE name = ?1",
             [normalize_name(name)],
             Project::from_row,
         )
@@ -86,7 +118,7 @@ pub(crate) fn unknown_project(name: &str) -> Error {
         ErrorCode::ProjectNotFound,
         format!("Project '{name}' not found."),
     )
-    .with_hint("Check the name with birka project list or run birka init.")
+    .with_hint("Check the name with birka project list --all or run birka init.")
 }
 
 pub(crate) fn project_by_name(conn: &Connection, name: &str) -> Result<Project> {
@@ -111,7 +143,7 @@ pub(crate) fn resolve_project(
     }
     let here = Binding::from_directory(&canonical_directory(cwd)?, rules)?;
     let mut lookup = conn.prepare(
-        "SELECT p.id, p.name FROM bindings b JOIN projects p ON p.id = b.project_id
+        "SELECT p.id, p.name, p.archived FROM bindings b JOIN projects p ON p.id = b.project_id
          WHERE b.repo = ?1 AND b.path = ?2",
     )?;
     // The longest prefix wins: try the directory itself, then each parent.

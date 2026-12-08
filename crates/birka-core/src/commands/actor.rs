@@ -28,8 +28,8 @@ impl Store {
     /// # Errors
     /// Returns an error for an invalid name or a Store failure.
     pub fn set_display_name(&self, project: Uuid, actor: ActorName<'_>, value: &str) -> Result<()> {
+        let tx = self.project_write_transaction(project)?;
         let name = DisplayName::explicit(value)?;
-        let tx = self.transaction(TransactionBehavior::Immediate)?;
         EventWriter::live(&tx, project, actor).set_display_name(&name)?;
         tx.commit()?;
         Ok(())
