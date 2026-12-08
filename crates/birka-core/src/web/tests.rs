@@ -113,13 +113,12 @@ fn filter_options_list_every_project_label_and_current_assignee() -> TestResult 
             description: None,
         },
     )?;
-    store.claim(
-        first.path(),
-        None,
-        crate::ClaimTarget::Issue("1"),
-        ActorName::stored("session:abcdefghijkl", Some(8)),
-    )?;
     let target = store.issue_target(first.path(), None, "1")?;
+    store.change_issue(
+        &target,
+        ActorName::stored("session:abcdefghijkl", Some(8)),
+        crate::IssueChange::Claim,
+    )?;
     store.change_issue(
         &target,
         "owner",
@@ -143,7 +142,7 @@ fn filter_options_list_every_project_label_and_current_assignee() -> TestResult 
 
 #[test]
 fn list_contexts_use_live_parents_blockers_and_session_names() -> TestResult {
-    use crate::{ClaimTarget, CloseReason, IssueChange, ParentChange, RelationEdit};
+    use crate::{CloseReason, IssueChange, ParentChange, RelationEdit};
     use serde_json::{json, to_value};
 
     let dir = tempfile::tempdir()?;
@@ -195,7 +194,8 @@ fn list_contexts_use_live_parents_blockers_and_session_names() -> TestResult {
     );
 
     let actor = ActorName::stored("session:abcdefghijkl", Some(8));
-    store.claim(cwd, None, ClaimTarget::Issue("2"), actor)?;
+    let target = store.issue_target(cwd, None, "2")?;
+    store.change_issue(&target, actor, IssueChange::Claim)?;
     let assignee = json!({"short": "session:efghijkl", "full": "session:abcdefghijkl"});
     let tree = list(&store, ListScope::Tree(1))?;
     assert_eq!(tree.pointer("/groups/0/kind"), Some(&json!("in_progress")));
@@ -210,7 +210,6 @@ fn list_contexts_use_live_parents_blockers_and_session_names() -> TestResult {
         Some(&json!([{"title": "Map", "state": "open", "number": "1"}]))
     );
 
-    let target = store.issue_target(cwd, None, "2")?;
     store.change_issue(
         &target,
         "owner",
@@ -360,7 +359,11 @@ fn a_bookmark_preserves_the_short_name_of_a_former_session_assignee() -> TestRes
     store.init(other.path(), Some("Other"), "owner")?;
     store.create(project, "owner", "Task".into(), String::new())?;
     let actor = ActorName::stored("session:abcdefghijkl", Some(8));
-    store.claim(cwd.path(), None, crate::ClaimTarget::Issue("1"), actor)?;
+    store.change_issue(
+        &store.issue_target(cwd.path(), None, "1")?,
+        actor,
+        crate::IssueChange::Claim,
+    )?;
     let filters = ListFilters {
         assignee: crate::AssigneeFilter::Actor(actor.full.into()),
         ..ListFilters::default()

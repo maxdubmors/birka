@@ -18,7 +18,7 @@ pub(crate) mod claim;
 mod external_ref;
 mod list;
 pub(crate) mod relations;
-pub use claim::{AssigneeChange, ClaimTarget};
+pub use claim::AssigneeChange;
 pub use list::{AssigneeFilter, LabelFilter, ListFilters, ListQuery, ListState, ListedIssue};
 pub use relations::{MoveTo, ParentChange, RelationEdit};
 
@@ -214,6 +214,30 @@ fn comments(conn: &Connection, issue: Uuid) -> rusqlite::Result<Vec<Comment>> {
 }
 
 impl IssueFields {
+    fn record_claim(
+        &self,
+        tx: &Transaction<'_>,
+        project: Uuid,
+        actor: ActorName<'_>,
+    ) -> Result<()> {
+        if self.close_reason.is_some() || self.assignee.is_some() {
+            let mut error = Error::new(
+                ErrorCode::ClaimConflict,
+                "The Issue is closed or already assigned.",
+            )
+            .with_hint("Read its current assignment with birka view <number>.");
+            error.data.insert("state".into(), self.state.into());
+            error
+                .data
+                .insert("assignee".into(), self.assignee.clone().into());
+            error
+                .data
+                .insert("claimed_at".into(), self.claimed_at.clone().into());
+            return Err(error);
+        }
+        Event::IssueClaimed { id: self.id }.record(tx, project, actor)
+    }
+
     #[must_use]
     pub fn assignee_name(&self) -> Option<ActorName<'_>> {
         self.assignee.as_deref().map(|full| {
@@ -313,6 +337,12 @@ impl IssueTarget {
             .find(conn, self.project)?
             .ok_or_else(Error::not_found)?;
         Ok(fields.with_details(conn)?)
+    }
+
+    fn commit(&self, tx: Transaction<'_>) -> Result<Issue> {
+        let issue = self.read(&tx)?;
+        tx.commit()?;
+        Ok(issue)
     }
 }
 
@@ -429,6 +459,7 @@ impl IssueEdit {
 
 #[derive(Clone, Debug)]
 pub enum IssueChange {
+    Claim,
     // Keeps the other variants small (clippy::large_enum_variant).
     Edit(Box<IssueEdit>),
     Move(MoveTo),
@@ -471,6 +502,7 @@ impl IssueChange {
         let id = issue.id;
         let standalone = matches!(self, Self::Comment { .. });
         let comment = match self {
+            Self::Claim => return issue.record_claim(tx, project, actor),
             Self::Edit(edit) => return edit.record(tx, project, actor, issue),
             Self::Move(to) => return relations::move_child(tx, project, actor, issue, &to),
             Self::Close { reason, comment } => {
@@ -560,23 +592,22 @@ impl Store {
         relations: &RelationEdit,
     ) -> Result<Issue> {
         let actor = actor.into();
-        self.write_issue(|tx| {
-            require_writable(tx, project)?;
-            validate_title(&title)?;
-            let number = next_issue_number(max_issue_number(tx, project)?)?;
-            let id = Uuid::now_v7();
-            IssueRef { id, number }.record_creation(
-                EventWriter::live(tx, project, actor),
-                title,
-                body,
-                labels,
-            )?;
-            relations.record(tx, project, actor, id, None)?;
-            Ok(IssueTarget {
-                project,
-                key: IssueKey::Id(id),
-            })
-        })
+        let tx = self.project_write_transaction(project)?;
+        validate_title(&title)?;
+        let number = next_issue_number(max_issue_number(&tx, project)?)?;
+        let id = Uuid::now_v7();
+        IssueRef { id, number }.record_creation(
+            EventWriter::live(&tx, project, actor),
+            title,
+            body,
+            labels,
+        )?;
+        relations.record(&tx, project, actor, id, None)?;
+        IssueTarget {
+            project,
+            key: IssueKey::Id(id),
+        }
+        .commit(tx)
     }
 
     /// Reads an Issue. A Project-qualified number selects its own Project.
@@ -587,7 +618,7 @@ impl Store {
         self.read_issue(&self.issue_target(cwd, project, reference)?)
     }
 
-    /// Resolves the Project before reading external input such as an editor buffer.
+    /// Resolves an Issue reference to a stable Project and Issue key.
     ///
     /// # Errors
     /// Returns an error for a malformed reference or unknown Project.
@@ -599,6 +630,22 @@ impl Store {
     ) -> Result<IssueTarget> {
         let tx = self.transaction(TransactionBehavior::Deferred)?;
         IssueTarget::resolve(&tx, cwd, project, reference, &self.root_rules)
+    }
+
+    /// Selects the Issue for a writer before opening an editor or reading a file.
+    ///
+    /// # Errors
+    /// Returns an error for a malformed reference, unknown Project or archived Project.
+    pub fn writable_issue_target(
+        &self,
+        cwd: &Path,
+        project: Option<&str>,
+        reference: &str,
+    ) -> Result<IssueTarget> {
+        let tx = self.transaction(TransactionBehavior::Deferred)?;
+        let target = IssueTarget::resolve(&tx, cwd, project, reference, &self.root_rules)?;
+        require_writable(&tx, target.project)?;
+        Ok(target)
     }
 
     /// Reads the Issue in the Project selected by the target.
@@ -621,24 +668,9 @@ impl Store {
         actor: impl Into<ActorName<'a>>,
         change: IssueChange,
     ) -> Result<Issue> {
-        self.write_issue(|tx| {
-            require_writable(tx, target.project)?;
-            let issue = target.read(tx)?;
-            change.record(tx, target.project, &issue, actor.into())?;
-            Ok(target.clone())
-        })
-    }
-
-    /// Runs `write` under the write lock and returns the Issue it names, read
-    /// after its events in the same transaction. `write` must not commit: an
-    /// error from it or from the read rolls the whole operation back.
-    fn write_issue(
-        &self,
-        write: impl FnOnce(&Transaction<'_>) -> Result<IssueTarget>,
-    ) -> Result<Issue> {
-        let tx = self.transaction(TransactionBehavior::Immediate)?;
-        let issue = write(&tx)?.read(&tx)?;
-        tx.commit()?;
-        Ok(issue)
+        let tx = self.project_write_transaction(target.project)?;
+        let issue = target.read(&tx)?;
+        change.record(&tx, target.project, &issue, actor.into())?;
+        target.commit(tx)
     }
 }

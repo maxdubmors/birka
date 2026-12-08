@@ -123,7 +123,7 @@ impl Store {
         query.select(&tx, project)
     }
 
-    pub(super) fn selected_project(
+    fn selected_project(
         &self,
         conn: &Connection,
         cwd: &Path,

@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
-    path::Path,
 };
 
 use rusqlite::{Transaction, TransactionBehavior};
@@ -10,10 +9,9 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
-    ActorName, Error, ErrorCode, Label, ProjectOverride, Result, Store,
+    ActorName, Error, ErrorCode, Label, Result, Store,
     event::{Event, EventWriter, StoreTime, name_key},
     label::find_label,
-    project::resolve_project,
 };
 
 mod allocation;
@@ -132,30 +130,29 @@ impl ImportRun<'_> {
 }
 
 impl Store {
-    /// Imports a snapshot or previews its effects in the selected Project.
+    /// Imports into the Project selected before opening the external source.
     ///
     /// # Errors
-    /// Returns an error for a missing Project, invalid snapshot, number conflict or Store failure.
+    /// Returns an error for an archived Project, invalid snapshot, number conflict or Store failure.
     pub fn import<R: Read>(
         &self,
-        cwd: &Path,
-        project: Option<&str>,
+        project: Uuid,
         actor: ActorName<'_>,
         input: impl Into<ImportInput<R>>,
         dry_run: bool,
     ) -> Result<ImportPlan> {
+        {
+            let tx = self.transaction(TransactionBehavior::Deferred)?;
+            crate::project::require_writable(&tx, project)?;
+        }
         let (reader, issue_labels) = match input.into() {
             ImportInput::ProjectLabels(reader) => (reader, false),
             ImportInput::IssueLabels(reader) => (reader, true),
         };
         let mut snapshot = Snapshot::read(reader)?;
-        let tx = self.transaction(TransactionBehavior::Immediate)?;
-        let selected = ProjectOverride::select(project, None);
-        let project = resolve_project(&tx, cwd, selected, &self.root_rules)?.project;
-        project.ensure_writable()?;
         let run = ImportRun {
-            tx,
-            project: project.id,
+            tx: self.project_write_transaction(project)?,
+            project,
             id: Uuid::now_v7(),
         };
         let entries = run.allocate(&snapshot.issues)?;

@@ -567,6 +567,38 @@ fn captured_harness_titles_use_only_the_writers_own_session_files() -> TestResul
 }
 
 #[test]
+fn only_restoring_a_project_can_record_a_pending_display_name() -> TestResult {
+    use crate::{Store, actor::DisplayName};
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    store.init(dir.path(), Some("Local"), "owner")?;
+    let mut actor = Config::read(dir.path(), DirectorySource::Env)
+        .actor
+        .resolve(Some("writer"))?;
+    let snapshot = DisplayName::from_harness("codex", "Review")?;
+    let signing = super::ActorName {
+        snapshot: Some(&snapshot),
+        ..actor.selected.name()
+    };
+    for archived in [false, true, true] {
+        store.set_project_archived("Local", archived, signing)?;
+    }
+    assert_eq!(store.rebuild()?, 2);
+    store.describe_actors(&mut actor)?;
+    assert_eq!(actor.selected.display, None);
+
+    let signing = super::ActorName {
+        snapshot: Some(&snapshot),
+        ..actor.selected.name()
+    };
+    store.set_project_archived("Local", false, signing)?;
+    assert_eq!(store.rebuild()?, 4);
+    store.describe_actors(&mut actor)?;
+    assert_eq!(actor.selected.display.as_ref(), Some(&snapshot));
+    Ok(())
+}
+
+#[test]
 fn display_names_pin_clear_and_normalize_without_changing_the_actor() -> TestResult {
     use crate::{ErrorCode, Store, actor::DisplayName};
     let dir = tempfile::tempdir()?;

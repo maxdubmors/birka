@@ -22,7 +22,11 @@ impl Project {
         })
     }
 
-    pub(crate) fn ensure_writable(&self) -> Result<()> {
+    /// Checks the archive flag in this Project snapshot.
+    ///
+    /// # Errors
+    /// Returns `project_archived` with the command that restores this Project.
+    pub fn ensure_writable(&self) -> Result<()> {
         if self.archived {
             return Err(Error::new(
                 ErrorCode::ProjectArchived,
@@ -44,13 +48,14 @@ impl Project {
 }
 
 /// Rechecks a Project selected before the caller acquired its write lock.
-pub(crate) fn require_writable(tx: &rusqlite::Transaction<'_>, id: Uuid) -> Result<()> {
-    tx.query_row(
+pub(crate) fn require_writable(tx: &rusqlite::Transaction<'_>, id: Uuid) -> Result<Project> {
+    let project = tx.query_row(
         "SELECT id, name, archived FROM projects WHERE id = ?1",
         [id],
         Project::from_row,
-    )?
-    .ensure_writable()
+    )?;
+    project.ensure_writable()?;
+    Ok(project)
 }
 
 #[derive(Clone, Copy, Debug, Serialize, schemars::JsonSchema)]

@@ -51,6 +51,35 @@ fn an_ambiguous_signature_warns_after_the_json_response_is_written() -> TestResu
     let error = sandbox.run(command(BIRKA.as_os_str()).args(["edit", "1", "--title", "Test"]))?;
     assert_eq!(error.status.code(), Some(3));
     assert!(String::from_utf8(error.stderr)?.contains("Using builtin:codex by priority"));
+    let file = sandbox.root().join("unusable-store");
+    std::fs::write(&file, [])?;
+    for args in [
+        &["init", "Demo"][..],
+        &["create", "--title", "Test"],
+        &["edit", "1", "--title", "Test"],
+        &["import", "-"],
+    ] {
+        let output = sandbox.run(
+            command(BIRKA.as_os_str())
+                .env("BIRKA_DATA_DIR", &file)
+                .arg("--json")
+                .args(args),
+        )?;
+        let error = failure(&output, 1, "internal")?;
+        assert!(
+            error
+                .pointer("/data/warning")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.contains("builtin:codex"))
+        );
+    }
+    let unknown = sandbox
+        .run(command(BIRKA.as_os_str()).args(["--json", "project", "rename", "Missing", "New"]))?;
+    assert!(
+        failure(&unknown, 3, "project_not_found")?
+            .pointer("/data/warning")
+            .is_some()
+    );
     Ok(())
 }
 

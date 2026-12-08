@@ -4,18 +4,38 @@ use std::{
     path::Path,
 };
 
-use birka::{ImportSource, terminal_text};
-use birka_core::{Error, ErrorCode, ImportInput, ImportPlan, Result};
+use birka::{ImportArgs, ImportSource, terminal_text};
+use birka_core::{ActorCandidate, Error, ErrorCode, ImportInput, ImportPlan, Result, Store};
 
 mod github;
 mod scratch;
 
-pub(super) struct Input {
-    pub snapshot: ImportInput<Box<dyn BufRead>>,
-    pub warnings: Vec<String>,
+struct Input {
+    snapshot: ImportInput<Box<dyn BufRead>>,
+    warnings: Vec<String>,
 }
 
-pub(super) fn read(input: &Path, from: Option<ImportSource>, actor: &str) -> Result<Input> {
+pub(super) fn run(
+    store: &Store,
+    cwd: &Path,
+    project: Option<&str>,
+    actor: Result<ActorCandidate>,
+    args: &ImportArgs,
+) -> Result<ImportPlan> {
+    let project = store.writable_project(cwd, project)?;
+    let mut actor = actor?;
+    let input = read(&args.input, args.from, &actor.actor)?;
+    let signature = if args.dry_run {
+        actor.name()
+    } else {
+        actor.signature()
+    };
+    let mut plan = store.import(project, signature, input.snapshot, args.dry_run)?;
+    plan.warnings.extend(input.warnings);
+    Ok(plan)
+}
+
+fn read(input: &Path, from: Option<ImportSource>, actor: &str) -> Result<Input> {
     match from {
         // A repository declares its Label vocabulary like a snapshot file.
         Some(ImportSource::Github) => Ok(Input {

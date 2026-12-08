@@ -13,9 +13,8 @@ use proptest_state_machine::ReferenceStateMachine;
 use uuid::Uuid;
 
 use crate::{
-    AssigneeChange, ClaimTarget, CloseReason, ErrorCode, ExternalRef, Issue, IssueChange,
-    IssueEdit, Label, LabelChanges, LabelEdit, ListQuery, MoveTo, ParentChange, Project,
-    RelationEdit, Store,
+    AssigneeChange, CloseReason, ErrorCode, ExternalRef, Issue, IssueChange, IssueEdit, Label,
+    LabelChanges, LabelEdit, ListQuery, MoveTo, ParentChange, Project, RelationEdit, Store,
     event::{Event, IssueEdited},
 };
 
@@ -756,7 +755,12 @@ fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate:
             });
             let input = serde_json::to_vec(&json)?;
             return store
-                .import(cwd, None, actor.into(), input.as_slice(), false)
+                .import(
+                    store.project(cwd, None)?,
+                    actor.into(),
+                    input.as_slice(),
+                    false,
+                )
                 .map(drop);
         }
         Event::ProjectCreated { name } => return store.init(cwd, Some(name), actor).map(drop),
@@ -816,13 +820,13 @@ fn run_step(store: &mut Store, cwd: &Path, step: &Step, model: &Model) -> crate:
             ..IssueEdit::default()
         })),
         Event::IssueClaimed { .. } => {
-            let reference = step.number.to_string();
-            let target = if step.claim_next {
-                ClaimTarget::Next(reference.parse()?)
-            } else {
-                ClaimTarget::Issue(&reference)
-            };
-            return store.claim(cwd, None, target, actor.into()).map(drop);
+            if step.claim_next {
+                let map = step.number.to_string().parse()?;
+                return store
+                    .claim_next(store.project(cwd, None)?, map, actor.into())
+                    .map(drop);
+            }
+            IssueChange::Claim
         }
         Event::AssigneeChanged { assignee, .. } => edit_assignee(
             assignee

@@ -1,16 +1,8 @@
-use std::path::Path;
-
 use rusqlite::Transaction;
 use uuid::Uuid;
 
 use super::{Issue, IssueFields, IssueKey, IssueSelector, IssueTarget, ListQuery};
-use crate::{ActorName, Error, ErrorCode, Result, Store, event::Event, project::require_writable};
-
-#[derive(Clone)]
-pub enum ClaimTarget<'a> {
-    Issue(&'a str),
-    Next(IssueSelector),
-}
+use crate::{ActorName, Error, ErrorCode, Result, Store, event::Event};
 
 #[derive(Debug, Clone, Default)]
 pub enum AssigneeChange {
@@ -50,63 +42,31 @@ impl AssigneeChange {
     }
 }
 
-fn claim_conflict(issue: &IssueFields) -> Error {
-    let mut error = Error::new(
-        ErrorCode::ClaimConflict,
-        "The Issue is closed or already assigned.",
-    )
-    .with_hint("Read its current assignment with birka view <number>.");
-    error.data.insert("state".into(), issue.state.into());
-    error
-        .data
-        .insert("assignee".into(), issue.assignee.clone().into());
-    error
-        .data
-        .insert("claimed_at".into(), issue.claimed_at.clone().into());
-    error
-}
-
 impl Store {
-    /// Claims a named Issue or the first Issue in a map's Frontier for the current Actor.
+    /// Selects and claims the first Issue in a map's Frontier under the same write lock.
     ///
     /// # Errors
     /// Returns an error for an invalid reference, missing Issue, empty Frontier, Claim conflict or Store failure.
-    pub fn claim(
+    pub fn claim_next(
         &mut self,
-        cwd: &Path,
-        project: Option<&str>,
-        target: ClaimTarget<'_>,
+        project: Uuid,
+        map: IssueSelector,
         actor: ActorName<'_>,
     ) -> Result<Issue> {
-        // The write lock covers selection and assignment.
-        self.write_issue(|tx| {
-            let (project, id) = match target {
-                ClaimTarget::Issue(reference) => {
-                    let target =
-                        IssueTarget::resolve(tx, cwd, project, reference, &self.root_rules)?;
-                    require_writable(tx, target.project)?;
-                    let issue = target.read(tx)?;
-                    if issue.close_reason.is_some() || issue.assignee.is_some() {
-                        return Err(claim_conflict(&issue));
-                    }
-                    (target.project, issue.id)
-                }
-                ClaimTarget::Next(map) => {
-                    let project = self.selected_project(tx, cwd, project)?;
-                    require_writable(tx, project)?;
-                    let frontier = ListQuery::frontier(map).select(tx, project)?;
-                    let issue = frontier.into_iter().next().ok_or_else(|| {
-                        Error::new(ErrorCode::FrontierEmpty, "The map's Frontier is empty.")
-                            .with_hint("Run birka view <map> --json to inspect its children.")
-                    })?;
-                    (project, issue.fields.id)
-                }
-            };
-            Event::IssueClaimed { id }.record(tx, project, actor)?;
-            Ok(IssueTarget {
-                project,
-                key: IssueKey::Id(id),
-            })
-        })
+        let tx = self.project_write_transaction(project)?;
+        let issue = ListQuery::frontier(map)
+            .select(&tx, project)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                Error::new(ErrorCode::FrontierEmpty, "The map's Frontier is empty.")
+                    .with_hint("Run birka view <map> --json to inspect its children.")
+            })?;
+        issue.fields.record_claim(&tx, project, actor)?;
+        IssueTarget {
+            project,
+            key: IssueKey::Id(issue.fields.id),
+        }
+        .commit(tx)
     }
 }

@@ -59,7 +59,7 @@ pub(crate) fn unbind_directory(path: &Path) -> Result<(PathBuf, bool)> {
 
 fn invalid_unbind_path() -> Error {
     Error::new(ErrorCode::Invalid, "Cannot resolve the binding path.")
-        .with_hint("Pass a directory or a binding shown by birka project list.")
+        .with_hint("Pass a directory or a binding shown by birka project list --all.")
 }
 
 impl Binding {

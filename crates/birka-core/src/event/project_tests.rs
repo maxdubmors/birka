@@ -17,6 +17,44 @@ use super::Event;
 use crate::{ErrorCode, Store};
 
 #[test]
+fn archived_write_hints_restore_the_named_project() -> Result<(), Box<dyn Error>> {
+    for (name, command) in [
+        ("Demo", "birka project unarchive Demo"),
+        ("-work", "birka project unarchive -- -work"),
+    ] {
+        let sandbox = Sandbox::new()?;
+        let cwd = sandbox.root().join("project");
+        let mut store = Store::open(&sandbox.root().join("data"))?;
+        store.init(&cwd, Some("Initial"), "owner")?;
+        let project = store.rename_project("Initial", name, "owner")?;
+        store.set_project_archived(name, true, "owner")?;
+        let occupied = store
+            .available_project_name(&cwd, Some(name))
+            .err()
+            .ok_or("archived name available")?;
+        assert_eq!(occupied.code, ErrorCode::Invalid);
+        assert_eq!(
+            occupied.hint,
+            Some(format!("Run {command} or choose another name."))
+        );
+        for result in [
+            store.check_rename("Initial", name),
+            store.check_rename(name, "New"),
+            store.writable_issue_target(&cwd, None, "1").map(drop),
+            store.writable_project(&cwd, None).map(drop),
+            store
+                .create(project.id, "writer", "Blocked".into(), String::new())
+                .map(drop),
+        ] {
+            let error = result.err().ok_or("archived write allowed")?;
+            assert_eq!(error.code, ErrorCode::ProjectArchived);
+            assert_eq!(error.hint, Some(format!("Run {command} to allow writes.")));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn rejected_init_preserves_projects_bindings_and_the_event_log() -> Result<(), Box<dyn Error>> {
     let sandbox = Sandbox::new()?;
     let bound = sandbox.root().join("project");

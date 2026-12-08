@@ -471,7 +471,7 @@ fn panel_activity_interleaves_comments_and_records_the_revision_of_each_content_
 }
 
 fn edit_and_discuss_release(store: &mut Store, cwd: &Path) -> Result<()> {
-    use crate::{ClaimTarget, CloseReason, IssueChange, IssueEdit, Label, LabelChanges};
+    use crate::{CloseReason, IssueChange, IssueEdit, Label, LabelChanges};
     let project = store.init(cwd, Some("Demo"), "owner")?.id;
     store.create_label(
         project,
@@ -519,7 +519,7 @@ fn edit_and_discuss_release(store: &mut Store, cwd: &Path) -> Result<()> {
             ..IssueEdit::default()
         })),
     )?;
-    store.claim(cwd, None, ClaimTarget::Issue("1"), "builder".into())?;
+    store.change_issue(&target, "builder", IssueChange::Claim)?;
     store.change_issue(
         &target,
         "owner",

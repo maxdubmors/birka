@@ -131,6 +131,97 @@ fn project_list_includes_every_binding_and_projects_without_bindings() -> TestRe
 }
 
 #[test]
+fn archived_projects_reject_external_input_before_opening_an_editor_or_import_source() -> TestResult
+{
+    let sandbox = Sandbox::new()?;
+    let cwd = sandbox.root().join("project");
+    for args in [
+        &["init", "Demo"][..],
+        &["create", "--title", "One"],
+        &["project", "archive", "Demo"],
+    ] {
+        success(&run(&sandbox, &cwd, args)?)?;
+    }
+    for args in [
+        &["create", "--title", "Blocked", "--editor"][..],
+        &["edit", "Demo#1", "--editor"],
+        &["comment", "1", "--editor"],
+        &["import", "--from", "github", "owner/repo"],
+        &["import", "missing.json"],
+        &["project", "bind", "Demo", "absent"],
+        &["project", "rename", "Demo", "bad#name"],
+    ] {
+        let output = sandbox.run(
+            sandbox
+                .command(&*BIRKA)
+                .current_dir(&cwd)
+                .env("EDITOR", "/usr/bin/false")
+                .env("PATH", sandbox.root())
+                .arg("--json")
+                .args(args),
+        )?;
+        failure(&output, 15, "project_archived")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_archived_name_is_occupied_even_without_an_actor() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let cwd = sandbox.root().join("project");
+    success(&run(&sandbox, &cwd, &["init"])?)?;
+    success(&run(&sandbox, &cwd, &["project", "archive", "project"])?)?;
+    for args in [&["init"][..], &["init", "Project"]] {
+        let output = sandbox.run(
+            sandbox
+                .command(&*BIRKA)
+                .current_dir(&cwd)
+                .env_remove("BIRKA_ACTOR")
+                .env_remove("USER")
+                .arg("--json")
+                .args(args),
+        )?;
+        let error = failure(&output, 7, "invalid")?;
+        assert!(common::text(&error, "hint")?.contains("birka project unarchive project"));
+    }
+    Ok(())
+}
+
+#[test]
+fn archive_commands_only_need_an_actor_for_an_actual_transition() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let cwd = sandbox.root().join("project");
+    let anonymous = |verb: &str, name: &str| {
+        sandbox.run(
+            sandbox
+                .command(&*BIRKA)
+                .current_dir(&cwd)
+                .env_remove("BIRKA_ACTOR")
+                .env_remove("USER")
+                .args(["--json", "project", verb, name]),
+        )
+    };
+    success(&run(&sandbox, &cwd, &["init", "Demo"])?)?;
+    for (noop, transition, archived) in [
+        ("unarchive", "archive", false),
+        ("archive", "unarchive", true),
+    ] {
+        assert_eq!(
+            success(&anonymous(noop, "Demo")?)?.get("archived"),
+            Some(&json!(archived))
+        );
+        failure(&anonymous(transition, "Missing")?, 3, "project_not_found")?;
+        failure(&anonymous(transition, "Demo")?, 2, "usage")?;
+        success(&run(&sandbox, &cwd, &["project", transition, "Demo"])?)?;
+    }
+    assert_eq!(
+        success(&run(&sandbox, &cwd, &["store", "rebuild"])?)?,
+        json!({"events_replayed": 3})
+    );
+    Ok(())
+}
+
+#[test]
 fn an_archived_project_keeps_its_claim_and_rejects_writes_even_when_they_would_be_noops()
 -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -169,6 +260,16 @@ fn an_archived_project_keeps_its_claim_and_rejects_writes_even_when_they_would_b
         &["whoami", "--clear-display-name"],
     ] {
         let error = failure(&command(args)?, 15, "project_archived")?;
+        let anonymous = sandbox.run(
+            sandbox
+                .command(&*BIRKA)
+                .current_dir(&cwd)
+                .env_remove("BIRKA_ACTOR")
+                .env_remove("USER")
+                .arg("--json")
+                .args(args),
+        )?;
+        failure(&anonymous, 15, "project_archived")?;
         assert!(
             common::text(&error, "hint")?.contains("birka project unarchive Demo"),
             "{args:?}"
@@ -438,10 +539,19 @@ fn an_ambiguous_former_checkout_requires_its_listed_binding() -> TestResult {
     success(&run(&sandbox, &root, &["init", "Dir"])?)?;
     sandbox.git(&root, &["init", "-q"])?;
     success(&run(&sandbox, &root, &["init", "Git"])?)?;
+    for name in ["Dir", "Git"] {
+        success(&run(&sandbox, &root, &["project", "archive", name])?)?;
+    }
     fs::rename(&root, &moved)?;
     let unbind = |path| run(&sandbox, &moved, &["project", "unbind", path]);
     let error = failure(&unbind("../project")?, 7, "invalid")?;
-    assert!(common::text(&error, "hint")?.contains("birka project list"));
+    assert!(common::text(&error, "hint")?.contains("birka project list --all"));
+    assert_eq!(
+        success(&run(&sandbox, &moved, &["project", "list"])?)?,
+        json!([])
+    );
+    let listing = success(&run(&sandbox, &moved, &["project", "list", "--all"])?)?;
+    assert_eq!(listing.pointer("/1/bindings/0/path"), Some(&json!(".")));
     let git = success(&unbind("../project/.git:.")?)?;
     assert_eq!(git.get("path"), Some(&json!(".")));
     let dir = success(&unbind("../project")?)?;

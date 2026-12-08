@@ -17,16 +17,14 @@ use super::{
 
 const SIGKILL: i32 = 9;
 
-#[test]
-fn archive_transitions_serialize_with_writers_and_retries() -> TestResult {
-    let sandbox = setup()?;
+fn race_archive_transitions(sandbox: &Sandbox, rng: &mut Rng) -> TestResult {
     // Both orderings of the competing create are legal. Its reply must agree
     // with its position relative to the single transition in the journal.
     for (archived, verb, kind) in [
         (true, "archive", "project_archived"),
         (false, "unarchive", "project_unarchived"),
     ] {
-        let before = success(&run(&sandbox, &["history", "--since", "0"])?)?;
+        let before = success(&run(sandbox, &["history", "--since", "0"])?)?;
         let cursor = before
             .as_array()
             .and_then(|rows| rows.last())
@@ -34,32 +32,26 @@ fn archive_transitions_serialize_with_writers_and_retries() -> TestResult {
             .and_then(Value::as_i64)
             .ok_or("missing cursor")?
             .to_string();
-        let results = race(
-            &sandbox,
-            &[
-                &["project", verb, "Demo"],
-                &["project", verb, "Demo"],
-                &["create", "--title", "Concurrent"],
-            ],
-        )?;
-        let [first, retry, create] = results.as_slice() else {
-            return Err("missing CLI reply".into());
-        };
-        for result in [first, retry] {
-            assert_eq!(success(result)?.get("archived"), Some(&json!(archived)));
-        }
-        let expected = if create.status.success() {
-            success(create)?;
-            if archived {
-                vec!["issue_created", kind]
+        let toggle = &["project", verb, "Demo"][..];
+        let create = &["create", "--title", "Concurrent"][..];
+        let mut commands = [toggle, toggle, create];
+        rng.shuffle(&mut commands);
+        let mut expected = vec![kind];
+        for (command, result) in commands.iter().zip(race(sandbox, &commands)?) {
+            if *command == toggle {
+                assert_eq!(success(&result)?.get("archived"), Some(&json!(archived)));
+            } else if result.status.success() {
+                assert_eq!(text(&success(&result)?, "title")?, "Concurrent");
+                if archived {
+                    expected.insert(0, "issue_created");
+                } else {
+                    expected.push("issue_created");
+                }
             } else {
-                vec![kind, "issue_created"]
+                failure(&result, 15, "project_archived")?;
             }
-        } else {
-            failure(create, 15, "project_archived")?;
-            vec![kind]
-        };
-        let history = success(&run(&sandbox, &["history", "--since", &cursor])?)?;
+        }
+        let history = success(&run(sandbox, &["history", "--since", &cursor])?)?;
         let kinds = history
             .as_array()
             .ok_or("missing history")?
@@ -68,7 +60,7 @@ fn archive_transitions_serialize_with_writers_and_retries() -> TestResult {
             .collect::<Result<Vec<_>, _>>()?;
         assert_eq!(kinds, expected);
     }
-    check_integrity(&sandbox)
+    check_integrity(sandbox)
 }
 
 #[test]
@@ -135,7 +127,7 @@ fn check_writer_history(sandbox: &Sandbox, seed: u64, revisions: u64) -> TestRes
         success(&run(sandbox, &["view", "1"])?)? == observed,
         "replay changed the Issue"
     );
-    Ok(())
+    race_archive_transitions(sandbox, &mut rng)
 }
 
 /// When the parent sends `SIGKILL` to a writer whose reply nobody drains.

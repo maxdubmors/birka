@@ -39,7 +39,7 @@ pub enum StoreRevision {
 pub struct Snapshot<T> {
     pub seq: i64,
     pub project: Option<String>,
-    pub archived: bool,
+    archived: bool,
     #[serde(flatten)]
     pub view: T,
 }

@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use super::edit_assignee;
 use crate::{
-    ActorName, AssigneeChange, ClaimTarget, CloseReason, ErrorCode, HistoryQuery, IssueChange,
-    ListQuery, ParentChange, RelationEdit, Store,
+    ActorName, AssigneeChange, CloseReason, ErrorCode, HistoryQuery, IssueChange, ListQuery,
+    ParentChange, RelationEdit, Store,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -22,16 +22,12 @@ fn frontier(
     Ok(issues.into_iter().map(|i| i.fields.id).collect())
 }
 
-fn next(map: &str) -> crate::Result<ClaimTarget<'static>> {
-    Ok(ClaimTarget::Next(map.parse()?))
-}
-
 #[test]
 fn a_map_must_be_local_but_a_named_claim_can_select_another_project() -> TestResult {
     let sandbox = Sandbox::new()?;
     let cwd = sandbox.root().join("project");
     let mut store = Store::open(&sandbox.root().join("data"))?;
-    store.init(&cwd, Some("Local"), "owner")?;
+    let local = store.init(&cwd, Some("Local"), "owner")?;
     let other = store.init(&sandbox.root().join("home"), Some("Other"), "owner")?;
     let map = store.create(other.id, "owner", "Map".into(), String::new())?;
     let child = store.create_with(
@@ -67,7 +63,7 @@ fn a_map_must_be_local_but_a_named_claim_can_select_another_project() -> TestRes
         );
         assert_eq!(
             store
-                .claim(&cwd, None, next(reference)?, actor)
+                .claim_next(local.id, reference.parse()?, actor)
                 .err()
                 .map(|e| e.code),
             Some(ErrorCode::Invalid)
@@ -77,7 +73,7 @@ fn a_map_must_be_local_but_a_named_claim_can_select_another_project() -> TestRes
             [child.id]
         );
     }
-    let claimed = store.claim(&cwd, Some("Other"), next("1")?, actor)?;
+    let claimed = store.claim_next(other.id, "1".parse()?, actor)?;
     assert_eq!(claimed.id, child.id);
     assert_eq!(claimed.body, "Body");
     assert_eq!(
@@ -86,20 +82,24 @@ fn a_map_must_be_local_but_a_named_claim_can_select_another_project() -> TestRes
     );
     assert_eq!(
         store
-            .claim(&cwd, Some("Other"), next("1")?, actor)
+            .claim_next(other.id, "1".parse()?, actor)
             .err()
             .map(|e| e.code),
         Some(ErrorCode::FrontierEmpty)
     );
     assert_eq!(
         store
-            .claim(&cwd, None, ClaimTarget::Issue("Other#3"), actor)?
+            .change_issue(
+                &store.issue_target(&cwd, None, "Other#3")?,
+                actor,
+                IssueChange::Claim
+            )?
             .id,
         blocked.id
     );
     assert_eq!(
         store
-            .claim(&cwd, None, next("1")?, actor)
+            .claim_next(local.id, "1".parse()?, actor)
             .err()
             .map(|e| e.code),
         Some(ErrorCode::NotFound)
@@ -116,7 +116,7 @@ fn assignments_replay_with_the_recorded_time_and_actor() -> TestResult {
     let original = store.create(project.id, "owner", "Gate".into(), String::new())?;
     let target = store.issue_target(&cwd, None, "1")?;
     let actor = ActorName::stored("lab/session-0123456789", Some(4));
-    let claimed = store.claim(&cwd, None, ClaimTarget::Issue("1"), actor)?;
+    let claimed = store.change_issue(&target, actor, IssueChange::Claim)?;
     let at = claimed.claimed_at.as_deref().ok_or("missing Claim time")?;
     assert_eq!(claimed.updated_at, at);
     assert_eq!(claimed.assignee.as_deref(), Some("lab/session-0123456789"));
@@ -126,7 +126,7 @@ fn assignments_replay_with_the_recorded_time_and_actor() -> TestResult {
     );
     assert_eq!(claimed.revision, 1);
     let conflict = store
-        .claim(&cwd, None, ClaimTarget::Issue("1"), actor)
+        .change_issue(&target, actor, IssueChange::Claim)
         .err()
         .ok_or("repeated Claim succeeded")?;
     assert_eq!(conflict.code, ErrorCode::ClaimConflict);
@@ -171,7 +171,7 @@ fn assignments_replay_with_the_recorded_time_and_actor() -> TestResult {
         },
     )?;
     let conflict = store
-        .claim(&cwd, None, ClaimTarget::Issue("1"), actor)
+        .change_issue(&target, actor, IssueChange::Claim)
         .err()
         .ok_or("closed Issue claimed")?;
     assert_eq!(conflict.code, ErrorCode::ClaimConflict);
@@ -233,7 +233,7 @@ fn claim_next_takes_the_frontier_in_position_order() -> TestResult {
     let second = child("Second")?.id;
     assert_eq!(frontier(&store, &cwd, None, "1")?, [first, second]);
     for expected in [first, second] {
-        let claimed = store.claim(&cwd, None, next("1")?, "worker".into())?;
+        let claimed = store.claim_next(project.id, "1".parse()?, "worker".into())?;
         assert_eq!(claimed.id, expected);
     }
     Ok(())

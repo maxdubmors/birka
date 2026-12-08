@@ -47,9 +47,9 @@ pub use event::{CloseReason, ExternalRef, Label, LabelChanges};
 pub use history::{HistoryEvent, HistoryKind, HistoryQuery};
 pub use import::{ImportInput, ImportPlan};
 pub use issue::{
-    AssigneeChange, AssigneeFilter, Blocker, ChildIssue, ClaimTarget, Comment, Issue, IssueChange,
-    IssueEdit, IssueFields, IssueRef, IssueSelector, IssueTarget, LabelFilter, ListFilters,
-    ListQuery, ListState, ListedIssue, MoveTo, ParentChange, RelationEdit,
+    AssigneeChange, AssigneeFilter, Blocker, ChildIssue, Comment, Issue, IssueChange, IssueEdit,
+    IssueFields, IssueRef, IssueSelector, IssueTarget, LabelFilter, ListFilters, ListQuery,
+    ListState, ListedIssue, MoveTo, ParentChange, RelationEdit,
 };
 pub use project::{CurrentProject, Project, ProjectOverride, ProjectSource, ProjectWithBindings};
 pub use rusqlite::version as sqlite_version;

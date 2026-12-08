@@ -98,16 +98,7 @@ pub enum Command {
     /// Show an Issue's history or read the event feed after a cursor.
     History(HistoryArgs),
     /// Import a JSON snapshot, a local .scratch directory or GitHub Issues into the selected Project.
-    Import {
-        /// Convert this source to a version 1 snapshot before importing.
-        #[arg(long, value_enum)]
-        from: Option<ImportSource>,
-        /// Show what would be imported.
-        #[arg(long)]
-        dry_run: bool,
-        /// Snapshot path, - for standard input, the directory for --from scratch, or OWNER/REPO for --from github.
-        input: PathBuf,
-    },
+    Import(ImportArgs),
     /// Inspect and maintain the Store.
     #[command(subcommand)]
     Store(StoreCommand),
@@ -117,6 +108,18 @@ pub enum Command {
 pub enum ImportSource {
     Github,
     Scratch,
+}
+
+#[derive(Args)]
+pub struct ImportArgs {
+    /// Convert this source to a version 1 snapshot before importing.
+    #[arg(long, value_enum)]
+    pub from: Option<ImportSource>,
+    /// Show what would be imported.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Snapshot path, - for standard input, the directory for --from scratch, or OWNER/REPO for --from github.
+    pub input: PathBuf,
 }
 
 #[derive(Args)]

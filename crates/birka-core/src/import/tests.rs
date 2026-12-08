@@ -28,9 +28,12 @@ impl Fixture {
 
     fn import(&self, document: &Value, dry_run: bool) -> crate::Result<Value> {
         let json = serde_json::to_vec(document)?;
-        let plan =
-            self.store
-                .import(&self.cwd, None, "operator".into(), json.as_slice(), dry_run)?;
+        let plan = self.store.import(
+            self.store.project(&self.cwd, None)?,
+            "operator".into(),
+            json.as_slice(),
+            dry_run,
+        )?;
         Ok(serde_json::to_value(plan)?)
     }
 
@@ -57,6 +60,33 @@ fn issue(reference: &str, fields: Value) -> Value {
 
 fn snapshot(labels: &[Value], issues: &[Value]) -> Value {
     json!({"version": 1, "source": "tracker", "labels": labels, "issues": issues})
+}
+
+#[test]
+fn import_rechecks_the_selected_project_after_a_binding_changes() -> TestResult {
+    let mut f = Fixture::new()?;
+    let target = f.store.writable_project(&f.cwd, None)?;
+    f.store.unbind(&f.cwd)?;
+    f.store.init(&f.cwd, Some("Other"), "owner")?;
+    f.store.set_project_archived("Demo", true, "owner")?;
+    let input = serde_json::to_vec(&snapshot(&[], &[issue("original", json!({}))]))?;
+    for (bytes, dry_run) in [
+        (input.as_slice(), true),
+        (b"invalid JSON".as_slice(), false),
+    ] {
+        let error = f
+            .store
+            .import(target, "operator".into(), bytes, dry_run)
+            .err()
+            .ok_or("import into archived Project succeeded")?;
+        assert_eq!(error.code, crate::ErrorCode::ProjectArchived);
+    }
+    f.store.set_project_archived("Demo", false, "owner")?;
+    f.store
+        .import(target, "operator".into(), input.as_slice(), false)?;
+    assert_eq!(f.store.view(&f.cwd, None, "Demo#1")?.title, "original");
+    assert_eq!(f.history()?.len(), 1);
+    Ok(())
 }
 
 #[test]
@@ -415,8 +445,7 @@ fn identity_is_scoped_to_the_project_and_ambiguous_matches_are_invalid() -> Test
         ],
     );
     f.store.import(
-        &f.cwd,
-        Some("Other"),
+        other,
         "operator".into(),
         serde_json::to_vec(&doc)?.as_slice(),
         false,
@@ -478,8 +507,7 @@ fn issue_derived_labels_follow_only_new_issues_in_the_transaction() -> TestResul
     let bytes = serde_json::to_vec(&doc)?;
     let import = || {
         f.store.import(
-            &f.cwd,
-            None,
+            f.store.project(&f.cwd, None)?,
             "operator".into(),
             crate::ImportInput::IssueLabels(bytes.as_slice()),
             false,

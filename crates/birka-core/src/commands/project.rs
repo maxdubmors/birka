@@ -27,6 +27,30 @@ fn valid_name(name: &str, hint: &str) -> Result<String> {
     Ok(name)
 }
 
+fn available_name(tx: &Transaction<'_>, cwd: &Path, name: Option<&str>) -> Result<String> {
+    let name = valid_name(
+        name.or_else(|| cwd.file_name()?.to_str())
+            .unwrap_or_default(),
+        "Pass a valid name: birka init <name>.",
+    )?;
+    if let Some(existing) = named_project(tx, &name)? {
+        let hint = if existing.archived {
+            format!(
+                "Run {} or choose another name.",
+                existing.unarchive_command()
+            )
+        } else {
+            "Use birka project bind to bind an existing Project.".into()
+        };
+        return Err(Error::new(
+            ErrorCode::Invalid,
+            format!("Project '{name}' already exists."),
+        )
+        .with_hint(hint));
+    }
+    Ok(name)
+}
+
 fn bind_to(tx: &Transaction<'_>, binding: &Binding, project: Uuid) -> Result<()> {
     let [repo, path] = binding.key();
     let owner: Option<Uuid> = tx
@@ -59,6 +83,30 @@ fn previous_name(event: Event) -> Option<String> {
         Event::ProjectRenamed { old_name, .. } => Some(old_name),
         _ => None,
     }
+}
+
+fn rename_input(tx: &Transaction<'_>, old: &str, new: &str) -> Result<(Project, String)> {
+    let source = named_project(tx, old)?;
+    if let Some(project) = &source {
+        project.ensure_writable()?;
+    }
+    let name = valid_name(
+        new,
+        "Pass a valid new name to birka project rename <old> <new>.",
+    )?;
+    if let Some(project) = source {
+        return Ok((project, name));
+    }
+    // A retry succeeds only for the Project whose last rename used this source.
+    let project = named_project(tx, &name)?.ok_or_else(|| unknown_project(old))?;
+    if project.name != name
+        || !event::latest(tx, project.id, previous_name)?
+            .is_some_and(|previous| previous.eq_ignore_ascii_case(&normalize_name(old)))
+    {
+        return Err(unknown_project(old));
+    }
+    project.ensure_writable()?;
+    Ok((project, name))
 }
 
 impl Store {
@@ -108,6 +156,16 @@ impl Store {
         Ok(projects)
     }
 
+    /// Checks the explicitly requested or directory-derived name before signing a new Project.
+    ///
+    /// # Errors
+    /// Returns an error when the name is invalid or occupied, or the directory is inaccessible.
+    pub fn available_project_name(&self, cwd: &Path, name: Option<&str>) -> Result<String> {
+        let cwd = canonical_directory(cwd)?;
+        let tx = self.transaction(TransactionBehavior::Deferred)?;
+        available_name(&tx, &cwd, name)
+    }
+
     /// Creates a Project and binds it to the directory.
     ///
     /// # Errors
@@ -120,27 +178,8 @@ impl Store {
     ) -> Result<Project> {
         let cwd = canonical_directory(cwd)?;
         let binding = Binding::from_directory(&cwd, &self.root_rules)?;
-        let name = valid_name(
-            name.or_else(|| cwd.file_name()?.to_str())
-                .unwrap_or_default(),
-            "Pass a valid name: birka init <name>.",
-        )?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
-        if let Some(existing) = named_project(&tx, &name)? {
-            let hint = if existing.archived {
-                format!(
-                    "Run {} or choose another name.",
-                    existing.unarchive_command()
-                )
-            } else {
-                "Use birka project bind to bind an existing Project.".into()
-            };
-            return Err(Error::new(
-                ErrorCode::Invalid,
-                format!("Project '{name}' already exists."),
-            )
-            .with_hint(hint));
-        }
+        let name = available_name(&tx, &cwd, name)?;
         let id = Uuid::now_v7();
         Event::ProjectCreated { name: name.clone() }.record(&tx, id, actor)?;
         bind_to(&tx, &binding, id)?;
@@ -157,10 +196,10 @@ impl Store {
     /// # Errors
     /// Returns an error for an unknown Project, inaccessible path or occupied binding.
     pub fn bind(&mut self, name: &str, path: &Path) -> Result<Project> {
+        let id = self.writable_project(path, Some(name))?;
         let binding = Binding::from_directory(&canonical_directory(path)?, &self.root_rules)?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
-        let project = project_by_name(&tx, name)?;
-        project.ensure_writable()?;
+        let project = crate::project::require_writable(&tx, id)?;
         bind_to(&tx, &binding, project.id)?;
         tx.commit()?;
         Ok(project)
@@ -187,7 +226,7 @@ impl Store {
                             "Several bindings match this former checkout path.",
                         )
                         .with_hint(
-                            "Pass the repository key and subtree as shown by birka project list.",
+                            "Pass the repository key and subtree as shown by birka project list --all.",
                         ));
                     }
                     matched = Some(candidate);
@@ -203,6 +242,15 @@ impl Store {
         Ok(binding)
     }
 
+    /// Checks that the source Project is writable, including a retry after its rename.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown or archived Project, or an invalid new name.
+    pub fn check_rename(&self, old: &str, new: &str) -> Result<()> {
+        let tx = self.transaction(TransactionBehavior::Deferred)?;
+        rename_input(&tx, old, new).map(drop)
+    }
+
     /// Records a new display name, preserving the Project's identity.
     ///
     /// # Errors
@@ -213,28 +261,8 @@ impl Store {
         new: &str,
         actor: impl Into<crate::ActorName<'a>>,
     ) -> Result<Project> {
-        let name = valid_name(
-            new,
-            "Pass a valid new name to birka project rename <old> <new>.",
-        )?;
         let tx = self.transaction(TransactionBehavior::Immediate)?;
-        let Some(project) = named_project(&tx, old)? else {
-            // A retry after a committed rename must not accidentally succeed for
-            // an unrelated Project which happens to have the requested new name.
-            let retried = match named_project(&tx, &name)? {
-                Some(project) if project.name == name => {
-                    event::latest(&tx, project.id, previous_name)?
-                        // SQLite's NOCASE folds only ASCII, like the comparison here.
-                        .is_some_and(|previous| previous.eq_ignore_ascii_case(&normalize_name(old)))
-                        .then_some(project)
-                }
-                _ => None,
-            };
-            let project = retried.ok_or_else(|| unknown_project(old))?;
-            project.ensure_writable()?;
-            return Ok(project);
-        };
-        project.ensure_writable()?;
+        let (project, name) = rename_input(&tx, old, new)?;
         if project.name == name {
             return Ok(project);
         }
@@ -303,5 +331,18 @@ impl Store {
             .current_project(cwd, ProjectOverride::select(name, None))?
             .project
             .id)
+    }
+
+    /// Selects the Project before a writer reads external input. The write
+    /// transaction checks the same Project again after the input is available.
+    ///
+    /// # Errors
+    /// Returns an error if the Project cannot be selected or is archived.
+    pub fn writable_project(&self, cwd: &Path, name: Option<&str>) -> Result<Uuid> {
+        let project = self
+            .current_project(cwd, ProjectOverride::select(name, None))?
+            .project;
+        project.ensure_writable()?;
+        Ok(project.id)
     }
 }

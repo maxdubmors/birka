@@ -19,10 +19,10 @@ use birka::{
     StoreCommand, WhoamiArgs, report, terminal_text,
 };
 use birka_core::{
-    ActorCandidate, ActorName, ActorResolution, AssigneeChange, Binding, ClaimTarget, Comment,
-    Error, ErrorCode, ExternalRef, Issue, IssueChange, IssueEdit, IssueFields, Label, LabelChanges,
-    LabelEdit, ListQuery, ParentChange, Project, ProjectOverride, ProjectSource, RelationEdit,
-    Result, Store, config::Config,
+    ActorCandidate, ActorResolution, AssigneeChange, Binding, Comment, Error, ErrorCode,
+    ExternalRef, Issue, IssueChange, IssueEdit, IssueFields, Label, LabelChanges, LabelEdit,
+    ListQuery, ParentChange, Project, ProjectOverride, ProjectSource, RelationEdit, Result, Store,
+    config::Config,
 };
 use clap::Parser;
 
@@ -34,10 +34,11 @@ fn create_issue(
     store: &mut Store,
     cwd: &Path,
     project: Option<&str>,
-    actor: ActorName<'_>,
+    actor: Result<ActorCandidate>,
     args: CreateArgs,
 ) -> Result<Issue> {
-    let project = store.project(cwd, project)?;
+    let project = store.writable_project(cwd, project)?;
+    let mut actor = actor?;
     let body = body::read_new(args.body)?;
     let relations = RelationEdit {
         parent: args.parent.map_or(ParentChange::Keep, ParentChange::Set),
@@ -45,29 +46,44 @@ fn create_issue(
         add_refs: args.refs,
         ..RelationEdit::default()
     };
-    store.create_with(project, actor, args.title, body, &args.labels, &relations)
+    store.create_with(
+        project,
+        actor.signature(),
+        args.title,
+        body,
+        &args.labels,
+        &relations,
+    )
 }
 
 fn change_issue(
     store: &mut Store,
     cwd: &Path,
     project: Option<&str>,
-    actor: ActorName<'_>,
+    actor: Result<ActorCandidate>,
     command: ChangeCommand,
 ) -> Result<Issue> {
-    let resolve = |reference: &str| store.issue_target(cwd, project, reference);
-    let (target, change) = match command {
-        ChangeCommand::Claim { reference, next } => {
-            let target = reference
-                .as_deref()
-                .map(ClaimTarget::Issue)
-                .or(next.map(ClaimTarget::Next))
-                .ok_or_else(|| {
-                    Error::new(ErrorCode::Usage, "A Claim target is required.")
-                        .with_hint("Pass an Issue number or --next <map>.")
-                })?;
-            return store.claim(cwd, project, target, actor);
-        }
+    let resolve = |reference: &str, actor: Result<ActorCandidate>| -> Result<_> {
+        Ok((
+            store.writable_issue_target(cwd, project, reference)?,
+            actor?,
+        ))
+    };
+    let ((target, mut actor), change) = match command {
+        ChangeCommand::Claim { reference, next } => match (reference, next) {
+            (Some(reference), _) => (resolve(&reference, actor)?, IssueChange::Claim),
+            (_, Some(map)) => {
+                return store.claim_next(
+                    store.writable_project(cwd, project)?,
+                    map,
+                    actor?.signature(),
+                );
+            }
+            _ => {
+                return Err(Error::new(ErrorCode::Usage, "A Claim target is required.")
+                    .with_hint("Pass an Issue number or --next <map>."));
+            }
+        },
         ChangeCommand::Edit {
             reference,
             title,
@@ -84,10 +100,10 @@ fn change_issue(
             add_blocked_by,
             remove_blocked_by,
         } => {
-            let target = resolve(&reference)?;
+            let (target, actor) = resolve(&reference, actor)?;
             let body = body::read(*body, || Ok(store.read_issue(&target)?.fields.body))?;
             (
-                target,
+                (target, actor),
                 IssueChange::Edit(Box::new(IssueEdit {
                     title,
                     assignee: if no_assignee {
@@ -117,24 +133,27 @@ fn change_issue(
             )
         }
         ChangeCommand::Move { reference, to } => {
-            (resolve(&reference)?, IssueChange::Move(to.into()))
+            (resolve(&reference, actor)?, IssueChange::Move(to.into()))
         }
         ChangeCommand::Close {
             reference,
             reason,
             comment,
-        } => (resolve(&reference)?, IssueChange::Close { reason, comment }),
+        } => (
+            resolve(&reference, actor)?,
+            IssueChange::Close { reason, comment },
+        ),
         ChangeCommand::Reopen { reference, comment } => {
-            (resolve(&reference)?, IssueChange::Reopen { comment })
+            (resolve(&reference, actor)?, IssueChange::Reopen { comment })
         }
         ChangeCommand::Comment { reference, body } => (
-            resolve(&reference)?,
+            resolve(&reference, actor)?,
             IssueChange::Comment {
                 body: body::read_new(body)?,
             },
         ),
     };
-    store.change_issue(&target, actor, change)
+    store.change_issue(&target, actor.signature(), change)
 }
 
 fn label_command(
@@ -144,16 +163,23 @@ fn label_command(
     mut actor: impl FnMut() -> Result<ActorCandidate>,
     command: LabelCommand,
 ) -> Result<Response> {
-    let project = store.project(cwd, project)?;
+    let project = store
+        .current_project(cwd, ProjectOverride::select(project, None))?
+        .project;
+    let mut writer = || {
+        let candidate = actor();
+        project.ensure_writable()?;
+        candidate
+    };
     match command {
-        LabelCommand::List => Ok(Response::Labels(store.labels(project)?)),
+        LabelCommand::List => Ok(Response::Labels(store.labels(project.id)?)),
         LabelCommand::Create {
             name,
             color,
             description,
         } => Ok(Response::Label(store.create_label(
-            project,
-            actor()?.signature(),
+            project.id,
+            writer()?.signature(),
             Label {
                 name,
                 color,
@@ -166,8 +192,8 @@ fn label_command(
             color,
             description,
         } => Ok(Response::Label(store.edit_label(
-            project,
-            actor()?.signature(),
+            project.id,
+            writer()?.signature(),
             &label,
             LabelEdit {
                 name,
@@ -176,7 +202,7 @@ fn label_command(
             },
         )?)),
         LabelCommand::Delete { name, yes: _ } => {
-            store.delete_label(project, actor()?.signature(), &name)?;
+            store.delete_label(project.id, writer()?.signature(), &name)?;
             Ok(Response::DeletedLabel { deleted: name })
         }
     }
@@ -189,6 +215,22 @@ fn project_command(
     mut actor: impl FnMut() -> Result<ActorCandidate>,
     command: ProjectCommand,
 ) -> Result<Response> {
+    let mut set_archived = |name: &str, archived: bool| -> Result<Project> {
+        let candidate = actor();
+        let current = store
+            .current_project(cwd, ProjectOverride::select(Some(name), None))?
+            .project;
+        if current.archived == archived {
+            return Ok(current);
+        }
+        let mut actor = candidate?;
+        let signature = if archived {
+            actor.name()
+        } else {
+            actor.signature()
+        };
+        store.set_project_archived(name, archived, signature)
+    };
     Ok(match command {
         ProjectCommand::Current => Response::Current(store.current_project(cwd, selected)?),
         ProjectCommand::List { all } => Response::Projects(store.projects_with_bindings(all)?),
@@ -199,35 +241,38 @@ fn project_command(
             Response::Unbound(store.unbind(path.as_deref().unwrap_or(cwd))?)
         }
         ProjectCommand::Rename { old, new } => {
-            Response::Project(store.rename_project(&old, &new, actor()?.signature())?)
+            let candidate = actor();
+            store.check_rename(&old, &new)?;
+            Response::Project(store.rename_project(&old, &new, candidate?.signature())?)
         }
-        ProjectCommand::Archive { name } => {
-            Response::Project(store.set_project_archived(&name, true, actor()?.name())?)
-        }
-        ProjectCommand::Unarchive { name } => {
-            Response::Project(store.set_project_archived(&name, false, actor()?.signature())?)
-        }
+        ProjectCommand::Archive { name } => Response::Project(set_archived(&name, true)?),
+        ProjectCommand::Unarchive { name } => Response::Project(set_archived(&name, false)?),
     })
 }
 
 fn whoami_command(
-    mut actor: ActorResolution,
+    actor: Result<ActorResolution>,
     args: &WhoamiArgs,
     cwd: &Path,
     project: Option<&str>,
     open_store: impl FnOnce() -> Result<Store>,
 ) -> Result<Response> {
-    if let Some(value) = args
+    let actor = if let Some(value) = args
         .display_name
         .as_deref()
         .or(args.clear_display_name.then_some(""))
     {
         let store = open_store()?;
-        store.set_display_name(store.project(cwd, project)?, actor.selected.name(), value)?;
+        let project = store.writable_project(cwd, project)?;
+        let mut actor = actor?;
+        store.set_display_name(project, actor.selected.name(), value)?;
         store.describe_actors(&mut actor)?;
+        actor
     } else {
+        let mut actor = actor?;
         Store::describe_existing_actors(&mut actor)?;
-    }
+        actor
+    };
     Ok(Response::Whoami(actor))
 }
 
@@ -254,6 +299,7 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<s
         *warning = actor.warning();
         Ok(actor)
     };
+    let mut selected_actor = || resolve_actor().map(|actor| actor.selected);
     let response = match command {
         Command::Plugin(command) => {
             let project = open_store()?.current_project(cwd, selected)?.project.name;
@@ -264,7 +310,7 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<s
             let (url, server) = serve::bind(open_store()?, port, project)?;
             return Ok((Response::Serving { url }, server));
         }
-        Command::Whoami(args) => whoami_command(resolve_actor()?, &args, cwd, project, open_store)?,
+        Command::Whoami(args) => whoami_command(resolve_actor(), &args, cwd, project, open_store)?,
         Command::Version => Response::Version {
             birka_version: env!("CARGO_PKG_VERSION"),
             sqlite_version: birka_core::sqlite_version(),
@@ -275,31 +321,25 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<s
             events_replayed: open_store()?.rebuild()?,
         },
         Command::Init { name } => {
-            let mut actor = resolve_actor()?.selected;
-            Response::Project(open_store()?.init(cwd, name.as_deref(), actor.signature())?)
+            let actor = selected_actor();
+            let mut store = open_store()?;
+            let name = store.available_project_name(cwd, name.as_deref())?;
+            Response::Project(store.init(cwd, Some(&name), actor?.signature())?)
         }
-        Command::Project(command) => project_command(
-            &mut open_store()?,
-            cwd,
-            selected,
-            || Ok(resolve_actor()?.selected),
-            command,
-        )?,
-        Command::Label(command) => label_command(
-            &mut open_store()?,
-            cwd,
-            project,
-            || Ok(resolve_actor()?.selected),
-            command,
-        )?,
+        Command::Project(command) => {
+            project_command(&mut open_store()?, cwd, selected, selected_actor, command)?
+        }
+        Command::Label(command) => {
+            label_command(&mut open_store()?, cwd, project, selected_actor, command)?
+        }
         Command::Create(args) => {
-            let mut actor = resolve_actor()?.selected;
-            let issue = create_issue(&mut open_store()?, cwd, project, actor.signature(), args)?;
+            let actor = selected_actor();
+            let issue = create_issue(&mut open_store()?, cwd, project, actor, args)?;
             Response::Issue(Box::new(issue))
         }
         Command::Change(command) => {
-            let mut actor = resolve_actor()?.selected;
-            let issue = change_issue(&mut open_store()?, cwd, project, actor.signature(), command)?;
+            let actor = selected_actor();
+            let issue = change_issue(&mut open_store()?, cwd, project, actor, command)?;
             Response::Issue(Box::new(issue))
         }
         Command::View { reference } => {
@@ -314,22 +354,9 @@ fn execute(cli: Cli, warning: &mut Option<String>) -> Result<(Response, Option<s
             let query = args.query(global.json)?;
             Response::History(open_store()?.history(cwd, project, query)?)
         }
-        Command::Import {
-            from,
-            input,
-            dry_run,
-        } => {
-            let mut actor = resolve_actor()?.selected;
-            let input = import::read(&input, from, &actor.actor)?;
-            let signature = if dry_run {
-                actor.name()
-            } else {
-                actor.signature()
-            };
-            let mut plan =
-                open_store()?.import(cwd, project, signature, input.snapshot, dry_run)?;
-            plan.warnings.extend(input.warnings);
-            Response::Import(plan)
+        Command::Import(args) => {
+            let actor = selected_actor();
+            Response::Import(import::run(&open_store()?, cwd, project, actor, &args)?)
         }
     };
     Ok((response, None))
